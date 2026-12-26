@@ -851,10 +851,11 @@ inline bool SetWiiRemotesEnabled(bool value) {
     return WriteSetting("controller", "wii_remotes", value ? "true" : "false");
 }
 
-// FFCC: number of players on emulated handheld clients (ports 0..n-1). WIICOMPILED_FAKE_GBA overrides.
+// FFCC: number of players on emulated handheld clients (ports 0..n-1). 0 = none: single-player mode wants a
+// GameCube controller on port 0. WIICOMPILED_FAKE_GBA overrides.
 inline uint32_t GbaPlayers(uint32_t fallback = 2) {
     const uint32_t n = Get().gbaPlayers.value_or(fallback);
-    return n < 1 ? 1 : (n > 4 ? 4 : n);
+    return n > 4 ? 4 : n;
 }
 inline bool SetGbaPlayers(uint32_t value) {
     Mutable().gbaPlayers = value;
