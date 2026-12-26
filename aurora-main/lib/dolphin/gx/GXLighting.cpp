@@ -169,6 +169,21 @@ void GXLoadLightObjImm(GXLightObj* light_, GXLightID id) {
   GX_WRITE_F32(light->nz);
 }
 
+// The colour and alpha halves of a channel share one XF register. As in the SDK, setting GX_COLORn keeps the
+// register's alpha and setting GX_ALPHAn keeps its RGB.
+static u32 merge_chan_color(u32 current, GXChannelID id, u32 packed) {
+  switch (id) {
+  case GX_COLOR0:
+  case GX_COLOR1:
+    return (packed & 0xFFFFFF00u) | (current & 0xFFu);
+  case GX_ALPHA0:
+  case GX_ALPHA1:
+    return (current & 0xFFFFFF00u) | (packed & 0xFFu);
+  default:
+    return packed;
+  }
+}
+
 void GXSetChanAmbColor(GXChannelID id, GXColor color) {
   if (id == GX_COLOR0A0) {
     GXSetChanAmbColor(GX_COLOR0, color);
@@ -185,11 +200,11 @@ void GXSetChanAmbColor(GXChannelID id, GXColor color) {
   u32 packed = (static_cast<u32>(color.r) << 24) | (static_cast<u32>(color.g) << 16) |
                (static_cast<u32>(color.b) << 8) | static_cast<u32>(color.a);
   if (id == GX_COLOR0 || id == GX_ALPHA0) {
-    __gx->ambColor[0] = packed;
-    GX_WRITE_XF_REG(0xA, packed);
+    __gx->ambColor[0] = merge_chan_color(__gx->ambColor[0], id, packed);
+    GX_WRITE_XF_REG(0xA, __gx->ambColor[0]);
   } else {
-    __gx->ambColor[1] = packed;
-    GX_WRITE_XF_REG(0xB, packed);
+    __gx->ambColor[1] = merge_chan_color(__gx->ambColor[1], id, packed);
+    GX_WRITE_XF_REG(0xB, __gx->ambColor[1]);
   }
   __gx->bpSent = 0;
 }
@@ -210,11 +225,11 @@ void GXSetChanMatColor(GXChannelID id, GXColor color) {
   u32 packed = (static_cast<u32>(color.r) << 24) | (static_cast<u32>(color.g) << 16) |
                (static_cast<u32>(color.b) << 8) | static_cast<u32>(color.a);
   if (id == GX_COLOR0 || id == GX_ALPHA0) {
-    __gx->matColor[0] = packed;
-    GX_WRITE_XF_REG(0xC, packed);
+    __gx->matColor[0] = merge_chan_color(__gx->matColor[0], id, packed);
+    GX_WRITE_XF_REG(0xC, __gx->matColor[0]);
   } else {
-    __gx->matColor[1] = packed;
-    GX_WRITE_XF_REG(0xD, packed);
+    __gx->matColor[1] = merge_chan_color(__gx->matColor[1], id, packed);
+    GX_WRITE_XF_REG(0xD, __gx->matColor[1]);
   }
   __gx->bpSent = 0;
 }
