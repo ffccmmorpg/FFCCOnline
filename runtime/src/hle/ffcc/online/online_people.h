@@ -11,6 +11,8 @@ void PeopleFrame(CpuContext* ctx, bool travelling);     // once per game frame, 
 void PeopleNames(CpuContext* ctx);                      // over the finished picture
 void PeopleGone(CpuContext* ctx);                       // the scene is about to be thrown away
 std::string SceneName();                                // the running script, e.g. "village_0"
+bool FriendStanding(const std::string& scene);           // somebody of the caravan is here and on their feet
+void ShowNotice(const std::string& text, int seconds);  // in online_hooks.cpp
 bool IsTown(const std::string& scene);
 
 } // namespace FfccOnline

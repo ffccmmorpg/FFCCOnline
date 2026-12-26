@@ -95,5 +95,10 @@ struct Scene {
 };
 void ShowMyself(const std::string& area, int64_t time, const std::vector<Actor>& actors);   // empty area: nowhere
 Scene Around();
+// Things that happen, for the members of this caravan in the same scene.
+class Json;
+void Tell(const Json& what);
+struct Told { std::string from; std::shared_ptr<const Json> what; };
+std::vector<Told> TakeTold();
 
 } // namespace FfccOnline

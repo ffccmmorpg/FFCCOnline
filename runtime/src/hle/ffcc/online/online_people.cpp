@@ -1,6 +1,7 @@
 #include "online_people.h"
 
 #include "online_client.h"
+#include "online_monsters.h"
 #include "online_draw.h"
 
 #include "abi_bridge.h"
@@ -306,8 +307,38 @@ void Meet(const Scene& scene) {
         }
 }
 
+// Whoever has fallen walks on as a spirit, as in the game's own multiplayer. A friend who stays close for a moment
+// gets them back on their feet with half their hearts.
+void Revive(CpuContext* ctx, const Scene& scene, const std::vector<Actor>& mine) {
+    static int close[4] = {};
+    static bool told = false;
+    for (const Actor& a : mine) {
+        const uint32_t object = PartyBody(uint32_t(a.slot));
+        if (a.hp > 0 || a.maxHp == 0 || !object) { close[a.slot] = 0; if (a.hp > 0) told = false; continue; }
+        if (int32_t(Mem::Read32(object + 0x520)) != 0) continue;             // still falling
+        bool near = false;
+        for (const Traveller& t : scene.others)
+            for (const Actor& f : t.actors)
+                near |= t.caravan == scene.caravan && f.hp > 0 && std::hypot(f.x - a.x, f.z - a.z) < 20;
+        for (const Actor& f : mine) near |= f.hp > 0 && std::hypot(f.x - a.x, f.z - a.z) < 20;
+        close[a.slot] = near ? close[a.slot] + 1 : 0;
+        if (!told) { ShowNotice("You have fallen! A friend standing close to you can help you up.", 6); told = true; }
+        if (close[a.slot] < 60) continue;
+        close[a.slot] = 0;
+        Call(ctx, 0x8010F5BC, {object, uint32_t(std::max(2, a.maxHp / 2)), 0});     // addHp
+        Call(ctx, 0x80127838, {object, 0x22, 0, 0});                                 // changeStat: get up
+    }
+}
+
 } // namespace
 
+bool FriendStanding(const std::string& name) {
+    const Scene scene = Around();
+    if (scene.area.rfind(name + "/", 0) != 0) return false;
+    for (const Traveller& t : scene.others)
+        if (t.caravan == scene.caravan && std::any_of(t.actors.begin(), t.actors.end(), [](const Actor& a) { return a.hp > 0; })) return true;
+    return false;
+}
 std::string SceneName() { return ReadText(kScriptName, 31); }
 bool IsTown(const std::string& scene) {
     static const char* const towns[] = {"village_0", "weapon_0", "castle_0", "castle_1", "magic_0", "farm_0", "port_0", "port_1", "magmell_0", "thief_0", "thief_1"};
@@ -318,6 +349,7 @@ void PeopleGone(CpuContext* ctx) {
     for (auto& [key, p] : g_people) Undress(ctx, *p);
     g_people.clear();
     g_area.clear();
+    MonstersGone();
 }
 
 void PeopleFrame(CpuContext* ctx, bool travelling) {
@@ -334,11 +366,12 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
 
     const Scene around = Around();
     if (around.area == area && around.serial != g_serial) { g_serial = around.serial; Meet(around); }
-    if (g_people.empty()) return;
+    MonstersFrame(ctx, around, area);
 
     // Our calls run in the middle of the game's own frame: leave no trace in its registers.
     const auto registers = std::make_unique<CpuContext>(*ctx);
     ctx->gpr[1] -= 0x400;
+    Revive(ctx, around, mine);
     const uint32_t me = PartyBody(uint32_t(mine.front().slot));
     const uint32_t myHandle = Mem::Read32(me + 0xF8), flags = Mem::Read32(myHandle + 8);
     const float shade = ReadFloat(myHandle + 0x11C);

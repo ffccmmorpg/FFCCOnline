@@ -26,6 +26,7 @@ extern "C" void func_80020494(CpuContext* ctx);   // CPad::Frame
 extern "C" void func_800FCFB4(CpuContext* ctx);   // CMenuPcs::CalcLoadMenu
 extern "C" void func_800F7EFC(CpuContext* ctx);   // CMenuPcs::DrawLoadMenu
 extern "C" void func_80100B00(CpuContext* ctx);   // CMenuPcs::CalcDiaryMenu: every page of the world map's menus
+extern "C" void func_8011C9C8(CpuContext* ctx);   // CGPartyObj::CheckGameOver
 extern "C" void func_800C369C(CpuContext* ctx);   // CMemoryCardMan::MakeSaveData
 
 namespace {
@@ -111,8 +112,21 @@ void EndJourney() {
     RT_LOG(RT_TAG_OS) << "online: journey ended" << std::endl;
 }
 
+// For tests: WIICOMPILED_ONLINE_GOTO=<scene> goes straight there from the caravan's menu.
+void GoTo() {
+    static const char* const scene = std::getenv("WIICOMPILED_ONLINE_GOTO");
+    static int wait = 0;
+    if (!scene || !g_loaded || g_newcomers || SceneName() != "world" || wait < 0 || ++wait < 50) return;
+    wait = -1;
+    ::Memory::Write32(ScriptVariable(59), 9);
+    ::Memory::Write32(ScriptVariable(60), 1);
+    PutString(kGame + 0xCB30, scene, 16);
+    ::Memory::Write32(kGame + 0xCB28, 1);
+}
+
 void PadFrame() {
     ++g_frame;
+    GoTo();
     if (g_loaded) {
         uint32_t world = 0;
         if (::Memory::TryRead32(kWorldState, world) && world >= 0x80000000u && ::Memory::Read32(kMenuPcs + 0x740) == 1 &&
@@ -286,6 +300,8 @@ void DrawNotice(CpuContext* ctx) {
 
 } // namespace
 
+void ShowNotice(const std::string& text, int seconds) { Notice(text, seconds); }
+
 bool HandheldsReady() { return FfccGbaPortHasController(0); }
 
 std::string TradeName(int trade) {
@@ -357,5 +373,12 @@ extern "C" void online_makesave_800c369c(CpuContext* ctx) {
     if (g_travelling && g_loaded) KeepProgress(ctx);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x800C369C, online_makesave_800c369c, "online_makesave_800c369c");
+
+extern "C" void online_gameover_8011C9C8(CpuContext* ctx) {
+    func_8011C9C8(ctx);
+    if (!FfccOnlineTravelling() || ::Memory::Read8(kGameWork + 0x13D2) == 0) return;
+    if (FriendStanding(SceneName())) ::Memory::Write8(kGameWork + 0x13D2, 0);      // it is over when everyone is down
+}
+REGISTER_NATIVE_FUNCTION_AS(0x8011C9C8, online_gameover_8011C9C8, "online_gameover_8011C9C8");
 
 #endif // RECOMP_PROJECT_FFCC

@@ -267,6 +267,8 @@ struct Session {
     Json myself;                      // under the lock: the next "at"
     bool myselfNew = false;
     Scene scene;                      // under the lock
+    std::deque<Json> tells;           // under the lock
+    std::vector<Told> told;           // under the lock
     Clock::time_point lastPing{}, retryAt{};
 
     ~Session() { { std::lock_guard g(lock); stop = true; } wake.notify_all(); if (thread.joinable()) thread.join(); }
@@ -292,6 +294,7 @@ struct Session {
             }
             ++scene.serial;
         }
+        if (m["ev"].Text() == "told" && told.size() < 1000) told.push_back({m["from"].Text(), std::make_shared<const Json>(m["m"])});
         if (m["ev"].Text() == "bye") { view.joined = false; view.trouble = m["why"].Text(); caravanId.clear(); }
     }
 
@@ -315,7 +318,7 @@ struct Session {
         return false;
     }
 
-    void Lost() { std::lock_guard g(lock); view.connected = false; scene.others.clear(); ++scene.serial; }
+    void Lost() { std::lock_guard g(lock); view.connected = false; tells.clear(); told.clear(); scene.others.clear(); ++scene.serial; }
 
     static fs::path TokenFile() { return Folder() / "caravans.json"; }
     static std::string TokenKey(const std::string& cid, const std::string& uid) { return cid + "-" + uid; }
@@ -385,8 +388,10 @@ struct Session {
             int got = 0;
             while ((got = line.Receive(m, 0)) > 0) Notice(m);
             Json at;
-            { std::lock_guard g(lock); if (std::exchange(myselfNew, false)) at = myself; }
+            std::deque<Json> send;
+            { std::lock_guard g(lock); if (std::exchange(myselfNew, false)) at = myself; send.swap(tells); }
             if (got >= 0 && at.IsObject() && !line.Send(at)) got = -1;
+            for (const Json& t : send) if (got >= 0 && !line.Send(Json().Set("op", "tell").Set("m", t))) got = -1;
             if (got < 0) Lost();
             else if (Clock::now() - lastPing > std::chrono::seconds(20)) Ask(Json().Set("op", "ping"), m);
         } else if (out && !address.empty() && Clock::now() > retryAt) {
@@ -406,7 +411,7 @@ struct Session {
             std::function<void()> job;
             {
                 std::unique_lock g(lock);
-                wake.wait_for(g, std::chrono::milliseconds(out ? 10 : 100), [this] { return stop || myselfNew || !jobs.empty(); });
+                wake.wait_for(g, std::chrono::milliseconds(out ? 10 : 100), [this] { return stop || myselfNew || !tells.empty() || !jobs.empty(); });
                 if (!jobs.empty()) { job = std::move(jobs.front()); jobs.pop_front(); }
                 else if (stop) break;
             }
@@ -598,6 +603,14 @@ void ShowMyself(const std::string& area, int64_t time, const std::vector<Actor>&
     if (s.scene.area != area && !s.scene.others.empty()) { s.scene.others.clear(); ++s.scene.serial; }
     s.wake.notify_all();
 }
+void Tell(const Json& what) {
+    Session& s = Current();
+    std::lock_guard g(s.lock);
+    if (!s.view.connected || s.tells.size() > 200) return;
+    s.tells.push_back(what);
+    s.wake.notify_all();
+}
+std::vector<Told> TakeTold() { Session& s = Current(); std::lock_guard g(s.lock); return std::exchange(s.told, {}); }
 Scene Around() { Session& s = Current(); std::lock_guard g(s.lock); return s.scene; }
 
 void LeaveCaravan() {
