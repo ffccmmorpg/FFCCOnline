@@ -37,6 +37,8 @@ constexpr uint32_t kSetMatrix = 0x8007104C, kSetFrame = 0x800701EC, kCalcMatrix 
 constexpr uint32_t kCreateStage = 0x8001EA28;
 constexpr uint32_t kHandleSize = 0x194, kNodeSize = 0xC0, kNodeMatrix = 0x6C;
 constexpr uint32_t kCrowdMemory = 0x91000000u, kCrowdSize = 32u << 20;      // MEM2: a GameCube game never uses it
+constexpr uint32_t kChara = 0x802E78E0u, kPoseIndex = kChara + 0x2060, kPoseBuffers = kChara + 0x2064;
+constexpr uint32_t kPoseMemory = 0x93000000u, kPoseSize = 0x58000u, kPoseBlocks = 24;       // twice: one is drawn while the other is filled
 constexpr uint32_t kTextAt = 0x5000, kMatrixAt = 0x5100;
 
 constexpr int kMostPeople = 40;
@@ -61,6 +63,7 @@ uint32_t Call(CpuContext* ctx, uint32_t target, std::initializer_list<uint32_t> 
 
 // ---- a memory pool of our own: the game's has no room for a crowd
 uint32_t g_stage = 0;
+int64_t g_time = 0;                // game frames
 uint32_t Stage(CpuContext* ctx) {
     if (g_stage) return g_stage;
     // CreateStage looks for room between the pools it knows. Show it an empty list over the unused memory.
@@ -77,13 +80,25 @@ uint32_t Stage(CpuContext* ctx) {
 struct FromOurPool {
     explicit FromOurPool(CpuContext* ctx) {
         const uint32_t stage = Stage(ctx);
-        for (uint32_t i = 0; i < 8; ++i) saved[i] = Mem::Read32(At(i));
-        for (uint32_t i = 0; i < 7; ++i) Mem::Write32(At(i), stage);
-        Mem::Write32(kAllocStage, 0);
+        for (uint32_t i = 0; i < kPools; ++i) { saved[i] = Mem::Read32(At(i)); Mem::Write32(At(i), i ? stage : 0); }
     }
-    ~FromOurPool() { for (uint32_t i = 0; i < 8; ++i) Mem::Write32(At(i), saved[i]); }
-    static uint32_t At(uint32_t i) { return i == 7 ? kAllocStage : i == 6 ? kCharaStage : kLoadStages + i * 4; }
-    uint32_t saved[8];
+    ~FromOurPool() { for (uint32_t i = 0; i < kPools; ++i) Mem::Write32(At(i), saved[i]); }
+    static uint32_t At(uint32_t i) {
+        // CCharaPcs: a stage that overrides the others, its own and the six for loading; MaterialMan, TextureMan, Chara.
+        static const uint32_t at[] = {kAllocStage, kCharaStage, 0x80268C70u + 0x218, 0x8032ECE0u + 4, kChara + 0x2058};
+        return i < 5 ? at[i] : kLoadStages + (i - 5) * 4;
+    }
+    static constexpr uint32_t kPools = 11;
+    uint32_t saved[kPools];
+};
+
+// Skinned vertices go to a buffer with room for the game's own characters only; ours get buffers of their own.
+struct OurPoses {
+    OurPoses() : at(kPoseBuffers + (Mem::Read32(kPoseIndex) & 1) * 8), cursor(Mem::Read32(at)), base(Mem::Read32(at + 4)) { Next(0); }
+    ~OurPoses() { Mem::Write32(at, cursor); Mem::Write32(at + 4, base); }
+    void Room() { if (Mem::Read32(at) > kPoseSize - 0x14000 && block + 1 < kPoseBlocks) Next(block + 1); }
+    void Next(uint32_t to) { block = to; Mem::Write32(at, 0); Mem::Write32(at + 4, kPoseMemory + (uint32_t(g_time & 1) * kPoseBlocks + block) * kPoseSize); }
+    uint32_t at, cursor, base, block = 0;
 };
 
 // ---- one other player's character
@@ -105,7 +120,6 @@ struct Person {
 };
 std::map<std::string, std::unique_ptr<Person>> g_people;
 uint64_t g_serial = 0;
-int64_t g_time = 0;
 std::string g_area;
 
 uint32_t Model(uint32_t handle) { return handle ? Mem::Read32(handle + 0x168) : 0; }
@@ -378,6 +392,7 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
     const uint32_t myHandle = Mem::Read32(me + 0xF8), flags = Mem::Read32(myHandle + 8);
     const float shade = ReadFloat(myHandle + 0x11C);
     const Lens lens = Look3D();
+    OurPoses poses;
     bool busy = false;
     int count = 0;
     for (auto it = g_people.begin(); it != g_people.end();) {
@@ -389,6 +404,7 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
         if (std::abs(want - p.clock) > 25) p.clock = want;
         const Actor a = Now(p);
         if (!busy) busy = Dress(ctx, p, a);
+        poses.Room();
         if (p.body) Pose(ctx, p, a, lens, flags, shade, p.caravan != around.caravan && !IsTown(scene));
         ++it;
     }

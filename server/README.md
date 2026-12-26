@@ -34,7 +34,22 @@ the user), then run `systemctl enable --now caravans`:
 - **Player's PC**, in `UserData/online`: the server list, characters with their items and letters, and progress that could
   not be sent yet. Characters can join any caravan on any server.
 
-One player at a time travels with a caravan; the others see who it is. Progress goes to the server when the game is saved.
+Progress goes to the server when the game is saved.
+
+## Playing together
+
+Several players can travel with one caravan at the same time. The first to set out **leads**: the world's progress is stored
+from their game. Everybody's own character is saved on their own PC.
+
+The server only passes on what the games tell it; it does not run the game itself. About twelve times a second each game sends
+where its characters are and what they do, and hears about everyone else in the same area:
+
+- `at`: the area and up to four characters (one per player on that PC). The answer, `seen`, lists the people there, and which
+  game should look after monsters that two games claim.
+- `tell`: something that happened (a hit, a fallen monster, helping a friend up), passed on as `told` to the travellers of the
+  same caravan in the same area. Strangers see each other but never affect each other.
+
+Each game decides for itself whether its own players hit or were hit, so there is no waiting for the server.
 
 Passwords are never sent when joining: the game proves that it knows them. The connection itself is not encrypted, so use a
 password you do not use elsewhere.
