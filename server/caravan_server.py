@@ -12,6 +12,9 @@ opaque block of save data, and characters stay on the players' own PCs.
 Protocol 1: one JSON object per line over TCP. Requests carry "op" and are answered in order with "ok";
 pushed notices carry "ev" instead. Passwords never travel: the client derives a key with PBKDF2 and proves
 that it has it by answering a one-time challenge (join), or stores the key (create).
+
+Travellers send "at" (their scene and what their characters look like right now) and "tell" (something that just
+happened) without waiting for an answer. Everyone in the same scene gets a "seen" notice about twelve times a second.
 """
 import argparse, asyncio, base64, binascii, hashlib, hmac, json, re, secrets, sqlite3, sys, time
 
@@ -21,7 +24,10 @@ MAX_SAVE = 64 * 1024
 MAX_MEMBERS = 64
 BACKUPS = 10
 IDLE_SECONDS = 90          # clients ping every 20 s
-BUILD = "1"
+BUILD = "2"
+TICK = 0.08
+MAX_AT = 2048             # bytes of one "at"
+MAX_TELL = 16 * 1024
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS caravans(
@@ -71,6 +77,16 @@ class Client:
         self.uid = None
         self.name = None
         self.nonces = {}
+        self.id = secrets.token_hex(4)   # what other players know this connection by; uid stays private
+        self.area = ""                   # the scene this player is in, once out
+        self.since = 0.0
+        self.at = ""                     # this player's entry in "seen", ready to send
+        self.saw = ""
+
+    def send_text(self, line):
+        # Positions are worthless once late: skip them for a client that cannot keep up.
+        if not self.writer.is_closing() and self.writer.transport.get_write_buffer_size() < 64 * 1024:
+            self.writer.write(line.encode())
 
     def send(self, message):
         if not self.writer.is_closing():
@@ -90,7 +106,7 @@ class Server:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
         self.clients = set()
-        self.travelling = {}     # caravan id -> Client that is out with it
+        self.travelling = {}     # caravan id -> [Client]; the first one leads and stores the world's progress
         self.failures = {}       # host -> [times of wrong passwords]
 
     # ---- helpers
@@ -104,18 +120,18 @@ class Server:
         return [c for c in self.clients if c.caravan == cid]
 
     def summary(self, row):
-        out = self.travelling.get(row["id"])
+        out = self.travelling.get(row["id"], [])
         members = self.db.execute("SELECT COUNT(*) FROM members WHERE caravan=?", (row["id"],)).fetchone()[0]
         return {"id": row["id"], "name": row["name"], "crest": row["crest"], "locked": bool(row["key"]),
                 "online": len(self.online(row["id"])), "members": members, "year": row["year"],
-                "played": row["played"], "out": out.name if out else ""}
+                "played": row["played"], "out": out[0].name if out else "", "party": len(out)}
 
     def members(self, cid):
         here = {c.uid for c in self.online(cid)}
-        out = self.travelling.get(cid)
+        out = {c.uid for c in self.travelling.get(cid, [])}
         rows = self.db.execute("SELECT * FROM members WHERE caravan=? ORDER BY seen DESC", (cid,)).fetchall()
         return [{"name": r["name"], "tribe": r["tribe"], "gender": r["gender"], "look": r["look"], "trade": r["trade"],
-                 "online": r["uid"] in here, "out": bool(out and out.uid == r["uid"])}
+                 "online": r["uid"] in here, "out": r["uid"] in out}
                 for r in sorted(rows, key=lambda r: r["uid"] not in here)]
 
     def announce(self, cid):
@@ -130,10 +146,14 @@ class Server:
 
     def leave(self, client):
         cid, client.caravan = client.caravan, None
+        client.area = client.at = client.saw = ""
         if cid is None:
             return
-        if self.travelling.get(cid) is client:
-            del self.travelling[cid]
+        out = self.travelling.get(cid, [])
+        if client in out:
+            out.remove(client)
+            if not out:
+                del self.travelling[cid]
         self.db.execute("UPDATE members SET seen=? WHERE caravan=? AND uid=?", (int(time.time()), cid, client.uid))
         self.announce(cid)
 
@@ -230,23 +250,26 @@ class Server:
 
     def op_setout(self, client, m):
         cid = self.need_joined(client)
-        holder = self.travelling.get(cid)
-        if holder is not None and holder is not client:
-            raise Refused(f"{holder.name} is travelling with the caravan right now.")
-        self.travelling[cid] = client
+        out = self.travelling.setdefault(cid, [])
+        if client not in out:
+            out.append(client)
         self.db.execute("UPDATE caravans SET played=? WHERE id=?", (int(time.time()), cid))
         row = self.caravan(cid)
         save = self.db.execute("SELECT data FROM saves WHERE caravan=? AND rev=?", (cid, row["rev"])).fetchone()
         self.announce(cid)
-        return {"rev": row["rev"], "data": base64.b64encode(save["data"]).decode() if save else ""}
+        return {"rev": row["rev"], "leads": out[0] is client,
+                "data": base64.b64encode(save["data"]).decode() if save else ""}
 
     def op_save(self, client, m):
         cid = self.need_joined(client)
         row = self.caravan(cid)
-        holder = self.travelling.get(cid)
-        if type(m.get("rev")) is not int or m["rev"] != row["rev"] or (holder is not None and holder is not client):
+        out = self.travelling.setdefault(cid, [])
+        if client not in out:
+            out.append(client)             # a save after a dropped connection
+        if out[0] is not client:           # one world, one keeper: the others' characters are safe on their own PCs
+            return {"rev": m.get("rev"), "kept": False, "leader": out[0].name}
+        if type(m.get("rev")) is not int or m["rev"] != row["rev"]:
             raise Refused("The caravan moved on without you, so this progress was not stored.")
-        self.travelling[cid] = client      # a save after a dropped connection takes the reins again
         try:
             data = base64.b64decode(m.get("data", ""), validate=True)
         except (binascii.Error, TypeError, ValueError):
@@ -266,7 +289,54 @@ class Server:
             raise
         log(f"{client.name} saved '{row['name']}' (revision {rev}, year {year})")
         self.announce(cid)
-        return {"rev": rev}
+        return {"rev": rev, "kept": True}
+
+    # ---- who is where; neither is answered
+    def op_at(self, client, m):
+        cid = client.caravan
+        if cid is None or client not in self.travelling.get(cid, []):
+            return None
+        area, people = m.get("a"), m.get("p")
+        if not isinstance(area, str) or len(area) > 32 or not isinstance(people, list) or len(people) > 4:
+            return None
+        if not area or area != client.area:
+            client.area, client.since, client.saw = area, time.monotonic(), ""
+        entry = json.dumps({"id": client.id, "c": cid, "t": m.get("t"), "p": people}, separators=(",", ":"))
+        client.at = entry if area and people and len(entry) <= MAX_AT else ""
+        return None
+
+    def op_tell(self, client, m):
+        """Something that happened, for everybody of the same caravan in the same scene."""
+        what = m.get("m")
+        if client.caravan and client.area and isinstance(what, dict) and len(json.dumps(what)) <= MAX_TELL:
+            for c in self.online(client.caravan):
+                if c is not client and c.area == client.area:
+                    c.send({"ev": "told", "from": client.id, "m": what})
+        return None
+
+    def tick(self):
+        areas = {}
+        for c in self.clients:
+            if c.area:
+                areas.setdefault(c.area, []).append(c)
+        for area, people in areas.items():
+            hosts = {}                     # per caravan, whoever came first runs the monsters
+            for c in sorted(people, key=lambda c: c.since):
+                hosts.setdefault(c.caravan, c.id)
+            for c in people:
+                others = ",".join(o.at for o in people if o is not c and o.at)
+                line = '{"ev":"seen","a":%s,"me":"%s","host":"%s","p":[%s]}\n' % (json.dumps(area), c.id, hosts[c.caravan], others)
+                if line != c.saw:
+                    c.saw = line
+                    c.send_text(line)
+
+    async def run(self):
+        while True:
+            await asyncio.sleep(TICK)
+            try:
+                self.tick()
+            except Exception as e:         # keep the others moving whatever happens
+                log(f"internal error {type(e).__name__}: {e}")
 
     # ---- connection
     async def serve(self, reader, writer):
@@ -286,7 +356,10 @@ class Server:
                 except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
                     break                     # not one of our clients
                 try:
-                    reply = dict(handler(client, message), ok=True)
+                    reply = handler(client, message)
+                    if reply is None:
+                        continue
+                    reply = dict(reply, ok=True)
                 except Refused as e:
                     reply = {"ok": False, "error": str(e)}
                 if "n" in message:
@@ -311,6 +384,7 @@ async def main(args):
     server = Server(args.db, args.name, args.players, args.caravans)
     listener = await asyncio.start_server(server.serve, args.host or None, args.port, limit=MAX_LINE)
     log(f"'{args.name}' is listening on port {args.port}, caravans in {args.db}")
+    ticking = asyncio.create_task(server.run())
     async with listener:
         await listener.serve_forever()
 

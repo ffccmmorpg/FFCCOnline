@@ -31,7 +31,7 @@ bool HandheldsReady();
 std::string TradeName(int trade);          // read from the game's own tables
 
 // The journey that starts with "Set out".
-struct Journey { Caravan caravan; Character who; std::vector<uint8_t> progress; };
+struct Journey { Caravan caravan; Character who; std::vector<uint8_t> progress; bool opening = false; };
 Journey& CurrentJourney();
 
 } // namespace FfccOnline

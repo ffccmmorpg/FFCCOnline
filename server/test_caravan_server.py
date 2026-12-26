@@ -19,6 +19,9 @@ class Peer:
                 return m
             self.events.append(m)
 
+    def tell(self, op, **kw):
+        self.w.write(json.dumps(dict(kw, op=op)).encode() + b"\n")
+
     def close(self):
         self.w.close()
 
@@ -67,20 +70,54 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
         await b.ask("join", id=cid, member=who(2, "Rolf"))
         self.assertEqual(base64.b64decode((await b.ask("setout"))["data"]), blob)
 
-    async def test_one_traveller_at_a_time(self):
+    async def together(self):
         a, b = await self.peer(), await self.peer()
         cid = (await a.ask("create", name="Tipa", crest=1))["id"]
         await a.ask("join", id=cid, member=who(1))
         await b.ask("join", id=cid, member=who(2, "Rolf"))
-        await a.ask("setout")
-        r = await b.ask("setout")
-        self.assertFalse(r["ok"])
-        self.assertIn("Mira", r["error"])
-        self.assertFalse((await b.ask("save", rev=0, data="AAAA"))["ok"])
-        self.assertTrue(any(m["out"] for m in b.events[-1]["members"]))
+        return cid, a, b
+
+    async def test_travelling_together(self):
+        cid, a, b = await self.together()
+        self.assertTrue((await a.ask("setout"))["leads"])
+        self.assertFalse((await b.ask("setout"))["leads"])
+        self.assertEqual([m["out"] for m in b.events[-1]["members"]], [True, True])
+        self.assertFalse((await b.ask("save", rev=0, data="AAAA"))["kept"])      # the leader keeps the world
+        self.assertEqual((await a.ask("save", rev=0, data="AAAA"))["rev"], 1)
         a.close()
         await asyncio.sleep(0.1)
-        self.assertTrue((await b.ask("setout"))["ok"])
+        self.assertFalse((await b.ask("save", rev=0, data="BBBB"))["ok"])         # leads now, but with an old world
+        self.assertEqual((await b.ask("setout"))["rev"], 1)
+        self.assertEqual((await b.ask("save", rev=1, data="BBBB"))["rev"], 2)
+
+    async def test_people_in_the_same_scene_see_each_other(self):
+        cid, a, b = await self.together()
+        c = await self.peer()
+        other = (await c.ask("create", name="Alfitaria", crest=0))["id"]
+        await c.ask("join", id=other, member=who(3, "Knut"))
+        for p in (a, b, c):
+            await p.ask("setout")
+        a.tell("at", a="village_0/1", t=5, p=[[0, 1.5, "idle"]])
+        await a.ask("ping")
+        b.tell("at", a="village_0/1", t=6, p=[[0, 2]])
+        c.tell("at", a="village_0/1", t=7, p=[[0, 3]])
+        await b.ask("ping"); await c.ask("ping")
+        self.s.tick()
+        await c.ask("ping"); await b.ask("ping")
+        seen = [m for m in c.events if m["ev"] == "seen"][-1]
+        self.assertEqual(sorted(p["c"] for p in seen["p"]), sorted([cid, cid]))
+        self.assertEqual(seen["host"], seen["me"])                                 # own caravan, own monsters
+        seen = [m for m in b.events if m["ev"] == "seen"][-1]
+        self.assertNotEqual(seen["host"], seen["me"])                              # Mira was there first
+        self.assertIn([0, 1.5, "idle"], [p["p"][0] for p in seen["p"]])
+        a.tell("tell", m={"hit": 3})
+        await a.ask("ping"); await b.ask("ping"); await c.ask("ping")
+        self.assertEqual([m["m"] for m in b.events if m["ev"] == "told"], [{"hit": 3}])
+        self.assertFalse([m for m in c.events if m["ev"] == "told"])
+        for bad in (dict(a=5, p=[]), dict(a="x", p="y"), dict(a="x" * 99, p=[]), dict(a="x", p=[["z" * 5000]]), {}):
+            c.tell("at", **bad)
+        self.assertTrue((await c.ask("ping"))["ok"])
+        self.s.tick()
 
     async def test_password_and_token(self):
         a = await self.peer()

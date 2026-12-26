@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -14,6 +15,7 @@
 #include <map>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -207,7 +209,7 @@ Caravan ReadCaravan(const Json& j) {
     Caravan c;
     c.id = j["id"].Text(); c.name = j["name"].Text(); c.out = j["out"].Text();
     c.crest = int(j["crest"].Int()) & 3; c.online = int(j["online"].Int()); c.members = int(j["members"].Int());
-    c.year = int(j["year"].Int(1)); c.played = j["played"].Int(); c.locked = j["locked"].True();
+    c.party = int(j["party"].Int()); c.year = int(j["year"].Int(1)); c.played = j["played"].Int(); c.locked = j["locked"].True();
     return c;
 }
 std::vector<Member> ReadMembers(const Json& j) {
@@ -216,6 +218,35 @@ std::vector<Member> ReadMembers(const Json& j) {
         out.push_back({m["name"].Text(), int(m["tribe"].Int()) & 3, int(m["gender"].Int()) & 1, int(m["look"].Int()) & 3,
                        int(m["trade"].Int()) & 7, m["online"].True(), m["out"].True()});
     return out;
+}
+
+// ---- characters in a scene. Other players are strangers: nothing they send is taken at face value.
+Json WriteActor(const Actor& a) {
+    Json j = Json::List();
+    for (const float v : {float(a.slot), float(a.model), float(a.variant), a.x * 100, a.y * 100, a.z * 100, a.turn * 1000, a.scale * 1000})
+        j.Add(int64_t(std::llround(v)));
+    j.Add(a.motion);
+    for (const float v : {float(a.motionOf), float(a.motionFlags), a.frame * 100, float(a.weapon), float(a.weaponVariant), float(a.shield)})
+        j.Add(int64_t(std::llround(v)));
+    j.Add(int64_t(a.parts)); j.Add(a.hp); j.Add(a.maxHp); j.Add(a.name);
+    return j;
+}
+bool ReadActor(const Json& j, Actor& a) {
+    const std::vector<Json>& v = j.Items();
+    if (v.size() < 19) return false;
+    const auto number = [&](size_t i, int64_t low, int64_t high) { return std::clamp<int64_t>(v[i].Int(), low, high); };
+    a.slot = int(number(0, 0, 3)); a.model = int(number(1, 0, 999)); a.variant = int(number(2, 0, 9));
+    a.x = float(number(3, -100000000, 100000000)) / 100; a.y = float(number(4, -100000000, 100000000)) / 100;
+    a.z = float(number(5, -100000000, 100000000)) / 100;
+    a.turn = float(number(6, -100000, 100000)) / 1000; a.scale = float(number(7, 50, 4000)) / 1000;
+    a.motion = v[8].Text();
+    a.motionOf = int(number(9, 0, 999)); a.motionFlags = int(number(10, 0, 7)); a.frame = float(number(11, -10000000, 1000000000)) / 100;
+    a.weapon = int(number(12, 0, 999)); a.weaponVariant = int(number(13, 0, 9)); a.shield = int(number(14, 0, 999));
+    a.parts = uint32_t(number(15, 0, 0xFFFFFFFFll)); a.hp = int(number(16, 0, 999)); a.maxHp = int(number(17, 0, 999));
+    for (const char c : v[18].Text()) if (a.name.size() < 7 && uint8_t(c) >= 0x20) a.name += c;
+    if (a.motion.size() > 15) return false;
+    for (const char c : a.motion) if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;   // part of a file name
+    return a.model > 0;
 }
 
 // ---- the session: one thread owns the connection and works through the menu's requests
@@ -233,6 +264,9 @@ struct Session {
     Character who;
     bool out = false;                 // this player is travelling with the caravan
     int rev = 0;
+    Json myself;                      // under the lock: the next "at"
+    bool myselfNew = false;
+    Scene scene;                      // under the lock
     Clock::time_point lastPing{}, retryAt{};
 
     ~Session() { { std::lock_guard g(lock); stop = true; } wake.notify_all(); if (thread.joinable()) thread.join(); }
@@ -247,6 +281,17 @@ struct Session {
     void Notice(const Json& m) {
         std::lock_guard g(lock);
         if (m["ev"].Text() == "members") { view.members = ReadMembers(m["members"]); view.caravan = ReadCaravan(m["caravan"]); }
+        if (m["ev"].Text() == "seen") {
+            scene.area = m["a"].Text(); scene.me = m["me"].Text(); scene.host = m["host"].Text(); scene.caravan = caravanId;
+            scene.others.clear();
+            for (const Json& o : m["p"].Items()) {
+                Traveller t;
+                t.id = o["id"].Text(); t.caravan = o["c"].Text(); t.time = o["t"].Int();
+                for (const Json& p : o["p"].Items()) { Actor a; if (t.actors.size() < 4 && ReadActor(p, a)) t.actors.push_back(std::move(a)); }
+                if (!t.id.empty() && t.id.size() <= 16 && scene.others.size() < 64) scene.others.push_back(std::move(t));
+            }
+            ++scene.serial;
+        }
         if (m["ev"].Text() == "bye") { view.joined = false; view.trouble = m["why"].Text(); caravanId.clear(); }
     }
 
@@ -270,7 +315,7 @@ struct Session {
         return false;
     }
 
-    void Lost() { std::lock_guard g(lock); view.connected = false; }
+    void Lost() { std::lock_guard g(lock); view.connected = false; scene.others.clear(); ++scene.serial; }
 
     static fs::path TokenFile() { return Folder() / "caravans.json"; }
     static std::string TokenKey(const std::string& cid, const std::string& uid) { return cid + "-" + uid; }
@@ -315,7 +360,12 @@ struct Session {
         std::error_code ec;
         std::lock_guard g(lock);
         view.unsent = 0;
-        if (reply["ok"].True()) {
+        if (reply["ok"].True() && !reply["kept"].True()) {
+            // Somebody else leads: the world is theirs to store. This player's characters are saved here already.
+            view.leader = reply["leader"].Text();
+            fs::remove(UnsentFile(caravanId), ec);
+        } else if (reply["ok"].True()) {
+            view.leader.clear();
             rev = int(reply["rev"].Int());
             ++view.stored;
             fs::remove(UnsentFile(caravanId), ec);
@@ -332,8 +382,11 @@ struct Session {
     void Idle() {
         Json m;
         if (line.Open()) {
-            const int got = line.Receive(m, 0);
-            if (got > 0) Notice(m);
+            int got = 0;
+            while ((got = line.Receive(m, 0)) > 0) Notice(m);
+            Json at;
+            { std::lock_guard g(lock); if (std::exchange(myselfNew, false)) at = myself; }
+            if (got >= 0 && at.IsObject() && !line.Send(at)) got = -1;
             if (got < 0) Lost();
             else if (Clock::now() - lastPing > std::chrono::seconds(20)) Ask(Json().Set("op", "ping"), m);
         } else if (out && !address.empty() && Clock::now() > retryAt) {
@@ -353,7 +406,7 @@ struct Session {
             std::function<void()> job;
             {
                 std::unique_lock g(lock);
-                wake.wait_for(g, std::chrono::milliseconds(100), [this] { return stop || !jobs.empty(); });
+                wake.wait_for(g, std::chrono::milliseconds(out ? 10 : 100), [this] { return stop || myselfNew || !jobs.empty(); });
                 if (!jobs.empty()) { job = std::move(jobs.front()); jobs.pop_front(); }
                 else if (stop) break;
             }
@@ -522,9 +575,10 @@ Pending SetOut() {
         s.Ask(Json().Set("op", "setout"), reply);
         if (!reply["ok"].True()) { r.error = reply["error"].Text(); return; }
         s.rev = int(reply["rev"].Int());
+        const bool leads = reply["leads"].True();
         if (!FromBase64(reply["data"].Text(), r.data)) { r.error = "The caravan's progress is damaged."; return; }
         // Progress from an earlier evening that never reached the server, and nobody has played since.
-        if (ReadJson(Session::UnsentFile(s.caravanId), stored)) {
+        if (leads && ReadJson(Session::UnsentFile(s.caravanId), stored)) {
             std::vector<uint8_t> mine;
             if (stored["rev"].Int(-1) == s.rev && FromBase64(stored["data"].Text(), mine)) r.data = std::move(mine);
             s.SendUnsent();
@@ -533,6 +587,19 @@ Pending SetOut() {
         r.state = Result::Done;
     });
 }
+void ShowMyself(const std::string& area, int64_t time, const std::vector<Actor>& actors) {
+    Json people = Json::List();
+    for (const Actor& a : actors) people.Add(WriteActor(a));
+    Session& s = Current();
+    std::lock_guard g(s.lock);
+    if (!s.view.connected) return;
+    s.myself = Json().Set("op", "at").Set("a", area).Set("t", time).Set("p", people);
+    s.myselfNew = true;
+    if (s.scene.area != area && !s.scene.others.empty()) { s.scene.others.clear(); ++s.scene.serial; }
+    s.wake.notify_all();
+}
+Scene Around() { Session& s = Current(); std::lock_guard g(s.lock); return s.scene; }
+
 void LeaveCaravan() {
     Current().Post([] {
         Session& s = Current();

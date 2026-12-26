@@ -41,7 +41,7 @@ struct Dialog {
     std::string text;
     bool question = false;
     int choice = 1;
-    std::function<void()> yes;
+    std::function<void()> yes, no;
 };
 
 struct State {
@@ -284,8 +284,11 @@ void InputCamp(uint16_t p) {
         if (r.state != Result::Done) { Say(r.error); return; }
         g_journey.caravan = Look().caravan;
         g_journey.progress = r.data;
-        g.choice = Choice::SetOut;
-        g.sound = 11;
+        const auto go = [](bool opening) { g_journey.opening = opening; g.choice = Choice::SetOut; g.sound = 11; };
+        if (!r.data.empty()) { go(false); return; }
+        Ask("A new caravan sets out for the first time. Watch the opening?", [go] { go(true); });
+        g.dialog.no = [go] { go(false); };
+        g.dialog.choice = 0;
     });
 }
 
@@ -296,7 +299,7 @@ void InputDialog(uint16_t p) {
     const bool yes = d.question && d.choice == 0 && !(p & kB);
     d.open = false;
     g.sound = yes || !d.question ? 2 : 3;
-    if (yes) { const auto act = d.yes; act(); }
+    if (const auto act = yes ? d.yes : d.no) act();
 }
 
 void FinishField() {
@@ -462,7 +465,7 @@ void DrawCamp(Painter& p, const View& v) {
     p.Title(v.caravan.name);
     for (int i = 0; i < 2; ++i) p.Crest(v.caravan.crest, 86, 94, 60);
     p.Text(156, 98, "Year " + std::to_string(v.caravan.year), kGold, 0.95f);
-    p.Text(156, 122, v.caravan.out.empty() ? "The caravan is in camp." : v.caravan.out + " is travelling with the caravan.", kCream, 0.7f);
+    p.Text(156, 122, v.caravan.out.empty() ? "The caravan is in camp." : v.caravan.party > 1 ? v.caravan.out + " and " + std::to_string(v.caravan.party - 1) + " more are travelling." : v.caravan.out + " is travelling. Set out to join in!", kCream, 0.7f);
     for (size_t i = 0; i < std::min<size_t>(v.members.size(), 8); ++i) {
         const Member& m = v.members[i];
         const float x = i % 2 ? 330.0f : 90.0f, y = 158 + float(i / 2) * 38;

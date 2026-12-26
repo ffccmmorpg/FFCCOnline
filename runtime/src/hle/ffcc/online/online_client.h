@@ -38,7 +38,7 @@ ServerStatus StatusOf(const std::string& address);
 // ---- the connection
 struct Caravan {
     std::string id, name, out;      // out: who is travelling with it
-    int crest = 0, online = 0, members = 0, year = 1;
+    int crest = 0, online = 0, members = 0, year = 1, party = 0;     // party: how many are out
     int64_t played = 0;
     bool locked = false;
 };
@@ -52,6 +52,7 @@ struct View {
     int unsent = 0;                 // progress waiting for the connection
     int stored = 0;                 // how often the server has taken progress in
     std::string trouble;            // why progress was refused
+    std::string leader;             // somebody else keeps the world's progress; empty: this player does
 };
 View Look();
 
@@ -73,5 +74,26 @@ Pending SetOut();
 void LeaveCaravan();
 // Progress is written to disk first and sent as soon as the connection allows.
 void StoreProgress(const std::vector<uint8_t>& data, int year);
+
+// ---- who else is in this scene
+struct Actor {                      // one character, as its own PC shows it right now
+    int slot = 0, model = 0, variant = 0;
+    float x = 0, y = 0, z = 0, turn = 0, scale = 1;
+    std::string motion;             // the animation's name; its owner's model number and flags
+    int motionOf = 0, motionFlags = 1;
+    float frame = 0;
+    int weapon = 0, weaponVariant = 0, shield = 0;
+    uint32_t parts = 0xFFFFFFFFu;   // visible mesh parts
+    int hp = 0, maxHp = 0;
+    std::string name;
+};
+struct Traveller { std::string id, caravan; int64_t time = 0; std::vector<Actor> actors; };
+struct Scene {
+    std::string area, me, host, caravan;    // host: whose PC runs this caravan's monsters here
+    uint64_t serial = 0;                    // grows with every update from the server
+    std::vector<Traveller> others;
+};
+void ShowMyself(const std::string& area, int64_t time, const std::vector<Actor>& actors);   // empty area: nowhere
+Scene Around();
 
 } // namespace FfccOnline

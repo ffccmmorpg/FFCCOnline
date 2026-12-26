@@ -4,6 +4,7 @@
 // of a memory card; the characters come from this PC and never leave it.
 #include "online_draw.h"
 #include "online_menu.h"
+#include "online_people.h"
 
 #include "abi_bridge.h"
 #include "hle_stubs.h"
@@ -24,6 +25,7 @@ extern "C" void func_8006A764(CpuContext* ctx);   // CFlatRuntime2::drawLayer
 extern "C" void func_80020494(CpuContext* ctx);   // CPad::Frame
 extern "C" void func_800FCFB4(CpuContext* ctx);   // CMenuPcs::CalcLoadMenu
 extern "C" void func_800F7EFC(CpuContext* ctx);   // CMenuPcs::DrawLoadMenu
+extern "C" void func_80100B00(CpuContext* ctx);   // CMenuPcs::CalcDiaryMenu: every page of the world map's menus
 extern "C" void func_800C369C(CpuContext* ctx);   // CMemoryCardMan::MakeSaveData
 
 namespace {
@@ -48,6 +50,7 @@ bool g_swallow = false;          // after the menu closes, until every button is
 int g_press = 0;                 // frames until the held-back A press goes to the game
 bool g_leaving = false;          // the mode screen is fading out after a choice
 bool g_travelling = false, g_loaded = false;
+int g_newcomers = 0;             // party slots whose families the world script has yet to set up
 uint16_t g_before = 0;
 int g_repeat = 0;
 int g_noticeUntil = 0;
@@ -96,6 +99,8 @@ uint16_t Held() {
     return held;
 }
 
+bool Opening() { return g_travelling && !g_loaded && SceneName() == "ff44_1"; }
+
 void Notice(const std::string& text, int seconds) { g_notice = text; g_noticeUntil = g_frame + seconds * 25; }
 
 void EndJourney() {
@@ -118,6 +123,11 @@ void PadFrame() {
     const uint16_t repeats = g_repeat > 8 && g_repeat % 2 == 0 ? uint16_t(held & (kUp | kDown | kLeft | kRight)) : 0;
     g_before = held;
 
+    if (Opening() && down & kStart) {                            // what the script does at the end: loadCFlat('ffcc_5')
+        PutString(kGame + 0xCB30, "ffcc_5", 16);
+        ::Memory::Write32(kGame + 0xCB28, 1);
+    }
+
     if (g_press > 0 && --g_press == 0) { SendToGame(); return; }
     if (g_press > 0) { SilencePads(); return; }
     if (g_swallow) { if (held) { SilencePads(); return; } g_swallow = false; }
@@ -135,7 +145,7 @@ void PadFrame() {
             g_travelling = true;
             g_loaded = false;
             ::Memory::Write32(ScriptVariable(2010), 0);
-            ::Memory::Write32(ScriptVariable(2011), 1);
+            ::Memory::Write32(ScriptVariable(2011), CurrentJourney().opening ? 0 : 1);     // 0: the game's own new game, opening included
             g_press = 4; g_leaving = true;
         } else if (!MenuOpen()) g_swallow = true;
         return;
@@ -186,8 +196,14 @@ void LoadJourney(CpuContext* ctx) {
     GameCall(ctx, 0x800C46F8, kCardMan);                         // DestroyMcBuff
     if (!known) {
         MakeCharacter(ctx, j.who);
+        g_newcomers = 1;
         for (uint32_t i = 0; i < 4; ++i) ::Memory::Write32(kPartySlots + i * 4, i ? 0xFFFFFFFFu : 0);
     }
+    RT_LOG(RT_TAG_OS) << "online: caravan loaded (" << (fresh ? "new" : "stored") << " progress, " << (known ? "known" : "new")
+                      << " character, party slot " << int32_t(::Memory::Read32(kPartySlots)) << ")" << std::endl;
+}
+
+void ShowParty(CpuContext* ctx) {                                // on the world map's caravan menu
     GameCall(ctx, 0x800EEC84, kMenuPcs);                         // ChgAllModel
     const uint32_t world = ::Memory::Read32(kWorldState);
     for (uint32_t i = 0; i < 4; ++i) {
@@ -195,8 +211,33 @@ void LoadJourney(CpuContext* ctx) {
         ::Memory::Write16(world + 0x36 + i * 2, slot);
         ::Memory::Write16(world + 0x3E + i * 2, slot);
     }
-    RT_LOG(RT_TAG_OS) << "online: caravan loaded (" << (fresh ? "new" : "stored") << " progress, " << (known ? "known" : "new")
-                      << " character, party slot " << int32_t(::Memory::Read32(kPartySlots)) << ")" << std::endl;
+}
+
+void SetUpFamilies(CpuContext* ctx) {
+    if (!g_travelling || !g_loaded || !g_newcomers || ::Memory::Read16(::Memory::Read32(kWorldState) + 0x1C) > 1) return;
+    const CpuContext saved = *ctx;
+    ctx->gpr[1] -= 0x400;
+    for (uint32_t slot = 0; slot < 8; ++slot)
+        if (g_newcomers >> slot & 1) GameCall(ctx, 0x800F6AB0, kMenuPcs, 0, slot, 0);     // CallWorldParam: setCharaMakeEnd
+    g_newcomers = 0;
+    *ctx = saved;
+    RT_LOG(RT_TAG_OS) << "online: family set up" << std::endl;
+}
+
+// The opening runs "ff44_1" (the story) and then "ffcc_5" (naming the town) before the world map. An online caravan
+// has its name already, so the second one is skipped; what it leaves for the world map is done here.
+void SceneChange(CpuContext* ctx, uint32_t name) {
+    std::string next;
+    for (uint32_t i = 0; i < 15; ++i) { const char c = char(::Memory::Read8(name + i)); if (!c) break; next += c; }
+    if (!g_travelling || g_loaded || next != "ffcc_5") return;
+    PutString(name, "world", 16);
+    LoadJourney(ctx);
+    for (const int i : {0, 1, 2, 3, 4, 5}) ::Memory::Write32(ScriptVariable(i), 0);
+    ::Memory::Write32(ScriptVariable(59), 65535);                // from the beginning: the first page of the diary
+    ::Memory::Write32(ScriptVariable(61), 65535);
+    ::Memory::Write32(ScriptVariable(60), 1);
+    g_loaded = true;
+    RT_LOG(RT_TAG_OS) << "online: the opening is over" << std::endl;
 }
 
 // The save just made for the memory card, split: the world to the server, the characters to this PC.
@@ -220,12 +261,17 @@ void KeepProgress(CpuContext* ctx) {
 }
 
 void DrawNotice(CpuContext* ctx) {
-    if (!g_travelling || !g_loaded) return;
+    static bool opening = false;
+    if (Opening() != opening) { opening = !opening; if (opening) Notice("START: Skip the opening", 6); }
+    if (!g_travelling || (!g_loaded && !opening)) return;
     static bool waiting = false;
     static int stored = 0;
     const View v = Look();
     const bool stuck = v.unsent && !v.connected;
     if (stuck && !waiting) Notice("The server is out of reach. Your progress is kept and sent later.", 6);
+    static std::string leader;
+    if (v.leader != leader && !v.leader.empty()) Notice(v.leader + " leads the caravan and stores its progress. Your characters are saved.", 6);
+    leader = v.leader;
     if (v.stored > stored) Notice("The caravan's progress is stored on the server.", 5);
     waiting = stuck;
     stored = v.stored;
@@ -256,7 +302,9 @@ using namespace FfccOnline;
 
 // Saves made on a journey stay apart from the player's own memory card.
 std::string FfccOnlineCardFolder() { return g_travelling ? CardFolder(CurrentJourney().caravan.id) : std::string(); }
-void FfccOnlineDrawNotice(CpuContext* ctx) { DrawNotice(ctx); }
+bool FfccOnlineTravelling() { return g_travelling && g_loaded; }
+void FfccOnlineSceneChange(CpuContext* ctx, uint32_t name) { SceneChange(ctx, name); }
+void FfccOnlineDrawNotice(CpuContext* ctx) { PeopleNames(ctx); DrawNotice(ctx); }
 
 extern "C" void online_pad_80020494(CpuContext* ctx) { func_80020494(ctx); PadFrame(); }
 REGISTER_NATIVE_FUNCTION_AS(0x80020494, online_pad_80020494, "online_pad_80020494");
@@ -267,6 +315,7 @@ extern "C" void online_layer_8006a764(CpuContext* ctx) {
     if (std::strncmp(name, "playmode_bg", 11) == 0) {
         if (!ModeScreen()) {
             g_modeSince = g_frame;
+            EndJourney();                // a journey given up during the opening
             g_noHandhelds = false;
             RT_LOG(RT_TAG_OS) << "online: mode screen, script state " << ReadScript(2009) << " " << ReadScript(2010) << " " << ReadScript(2011) << std::endl;
         }
@@ -284,11 +333,18 @@ extern "C" void online_calcload_800fcfb4(CpuContext* ctx) {
     if (!g_travelling || ::Memory::Read16(world + 0x10) < 2) { func_800FCFB4(ctx); return; }
     if (g_loaded) return;
     LoadJourney(ctx);
+    ShowParty(ctx);
     g_loaded = true;
     ::Memory::Write16(world + 0x1E, 1);      // m_nextMenuMode: done, on to the world map
     ::Memory::Write16(world + 0x18, 1);      // m_delay
 }
 REGISTER_NATIVE_FUNCTION_AS(0x800FCFB4, online_calcload_800fcfb4, "online_calcload_800fcfb4");
+
+extern "C" void online_world_80100b00(CpuContext* ctx) {
+    SetUpFamilies(ctx);
+    func_80100B00(ctx);
+}
+REGISTER_NATIVE_FUNCTION_AS(0x80100B00, online_world_80100b00, "online_world_80100b00");
 
 extern "C" void online_drawload_800f7efc(CpuContext* ctx) {
     func_800F7EFC(ctx);
