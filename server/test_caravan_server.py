@@ -119,6 +119,41 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await c.ask("ping"))["ok"])
         self.s.tick()
 
+    async def test_coming_back_after_a_dropped_line(self):
+        cid, a, b = await self.together()
+        for p in (a, b):
+            await p.ask("setout")
+            p.tell("at", a="river_0/23", t=1, p=[[0]])
+            await p.ask("ping")
+        self.s.tick()
+        await b.ask("ping")
+        seen = [e for e in b.events if e["ev"] == "seen"][-1]
+        self.assertNotEqual(seen["host"], seen["me"])           # a was here first and runs the monsters
+        again = await self.peer()                               # a's line died, but the server has not noticed
+        self.assertTrue((await again.ask("join", id=cid, member=who(1)))["joined"])
+        await again.ask("setout")
+        again.tell("at", a="river_0/23", t=2, p=[[0]])
+        await again.ask("ping")
+        self.s.tick()
+        await b.ask("ping")
+        seen = [e for e in b.events if e["ev"] == "seen"][-1]
+        self.assertEqual((seen["host"], len(seen["p"])), (seen["me"], 1))      # b took over; a is there once, not twice
+        again.tell("tell", m={"a": "river_0/23", "t": ["x"]})
+        await again.ask("ping")
+        await b.ask("ping")
+        self.assertEqual([e["m"]["t"] for e in b.events if e["ev"] == "told"], [["x"]])
+
+    async def test_a_silent_line_is_given_up(self):
+        before, cs.IDLE_SECONDS = cs.IDLE_SECONDS, 0.3
+        try:
+            cid, a, b = await self.together()
+            for _ in range(5):
+                await asyncio.sleep(0.12)
+                await b.ask("ping")
+            self.assertEqual([m["name"] for m in b.events[-1]["members"] if m["online"]], ["Rolf"])
+        finally:
+            cs.IDLE_SECONDS = before
+
     async def test_password_and_token(self):
         a = await self.peer()
         salt = "ab" * 16

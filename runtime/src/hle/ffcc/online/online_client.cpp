@@ -393,7 +393,7 @@ struct Session {
             if (got >= 0 && at.IsObject() && !line.Send(at)) got = -1;
             for (const Json& t : send) if (got >= 0 && !line.Send(Json().Set("op", "tell").Set("m", t))) got = -1;
             if (got < 0) Lost();
-            else if (Clock::now() - lastPing > std::chrono::seconds(20)) Ask(Json().Set("op", "ping"), m);
+            else if (Clock::now() - lastPing > std::chrono::seconds(8)) Ask(Json().Set("op", "ping"), m);
         } else if (out && !address.empty() && Clock::now() > retryAt) {
             // Dropped in the middle of a journey: get back in quietly, then send what is waiting.
             retryAt = Clock::now() + std::chrono::seconds(10);

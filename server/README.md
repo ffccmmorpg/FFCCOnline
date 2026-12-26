@@ -49,6 +49,12 @@ where its characters are and what they do, and hears about everyone else in the 
 - `tell`: something that happened (a hit, a fallen monster, helping a friend up), passed on as `told` to the travellers of the
   same caravan in the same area. Strangers see each other but never affect each other.
 
+A caravan has one chalice (and one moogle), one set of treasure and one boss: whoever touched a thing last decides where it is,
+and what is taken, opened, unlocked or cast is told to the others. Leaving an area takes everybody along; whoever leads the way
+answers "World Map or back?".
+
+A game that has been silent for 25 seconds is taken out, so that its friends' monsters do not stand still.
+
 Each game decides for itself whether its own players hit or were hit, so there is no waiting for the server.
 
 Passwords are never sent when joining: the game proves that it knows them. The connection itself is not encrypted, so use a

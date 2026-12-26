@@ -2,6 +2,7 @@
 
 #include "online_client.h"
 #include "online_monsters.h"
+#include "online_share.h"
 #include "online_draw.h"
 
 #include "abi_bridge.h"
@@ -111,7 +112,9 @@ struct Person {
 
     uint32_t body = 0, weapon = 0, shield = 0;
     int model = -1, variant = 0, weaponNo = 0, weaponVariant = 0, shieldNo = 0;
-    int weaponNode = -1, shieldNode = -1;
+    int weaponNode = -1, shieldNode = -1, handNode = -1;
+    float hand[3] = {};
+    bool posed = false;
     std::map<std::string, int> motions;   // -> animation slot, -1: does not exist
     std::string motion;
     float alpha = 0;
@@ -151,6 +154,7 @@ bool Dress(CpuContext* ctx, Person& p, const Actor& a) {
         if (!p.body) { p.broken = true; return true; }
         p.weaponNode = Node(ctx, p.body, "r_item");
         p.shieldNode = Node(ctx, p.body, "l_item2");
+        p.handNode = Node(ctx, p.body, "l_item");
         return true;
     }
     const int gender = a.model / 100 % 2 ? 0 : 1;
@@ -264,6 +268,11 @@ void Pose(CpuContext* ctx, Person& p, const Actor& a, const Lens& lens, uint32_t
     Mem::Write32(p.body + 8, flags);
     WriteFloat(p.body + 0xC, depth);
     WriteFloat(p.body + 0x11C, shade);
+    if (const uint32_t nodes = Mem::Read32(model + 0xA8); p.handNode >= 0 && Ram(nodes)) {
+        const uint32_t m = nodes + uint32_t(p.handNode) * kNodeSize + kNodeMatrix;
+        p.hand[0] = ReadFloat(m + 12) + a.x; p.hand[1] = ReadFloat(m + 28) + a.y; p.hand[2] = ReadFloat(m + 44) + a.z;
+        p.posed = true;
+    }
     Hold(ctx, p, p.weapon, p.weaponNode, a, flags, depth);
     Hold(ctx, p, p.shield, p.shieldNode, a, flags, depth);
 }
@@ -353,6 +362,12 @@ bool FriendStanding(const std::string& name) {
         if (t.caravan == scene.caravan && std::any_of(t.actors.begin(), t.actors.end(), [](const Actor& a) { return a.hp > 0; })) return true;
     return false;
 }
+bool FriendHand(const std::string& id, int slot, float (&at)[3]) {
+    const auto it = g_people.find(id + "/" + std::to_string(slot));
+    if (it == g_people.end() || !it->second->posed) return false;
+    std::copy(std::begin(it->second->hand), std::end(it->second->hand), std::begin(at));
+    return true;
+}
 std::string SceneName() { return ReadText(kScriptName, 31); }
 bool IsTown(const std::string& scene) {
     static const char* const towns[] = {"village_0", "weapon_0", "castle_0", "castle_1", "magic_0", "farm_0", "port_0", "port_1", "magmell_0", "thief_0", "thief_1"};
@@ -387,6 +402,7 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
     // Our calls run in the middle of the game's own frame: leave no trace in its registers.
     const auto registers = std::make_unique<CpuContext>(*ctx);
     ctx->gpr[1] -= 0x400;
+    ShareTest(ctx);
     Revive(ctx, around, mine);
     const uint32_t me = PartyBody(uint32_t(mine.front().slot));
     const uint32_t myHandle = Mem::Read32(me + 0xF8), flags = Mem::Read32(myHandle + 8);

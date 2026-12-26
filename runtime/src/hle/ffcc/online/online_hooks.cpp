@@ -5,6 +5,7 @@
 #include "online_draw.h"
 #include "online_menu.h"
 #include "online_people.h"
+#include "online_share.h"
 
 #include "abi_bridge.h"
 #include "hle_stubs.h"
@@ -293,8 +294,11 @@ void DrawNotice(CpuContext* ctx) {
     waiting = stuck;
     stored = v.stored;
     if (!v.trouble.empty() && v.trouble != g_lastNotice) { g_lastNotice = v.trouble; Notice(v.trouble, 10); }
-    if (g_frame > g_noticeUntil) return;
+    const float dark = ShareFade();
+    if (g_frame > g_noticeUntil && dark <= 0) return;
     Painter p(ctx);
+    if (dark > 0) p.Shade(0, 0, 640, 448, dark);
+    if (g_frame > g_noticeUntil) return;
     p.Text(-200, -200, " ", kCream, 0.7f);     // the game leaves its font in another mode; measure in ours
     const float w = p.Width(g_notice, 0.7f) + 32;
     p.Shade(320 - w / 2, 14, w, 28, 0.7f);
