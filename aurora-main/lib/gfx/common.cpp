@@ -1430,7 +1430,14 @@ static void render_pass_impl(const wgpu::RenderPassEncoder& pass, const std::vec
       // aurora's apply_viewport (lib/gfx/encoding.cpp) exactly.
       const float minDepth = gx::UseReversedZ ? 1.0f - vp.zfar : vp.znear;
       const float maxDepth = gx::UseReversedZ ? 1.0f - vp.znear : vp.zfar;
-      pass.SetViewport(vp.left, vp.top, vp.width, vp.height, minDepth, maxDepth);
+      // GPUs clip to whole viewport pixels, so a scaled 93.87 or a 63.99999 wide viewport would never draw its
+      // last column. Cover every partly touched pixel, as the mapped scissor does.
+      constexpr float EdgeTolerance = 1.0f / 256.0f;
+      const float left = std::floor(vp.left + EdgeTolerance);
+      const float top = std::floor(vp.top + EdgeTolerance);
+      const float right = std::ceil(vp.left + vp.width - EdgeTolerance);
+      const float bottom = std::ceil(vp.top + vp.height - EdgeTolerance);
+      pass.SetViewport(left, top, std::max(right - left, 0.0f), std::max(bottom - top, 0.0f), minDepth, maxDepth);
     } break;
     case CommandType::SetScissor: {
       const auto& sc = cmd.data.setScissor;
