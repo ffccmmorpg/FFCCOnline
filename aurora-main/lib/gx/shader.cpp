@@ -1188,8 +1188,10 @@ wgpu::ShaderModule build_shader(const ShaderConfig& config) noexcept {
       vtxXfrAttrs += fmt::format("\n    var tc{} = vec4f({}.rgb, 1.0);", i, vtx_attr(config, GX_VA_CLR0));
     } else if (tcg.src == GX_TG_COLOR1) {
       vtxXfrAttrs += fmt::format("\n    var tc{} = vec4f({}.rgb, 1.0);", i, vtx_attr(config, GX_VA_CLR1));
-    } else
-      UNLIKELY FATAL("unhandled tcg src {}", underlying(tcg.src));
+    } else {
+      // Texgen was never configured
+      vtxXfrAttrs += fmt::format("\n    var tc{} = vec4f(0.0, 0.0, 1.0, 1.0);", i);
+    }
     if (tcg.inputFormAB11) {
       vtxXfrAttrs += fmt::format("\n    tc{}.z = 1.0;", i);
     }
