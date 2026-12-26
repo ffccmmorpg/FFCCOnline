@@ -355,7 +355,9 @@ void PeopleGone(CpuContext* ctx) {
 void PeopleFrame(CpuContext* ctx, bool travelling) {
     ++g_time;
     const std::string scene = travelling ? SceneName() : std::string();
-    const std::vector<Actor> mine = scene.empty() || scene == "world" ? std::vector<Actor>() : MyParty();
+    // Not on the world map, and not in scenes that only tell a story.
+    const bool alone = scene.empty() || scene == "world" || scene == "title" || scene.rfind("ffcc_", 0) == 0 || scene.rfind("ff44", 0) == 0 || scene.rfind("farewell", 0) == 0;
+    const std::vector<Actor> mine = alone ? std::vector<Actor>() : MyParty();
     const std::string area = mine.empty() ? std::string() : scene + "/" + std::to_string(Mem::Read32(kMapId));
     if (area.empty()) {
         if (!g_area.empty()) { PeopleGone(ctx); ShowMyself("", g_time, {}); }

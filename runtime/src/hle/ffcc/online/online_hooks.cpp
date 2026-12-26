@@ -115,8 +115,10 @@ void EndJourney() {
 // For tests: WIICOMPILED_ONLINE_GOTO=<scene> goes straight there from the caravan's menu.
 void GoTo() {
     static const char* const scene = std::getenv("WIICOMPILED_ONLINE_GOTO");
+    static const char* const after = std::getenv("WIICOMPILED_ONLINE_GOTO_AFTER");      // game frames
     static int wait = 0;
-    if (!scene || !g_loaded || g_newcomers || SceneName() != "world" || wait < 0 || ++wait < 50) return;
+    const std::string now = SceneName();
+    if (!scene || !g_loaded || g_newcomers || wait < 0 || (now != "farewell_0" && (now != "world" || ++wait < (after ? std::atoi(after) : 50)))) return;
     wait = -1;
     ::Memory::Write32(ScriptVariable(59), 9);
     ::Memory::Write32(ScriptVariable(60), 1);
@@ -154,11 +156,12 @@ void PadFrame() {
         const Choice choice = TakeChoice();
         if (choice == Choice::Local) { g_press = 4; g_leaving = true; }
         if (choice == Choice::SetOut) {
-            // Into the game's own single-player "load" path: CalcLoadMenu below brings the caravan's progress.
-            g_noHandhelds = true;
+            // Into the game's own "load" path: CalcLoadMenu below brings the caravan's progress.
+            const bool together = CurrentJourney().together;
+            g_noHandhelds = !together;
             g_travelling = true;
             g_loaded = false;
-            ::Memory::Write32(ScriptVariable(2010), 0);
+            ::Memory::Write32(ScriptVariable(2010), together ? 1 : 0);
             ::Memory::Write32(ScriptVariable(2011), CurrentJourney().opening ? 0 : 1);     // 0: the game's own new game, opening included
             g_press = 4; g_leaving = true;
         } else if (!MenuOpen()) g_swallow = true;

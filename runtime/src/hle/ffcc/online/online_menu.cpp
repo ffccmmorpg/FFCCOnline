@@ -279,7 +279,9 @@ void InputNewCharacter(uint16_t p) {
 
 void InputCamp(uint16_t p) {
     if (p & kB) { Ask("Leave the caravan's camp?", [] { Leave(); }); return; }
+    if (p & (kLeft | kRight) && HandheldsReady()) { g_journey.together = !g_journey.together; g.sound = 1; return; }
     if (!(p & (kA | kStart))) return;
+    if (!HandheldsReady()) g_journey.together = false;
     WaitFor("Getting the caravan ready...", SetOut(), [](const Result& r) {
         if (r.state != Result::Done) { Say(r.error); return; }
         g_journey.caravan = Look().caravan;
@@ -473,10 +475,15 @@ void DrawCamp(Painter& p, const View& v) {
         p.Text(x + 44, y + 6, m.name, m.online ? kCream : kGrey, 0.85f);
         p.Text(x + 140, y + 10, m.out ? "travelling" : m.online ? "in camp" : "away", m.online ? kGold : kGrey, 0.6f);
     }
-    if (v.members.size() > 8) p.Text(90, 312, "and " + std::to_string(v.members.size() - 8) + " more", kGrey, 0.65f);
+    if (v.members.size() > 8) p.Text(440, 98, "and " + std::to_string(v.members.size() - 8) + " more", kGrey, 0.65f);
+    if (HandheldsReady()) {
+        p.Centered(320, 306, g_journey.together ? "Several players on this PC, one handheld each" : "One player on this PC", kCream, 0.7f);
+        p.Text(76, 306, "<", kGold, 0.8f);
+        p.Text(554, 306, ">", kGold, 0.8f);
+    }
     p.Plaque(320, 344, 200, true, "Set Out");
     p.Hand(184, 330);
-    p.Help("A: Set out   B: Leave the camp");
+    p.Help(HandheldsReady() ? "A: Set out   Left/Right: Players on this PC   B: Leave" : "A: Set out   B: Leave the camp");
 }
 
 void DrawDialog(Painter& p) {

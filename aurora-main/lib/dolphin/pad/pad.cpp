@@ -2032,7 +2032,9 @@ static uint16_t ffcc_gba_keys_from_keyboard(uint32_t port) {
 static uint16_t ffcc_gba_keys_from_pad_file(uint32_t port) {
   static const char* s_path = std::getenv("WIICOMPILED_PAD_FILE");
   if (s_path == nullptr || !ffcc_fake_gba_forced(port)) return 0;
-  std::FILE* f = std::fopen(s_path, "rb");
+  // "<file>.1" drives port 1 on its own when it exists.
+  std::FILE* f = port == 0 ? nullptr : std::fopen((std::string(s_path) + "." + std::to_string(port)).c_str(), "rb");
+  if (f == nullptr) f = std::fopen(s_path, "rb");
   if (f == nullptr) return 0;
   unsigned pad = 0;
   if (std::fscanf(f, "%x", &pad) != 1) pad = 0;
