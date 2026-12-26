@@ -1,0 +1,140 @@
+"""python test_caravan_server.py - checks the caravan server over a real local connection."""
+import asyncio, base64, hashlib, hmac, json, os, tempfile, unittest
+import caravan_server as cs
+
+cs.log = lambda line: None
+
+
+class Peer:
+    async def open(self, port):
+        self.r, self.w = await asyncio.open_connection("127.0.0.1", port, limit=cs.MAX_LINE)
+        self.events = []
+        return self
+
+    async def ask(self, op, **kw):
+        self.w.write(json.dumps(dict(kw, op=op)).encode() + b"\n")
+        while True:
+            m = json.loads(await asyncio.wait_for(self.r.readline(), 5))
+            if "ev" not in m:
+                return m
+            self.events.append(m)
+
+    def close(self):
+        self.w.close()
+
+
+def who(n, name="Mira"):
+    return {"uid": "%032x" % n, "name": name, "tribe": 3, "gender": 1, "look": 2, "trade": 0}
+
+
+class CaravanServer(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = os.path.join(self.dir.name, "c.db")
+        self.s = cs.Server(self.db, "Test", max_players=3, max_caravans=3)
+        self.l = await asyncio.start_server(self.s.serve, "127.0.0.1", 0, limit=cs.MAX_LINE)
+        self.port = self.l.sockets[0].getsockname()[1]
+        self.peers = []
+
+    async def asyncTearDown(self):
+        for p in self.peers:
+            p.close()
+        self.l.close()
+        await asyncio.sleep(0.05)
+        self.s.db.close()
+        self.dir.cleanup()
+
+    async def peer(self):
+        self.peers.append(await Peer().open(self.port))
+        return self.peers[-1]
+
+    async def test_open_caravan_save_and_reload(self):
+        a = await self.peer()
+        self.assertEqual((await a.ask("status"))["players"], 0)
+        cid = (await a.ask("create", name="Tipa", crest=1))["id"]
+        self.assertFalse((await a.ask("create", name="tipa", crest=1))["ok"])
+        self.assertTrue((await a.ask("join", id=cid, member=who(1)))["joined"])
+        out = await a.ask("setout")
+        self.assertEqual((out["rev"], out["data"]), (0, ""))
+        blob = os.urandom(0x8BD0)
+        self.assertEqual((await a.ask("save", rev=0, year=2, data=base64.b64encode(blob).decode()))["rev"], 1)
+        self.assertFalse((await a.ask("save", rev=0, year=2, data="AAAA"))["ok"])
+        a.close()
+        await asyncio.sleep(0.05)
+        b = await self.peer()
+        row = (await b.ask("list"))["caravans"][0]
+        self.assertEqual((row["name"], row["year"], row["online"], row["members"], row["out"]), ("Tipa", 2, 0, 1, ""))
+        await b.ask("join", id=cid, member=who(2, "Rolf"))
+        self.assertEqual(base64.b64decode((await b.ask("setout"))["data"]), blob)
+
+    async def test_one_traveller_at_a_time(self):
+        a, b = await self.peer(), await self.peer()
+        cid = (await a.ask("create", name="Tipa", crest=1))["id"]
+        await a.ask("join", id=cid, member=who(1))
+        await b.ask("join", id=cid, member=who(2, "Rolf"))
+        await a.ask("setout")
+        r = await b.ask("setout")
+        self.assertFalse(r["ok"])
+        self.assertIn("Mira", r["error"])
+        self.assertFalse((await b.ask("save", rev=0, data="AAAA"))["ok"])
+        self.assertTrue(any(m["out"] for m in b.events[-1]["members"]))
+        a.close()
+        await asyncio.sleep(0.1)
+        self.assertTrue((await b.ask("setout"))["ok"])
+
+    async def test_password_and_token(self):
+        a = await self.peer()
+        salt = "ab" * 16
+        key = hashlib.pbkdf2_hmac("sha256", b"moogle", bytes.fromhex(salt), 1000)
+        cid = (await a.ask("create", name="Secret", crest=0, salt=salt, key=key.hex()))["id"]
+        listed = (await a.ask("list"))["caravans"][0]
+        self.assertTrue(listed["locked"])
+        self.assertNotIn("key", listed)
+        self.assertTrue((await a.ask("join", id=cid, member=who(1)))["password"])
+        c = await a.ask("challenge", id=cid)
+        proof = hmac.new(key, bytes.fromhex(c["nonce"]), hashlib.sha256).hexdigest()
+        joined = await a.ask("join", id=cid, member=who(1), proof=proof)
+        self.assertTrue(joined["joined"])
+        b = await self.peer()
+        self.assertFalse((await b.ask("join", id=cid, member=who(2), proof=proof))["ok"])   # a replayed answer
+        self.assertTrue((await b.ask("join", id=cid, member=who(2), token=joined["token"]))["password"])
+        self.assertTrue((await b.ask("join", id=cid, member=who(1), token=joined["token"]))["joined"])
+        for _ in range(12):
+            await b.ask("challenge", id=cid)
+            last = await b.ask("join", id=cid, member=who(3), proof="00" * 32)
+        self.assertIn("Too many", last["error"])
+
+    async def test_limits_and_bad_input(self):
+        a = await self.peer()
+        for bad in (dict(name="", crest=0), dict(name="x" * 15, crest=0), dict(name="a", crest=9), dict(name=5, crest=0),
+                    dict(name="a", crest=0, key="zz", salt="ab" * 16), dict(name="\u3042", crest=0), dict(name="a", crest=True)):
+            self.assertFalse((await a.ask("create", **bad))["ok"], bad)
+        ids = [(await a.ask("create", name="c%d" % i, crest=0))["id"] for i in range(3)]
+        self.assertIn("room", (await a.ask("create", name="c9", crest=0))["error"])
+        for bad in (None, {}, dict(who(1), name="toolongname"), dict(who(1), uid="1"), dict(who(1), tribe=-1)):
+            self.assertFalse((await a.ask("join", id=ids[0], member=bad))["ok"], bad)
+        self.assertFalse((await a.ask("join", id=["x"], member=who(1)))["ok"])
+        self.assertFalse((await a.ask("setout"))["ok"])
+        await a.ask("join", id=ids[0], member=who(1))
+        for data in ("", "!!", base64.b64encode(b"x" * (cs.MAX_SAVE + 1)).decode()):
+            self.assertFalse((await a.ask("save", rev=0, data=data))["ok"])
+        for i in (2, 3):
+            await (await self.peer()).ask("join", id=ids[0], member=who(i))
+        self.assertIn("full", (await (await self.peer()).ask("join", id=ids[0], member=who(4)))["error"])
+        for junk in (b"GET / HTTP/1.1\r\n", b"[]\n", b'{"op":"__init__"}\n', b"[" * 100000 + b"\n", b"x" * (cs.MAX_LINE + 9)):
+            p = await self.peer()
+            p.w.write(junk)
+            self.assertEqual(await asyncio.wait_for(p.r.read(), 5), b"")
+        self.assertTrue((await a.ask("status"))["ok"])
+
+    async def test_backups_are_limited(self):
+        a = await self.peer()
+        cid = (await a.ask("create", name="Tipa", crest=1))["id"]
+        await a.ask("join", id=cid, member=who(1))
+        for i in range(14):
+            self.assertEqual((await a.ask("save", rev=i, data="AAAA"))["rev"], i + 1)
+        self.assertEqual(self.s.db.execute("SELECT COUNT(*) FROM saves").fetchone()[0], cs.BACKUPS)
+
+
+if __name__ == "__main__":
+    unittest.main()

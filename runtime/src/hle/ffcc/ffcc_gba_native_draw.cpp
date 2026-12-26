@@ -48,6 +48,8 @@
 extern "C" void func_8009631C(CpuContext* ctx);   // CMenuPcs::draw, translated body
 extern "C" void GX__Begin_8016f0f0(uint32_t t, uint32_t vf, uint32_t nv);
 extern "C" uint16_t FfccGbaReadKeys(uint32_t chan);
+extern "C" bool FfccGbaPortHasController(uint32_t chan);
+void FfccOnlineDrawNotice(CpuContext* ctx);   // online_hooks.cpp
 extern "C" uint16_t FfccGbaClientKeys(uint32_t chan);
 
 namespace FfccGbaScreens {
@@ -59,7 +61,7 @@ namespace {
 // The handheld's screen is shown while the player is in its menu (control mode 1 or the pause menu) or
 // creating a character; in the field it stays hidden like a handheld resting in the player's lap.
 bool GbaVisible(uint32_t port) {
-    return FfccMgba::Active(port) && (FfccGbaScreens::MenuOpen(port) || FfccGbaScreens::ModeType(port) == 1);
+    return FfccMgba::Active(port) && FfccGbaPortHasController(port) && (FfccGbaScreens::MenuOpen(port) || FfccGbaScreens::ModeType(port) == 1);
 }
 } // namespace
 
@@ -369,6 +371,7 @@ void DrawGbaFrame(CpuContext* ctx, uint32_t port, float x, float y, float w, flo
 
 extern "C" void draw_gba_native_8009631c(CpuContext* ctx) {
     func_8009631C(ctx);
+    FfccOnlineDrawNotice(ctx);
     InitScratch();
     if (!g_bridgeChecked) {
         g_bridgeChecked = true;

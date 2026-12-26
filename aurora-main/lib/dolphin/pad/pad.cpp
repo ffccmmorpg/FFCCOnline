@@ -1981,7 +1981,9 @@ static aurora::input::GameController* ffcc_gba_controller(uint32_t port) {
   if (ffcc_fake_gba_forced(port)) return aurora::input::get_controller_for_player(0);
   return nullptr;
 }
+extern "C" bool FfccOnlineNoHandhelds();   // online_hooks.cpp: single player and online journeys
 extern "C" bool FfccGbaPortHasController(uint32_t port) {
+  if (FfccOnlineNoHandhelds()) return false;
   // Port 0 counts only when forced: FFCC multiplayer puts EVERY player on a GBA and refuses to
   // start with a GameCube pad plugged in ("make sure no Controllers are connected").
   if (port > 3) return false;

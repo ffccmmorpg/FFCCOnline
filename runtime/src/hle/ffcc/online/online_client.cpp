@@ -1,0 +1,556 @@
+#include "online_client.h"
+
+#include "runtime_log.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <thread>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+using Socket = SOCKET;
+static constexpr Socket kNoSocket = INVALID_SOCKET;
+static void CloseSocket(Socket s) { closesocket(s); }
+static bool WouldBlock() { return WSAGetLastError() == WSAEWOULDBLOCK; }
+static void SetBlocking(Socket s, bool on) { u_long v = on ? 0 : 1; ioctlsocket(s, FIONBIO, &v); }
+static constexpr int kSendFlags = 0;
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+using Socket = int;
+static constexpr Socket kNoSocket = -1;
+static void CloseSocket(Socket s) { close(s); }
+static bool WouldBlock() { return errno == EINPROGRESS || errno == EWOULDBLOCK || errno == EAGAIN; }
+static void SetBlocking(Socket s, bool on) { const int f = fcntl(s, F_GETFL, 0); fcntl(s, F_SETFL, on ? f & ~O_NONBLOCK : f | O_NONBLOCK); }
+#ifdef MSG_NOSIGNAL
+static constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+static constexpr int kSendFlags = 0;
+#endif
+#endif
+
+namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
+
+namespace FfccOnline {
+namespace {
+
+// ---- files
+fs::path Folder() {
+    const fs::path p = fs::current_path() / "UserData" / "online";
+    std::error_code ec;
+    fs::create_directories(p / "characters", ec);
+    return p;
+}
+
+bool SafeId(const std::string& s) {
+    return !s.empty() && s.size() <= 64 && s.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
+std::vector<uint8_t> ReadAll(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), {});
+}
+
+// Write beside the old file and swap, so a crash half-way never costs the old one.
+bool WriteAll(const fs::path& p, const void* data, size_t size) {
+    fs::path tmp = p;
+    tmp += ".new";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        f.write(static_cast<const char*>(data), std::streamsize(size));
+        f.flush();
+        if (!f) return false;
+    }
+    std::error_code ec;
+    fs::rename(tmp, p, ec);
+    return !ec;
+}
+
+bool ReadJson(const fs::path& p, Json& out) {
+    const std::vector<uint8_t> raw = ReadAll(p);
+    return Json::Parse(std::string(raw.begin(), raw.end()), out);
+}
+bool WriteJson(const fs::path& p, const Json& j) { const std::string s = j.Dump(); return WriteAll(p, s.data(), s.size()); }
+
+// ---- sockets
+bool StartSockets() {
+#ifdef _WIN32
+    static const bool ok = [] { WSADATA d; return WSAStartup(MAKEWORD(2, 2), &d) == 0; }();
+    return ok;
+#else
+    return true;
+#endif
+}
+
+void SplitAddress(const std::string& address, std::string& host, std::string& port) {
+    host = address;
+    port = std::to_string(kDefaultPort);
+    const size_t colon = address.rfind(':');
+    if (!address.empty() && address[0] == '[') {                       // [::1]:27440
+        const size_t close = address.find(']');
+        if (close == std::string::npos) return;
+        host = address.substr(1, close - 1);
+        if (close + 2 < address.size() && address[close + 1] == ':') port = address.substr(close + 2);
+    } else if (colon != std::string::npos && address.find(':') == colon) {
+        host = address.substr(0, colon);
+        port = address.substr(colon + 1);
+    }
+}
+
+// A connection that speaks one JSON object per line.
+class Line {
+public:
+    ~Line() { Close(); }
+    void Close() { if (m_socket != kNoSocket) CloseSocket(m_socket); m_socket = kNoSocket; m_in.clear(); }
+    bool Open() const { return m_socket != kNoSocket; }
+
+    bool Dial(const std::string& address) {
+        Close();
+        if (!StartSockets()) return false;
+        std::string host, port;
+        SplitAddress(address, host, port);
+        addrinfo hints{}, *found = nullptr;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo(host.c_str(), port.c_str(), &hints, &found) != 0) return false;
+        for (addrinfo* a = found; a && !Open(); a = a->ai_next) {
+            Socket s = ::socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+            if (s == kNoSocket) continue;
+            SetBlocking(s, false);
+            bool up = ::connect(s, a->ai_addr, socklen_t(a->ai_addrlen)) == 0;
+            if (!up && WouldBlock()) {
+                fd_set w, e;
+                FD_ZERO(&w); FD_SET(s, &w); FD_ZERO(&e); FD_SET(s, &e);
+                timeval tv{4, 0};
+                if (select(int(s) + 1, nullptr, &w, &e, &tv) > 0 && FD_ISSET(s, &w)) {
+                    int err = 0;
+                    socklen_t len = sizeof(err);
+                    getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &len);
+                    up = err == 0;
+                }
+            }
+            if (up) {
+                const int one = 1;
+                setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
+                m_socket = s;
+            } else CloseSocket(s);
+        }
+        freeaddrinfo(found);
+        return Open();
+    }
+
+    bool Send(const Json& j) {
+        const std::string s = j.Dump() + "\n";
+        const auto until = Clock::now() + std::chrono::seconds(10);
+        for (size_t at = 0; at < s.size();) {
+            const auto n = ::send(m_socket, s.data() + at, int(s.size() - at), kSendFlags);
+            if (n > 0) { at += size_t(n); continue; }
+            if (n == 0 || !WouldBlock() || Clock::now() > until) { Close(); return false; }
+            Wait(50, true);
+        }
+        return true;
+    }
+
+    // 1: got a message, 0: nothing yet, -1: the connection is gone.
+    int Receive(Json& out, int waitMs) {
+        const auto until = Clock::now() + std::chrono::milliseconds(waitMs);
+        for (;;) {
+            const size_t nl = m_in.find('\n');
+            if (nl != std::string::npos) {
+                const std::string line = m_in.substr(0, nl);
+                m_in.erase(0, nl + 1);
+                if (Json::Parse(line, out) && out.IsObject()) return 1;
+                Close();
+                return -1;
+            }
+            if (!Open() || m_in.size() > 4u * 1024 * 1024) { Close(); return -1; }
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now()).count();
+            if (!Wait(int(std::max<int64_t>(left, 0)), false)) return 0;
+            char buf[16384];
+            const auto n = ::recv(m_socket, buf, sizeof(buf), 0);
+            if (n > 0) m_in.append(buf, size_t(n));
+            else if (n == 0 || !WouldBlock()) { Close(); return -1; }
+        }
+    }
+
+private:
+    bool Wait(int ms, bool toWrite) {
+        fd_set set;
+        FD_ZERO(&set); FD_SET(m_socket, &set);
+        timeval tv{ms / 1000, (ms % 1000) * 1000};
+        return select(int(m_socket) + 1, toWrite ? nullptr : &set, toWrite ? &set : nullptr, nullptr, &tv) > 0;
+    }
+    Socket m_socket = kNoSocket;
+    std::string m_in;
+};
+
+Caravan ReadCaravan(const Json& j) {
+    Caravan c;
+    c.id = j["id"].Text(); c.name = j["name"].Text(); c.out = j["out"].Text();
+    c.crest = int(j["crest"].Int()) & 3; c.online = int(j["online"].Int()); c.members = int(j["members"].Int());
+    c.year = int(j["year"].Int(1)); c.played = j["played"].Int(); c.locked = j["locked"].True();
+    return c;
+}
+std::vector<Member> ReadMembers(const Json& j) {
+    std::vector<Member> out;
+    for (const Json& m : j.Items())
+        out.push_back({m["name"].Text(), int(m["tribe"].Int()) & 3, int(m["gender"].Int()) & 1, int(m["look"].Int()) & 3,
+                       int(m["trade"].Int()) & 7, m["online"].True(), m["out"].True()});
+    return out;
+}
+
+// ---- the session: one thread owns the connection and works through the menu's requests
+struct Session {
+    std::mutex lock;
+    std::condition_variable wake;
+    std::deque<std::function<void()>> jobs;
+    View view;
+    std::thread thread;
+    bool stop = false;
+
+    // Only the session thread touches these.
+    Line line;
+    std::string address, caravanId;
+    Character who;
+    bool out = false;                 // this player is travelling with the caravan
+    int rev = 0;
+    Clock::time_point lastPing{}, retryAt{};
+
+    ~Session() { { std::lock_guard g(lock); stop = true; } wake.notify_all(); if (thread.joinable()) thread.join(); }
+
+    void Post(std::function<void()> job) {
+        std::lock_guard g(lock);
+        if (!thread.joinable()) thread = std::thread([this] { Run(); });
+        jobs.push_back(std::move(job));
+        wake.notify_all();
+    }
+
+    void Notice(const Json& m) {
+        std::lock_guard g(lock);
+        if (m["ev"].Text() == "members") { view.members = ReadMembers(m["members"]); view.caravan = ReadCaravan(m["caravan"]); }
+        if (m["ev"].Text() == "bye") { view.joined = false; view.trouble = m["why"].Text(); caravanId.clear(); }
+    }
+
+    // Send a request and wait for its answer; notices that arrive in between are handled on the way.
+    bool Ask(const Json& request, Json& reply) {
+        if (line.Open() && line.Send(request)) {
+            lastPing = Clock::now();
+            const auto until = lastPing + std::chrono::seconds(10);
+            while (Clock::now() < until) {
+                const int got = line.Receive(reply, 250);
+                if (got < 0) break;
+                if (got == 0) continue;
+                if (reply["ev"].Text().empty()) return true;
+                Notice(reply);
+            }
+        }
+        line.Close();
+        Lost();
+        reply = Json();
+        reply.Set("error", "The connection to the server was lost.");
+        return false;
+    }
+
+    void Lost() { std::lock_guard g(lock); view.connected = false; }
+
+    static fs::path TokenFile() { return Folder() / "caravans.json"; }
+    static std::string TokenKey(const std::string& cid, const std::string& uid) { return cid + "-" + uid; }
+    static fs::path UnsentFile(const std::string& cid) { return Folder() / ("unsent-" + cid + ".json"); }
+
+    bool Join(const std::string& id, const Character& c, const std::string& password, Result& r) {
+        Json tokens, reply;
+        ReadJson(TokenFile(), tokens);
+        Json member;
+        member.Set("uid", c.uid).Set("name", c.name).Set("tribe", c.tribe).Set("gender", c.gender).Set("look", c.look).Set("trade", c.trade);
+        Json request;
+        request.Set("op", "join").Set("id", id).Set("member", member);
+        const std::string token = tokens[TokenKey(id, c.uid).c_str()].Text();
+        if (!token.empty()) request.Set("token", token);
+        if (!password.empty()) {
+            Json challenge;
+            Ask(Json().Set("op", "challenge").Set("id", id), challenge);
+            if (!challenge["ok"].True()) { r.error = challenge["error"].Text(); return false; }
+            if (!challenge["salt"].Text().empty())
+                request.Set("proof", PasswordProof(PasswordKey(password, challenge["salt"].Text()), challenge["nonce"].Text()));
+        }
+        Ask(request, reply);
+        if (!reply["ok"].True()) { r.error = reply["error"].Text(); return false; }
+        if (!reply["joined"].True()) { r.state = Result::NeedPassword; return false; }
+        tokens.Set(TokenKey(id, c.uid).c_str(), reply["token"]);
+        WriteJson(TokenFile(), tokens);
+        caravanId = id; who = c;
+        std::lock_guard g(lock);
+        view.joined = true;
+        view.trouble.clear();
+        view.caravan = ReadCaravan(reply["caravan"]);
+        view.members = ReadMembers(reply["members"]);
+        return true;
+    }
+
+    // Send stored progress. Returns false when it must be tried again later.
+    bool SendUnsent() {
+        Json stored;
+        if (caravanId.empty() || !ReadJson(UnsentFile(caravanId), stored)) return true;
+        Json reply;
+        if (!Ask(Json().Set("op", "save").Set("rev", stored["rev"]).Set("year", stored["year"]).Set("data", stored["data"]), reply)) return false;
+        std::error_code ec;
+        std::lock_guard g(lock);
+        view.unsent = 0;
+        if (reply["ok"].True()) {
+            rev = int(reply["rev"].Int());
+            ++view.stored;
+            fs::remove(UnsentFile(caravanId), ec);
+            RT_LOG(RT_TAG_OS) << "online: caravan progress stored, revision " << rev << std::endl;
+        } else {
+            // Somebody else's progress is newer. Keep ours on disk under another name instead of dropping it.
+            view.trouble = reply["error"].Text();
+            fs::rename(UnsentFile(caravanId), Folder() / ("refused-" + caravanId + ".json"), ec);
+            RT_LOG(RT_TAG_OS) << "online: progress refused: " << view.trouble << std::endl;
+        }
+        return true;
+    }
+
+    void Idle() {
+        Json m;
+        if (line.Open()) {
+            const int got = line.Receive(m, 0);
+            if (got > 0) Notice(m);
+            if (got < 0) Lost();
+            else if (Clock::now() - lastPing > std::chrono::seconds(20)) Ask(Json().Set("op", "ping"), m);
+        } else if (out && !address.empty() && Clock::now() > retryAt) {
+            // Dropped in the middle of a journey: get back in quietly, then send what is waiting.
+            retryAt = Clock::now() + std::chrono::seconds(10);
+            Result r;
+            if (line.Dial(address) && Join(caravanId, who, "", r) && SendUnsent()) {
+                { std::lock_guard g(lock); view.connected = true; }
+                Ask(Json().Set("op", "setout"), m);
+                RT_LOG(RT_TAG_OS) << "online: connected again" << std::endl;
+            }
+        }
+    }
+
+    void Run() {
+        for (;;) {
+            std::function<void()> job;
+            {
+                std::unique_lock g(lock);
+                wake.wait_for(g, std::chrono::milliseconds(100), [this] { return stop || !jobs.empty(); });
+                if (!jobs.empty()) { job = std::move(jobs.front()); jobs.pop_front(); }
+                else if (stop) break;
+            }
+            if (job) job(); else Idle();
+        }
+        line.Close();
+    }
+};
+
+Session& Current() { static Session s; return s; }
+
+// Runs `work` on the session thread; it fills in the result, which the menu then sees all at once.
+Pending Start(std::function<void(Session&, Result&)> work) {
+    auto shared = std::make_shared<Result>();
+    Current().Post([shared, work] {
+        Session& s = Current();
+        Result r;
+        r.state = Result::Failed;
+        work(s, r);
+        if (r.state == Result::Failed && r.error.empty()) r.error = "The server gave no answer.";
+        std::lock_guard g(s.lock);
+        *shared = std::move(r);
+    });
+    return shared;
+}
+
+std::mutex g_statusLock;
+struct Check { ServerStatus status; bool running = false; };
+std::map<std::string, Check> g_status;
+
+} // namespace
+
+// ---------------------------------------------------------------- files
+std::vector<SavedServer> LoadServers() {
+    Json j;
+    std::vector<SavedServer> out;
+    if (ReadJson(Folder() / "servers.json", j))
+        for (const Json& s : j["servers"].Items())
+            if (!s["address"].Text().empty()) out.push_back({s["name"].Text(), s["address"].Text()});
+    return out;
+}
+void SaveServers(const std::vector<SavedServer>& servers) {
+    Json list = Json::List();
+    for (const SavedServer& s : servers) list.Add(Json().Set("name", s.name).Set("address", s.address));
+    WriteJson(Folder() / "servers.json", Json().Set("servers", list));
+}
+
+std::vector<Character> LoadCharacters() {
+    std::vector<std::pair<fs::file_time_type, Character>> found;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(Folder() / "characters", ec)) {
+        Json j;
+        if (e.path().extension() != ".json" || !ReadJson(e.path(), j)) continue;
+        Character c;
+        c.uid = j["uid"].Text(); c.name = j["name"].Text();
+        c.tribe = int(j["tribe"].Int()) & 3; c.gender = int(j["gender"].Int()) & 1;
+        c.look = int(j["look"].Int()) & 3; c.trade = int(j["trade"].Int()) & 7;
+        if (c.uid.size() != 32 || !SafeId(c.uid) || c.name.empty() || c.name.size() > 7) continue;
+        if (!FromBase64(j["data"].Text(), c.data)) c.data.clear();
+        found.emplace_back(e.last_write_time(ec), std::move(c));
+    }
+    std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<Character> out;
+    for (auto& f : found) out.push_back(std::move(f.second));
+    return out;
+}
+bool SaveCharacter(const Character& c) {
+    if (!SafeId(c.uid)) return false;
+    return WriteJson(Folder() / "characters" / (c.uid + ".json"),
+                     Json().Set("uid", c.uid).Set("name", c.name).Set("tribe", c.tribe).Set("gender", c.gender)
+                           .Set("look", c.look).Set("trade", c.trade).Set("data", ToBase64(c.data)));
+}
+void DeleteCharacter(const std::string& uid) {
+    // Kept as a .deleted file: a mistaken press must not cost somebody a whole character.
+    std::error_code ec;
+    if (SafeId(uid)) fs::rename(Folder() / "characters" / (uid + ".json"), Folder() / "characters" / (uid + ".deleted"), ec);
+}
+std::string CardFolder(const std::string& caravanId) {
+    return SafeId(caravanId) ? (Folder() / ("card-" + caravanId)).string() : std::string();
+}
+
+// ---------------------------------------------------------------- server status
+void CheckServer(const std::string& address) {
+    {
+        std::lock_guard g(g_statusLock);
+        Check& c = g_status[address];
+        if (c.running) return;
+        c.running = true;
+    }
+    std::thread([address] {
+        ServerStatus s;
+        s.state = ServerStatus::Offline;
+        Line line;
+        Json m;
+        if (line.Dial(address)) {
+            const auto t0 = Clock::now();
+            if (line.Send(Json().Set("op", "status")) && line.Receive(m, 4000) > 0 && m["ok"].True()) {
+                s.delayMs = int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count());
+                s.state = m["proto"].Int() == 1 ? ServerStatus::Online : ServerStatus::Different;
+                s.name = m["name"].Text(); s.players = int(m["players"].Int());
+                s.max = int(m["max"].Int()); s.caravans = int(m["caravans"].Int());
+            }
+        }
+        std::lock_guard g(g_statusLock);
+        g_status[address] = {s, false};
+    }).detach();
+}
+ServerStatus StatusOf(const std::string& address) { std::lock_guard g(g_statusLock); return g_status[address].status; }
+
+// ---------------------------------------------------------------- requests
+View Look() { Session& s = Current(); std::lock_guard g(s.lock); return s.view; }
+Result Poll(const Pending& p) { Session& s = Current(); std::lock_guard g(s.lock); return p ? *p : Result{Result::Failed, "", "", {}}; }
+
+static void List(Session& s, Result& r) {
+    Json reply;
+    s.Ask(Json().Set("op", "list"), reply);
+    if (!reply["ok"].True()) { r.error = reply["error"].Text(); return; }
+    std::vector<Caravan> caravans;
+    for (const Json& c : reply["caravans"].Items()) caravans.push_back(ReadCaravan(c));
+    r.state = Result::Done;
+    std::lock_guard g(s.lock);
+    s.view.caravans = std::move(caravans);
+    s.view.listed = true;
+}
+
+Pending Connect(const std::string& address) {
+    return Start([address](Session& s, Result& r) {
+        s.line.Close(); s.out = false; s.caravanId.clear(); s.address = address;
+        { std::lock_guard g(s.lock); s.view = View(); }
+        if (!s.line.Dial(address)) { r.error = "The server cannot be reached."; return; }
+        List(s, r);
+        std::lock_guard g(s.lock);
+        s.view.connected = r.state == Result::Done;
+    });
+}
+void Disconnect() {
+    Current().Post([] {
+        Session& s = Current();
+        s.line.Close(); s.out = false; s.caravanId.clear(); s.address.clear();
+        std::lock_guard g(s.lock);
+        s.view = View();
+    });
+}
+Pending RefreshCaravans() { return Start(List); }
+
+Pending CreateCaravan(const std::string& name, int crest, const std::string& password) {
+    return Start([=](Session& s, Result& r) {
+        Json request, reply;
+        request.Set("op", "create").Set("name", name).Set("crest", crest);
+        if (!password.empty()) {
+            const std::string salt = RandomHex(16);
+            request.Set("salt", salt).Set("key", PasswordKey(password, salt));
+        }
+        s.Ask(request, reply);
+        if (!reply["ok"].True()) { r.error = reply["error"].Text(); return; }
+        r.id = reply["id"].Text();
+        r.state = Result::Done;
+    });
+}
+Pending JoinCaravan(const std::string& id, const Character& who, const std::string& password) {
+    return Start([=](Session& s, Result& r) { if (SafeId(id) && s.Join(id, who, password, r)) r.state = Result::Done; });
+}
+Pending SetOut() {
+    return Start([](Session& s, Result& r) {
+        Json reply, stored;
+        s.Ask(Json().Set("op", "setout"), reply);
+        if (!reply["ok"].True()) { r.error = reply["error"].Text(); return; }
+        s.rev = int(reply["rev"].Int());
+        if (!FromBase64(reply["data"].Text(), r.data)) { r.error = "The caravan's progress is damaged."; return; }
+        // Progress from an earlier evening that never reached the server, and nobody has played since.
+        if (ReadJson(Session::UnsentFile(s.caravanId), stored)) {
+            std::vector<uint8_t> mine;
+            if (stored["rev"].Int(-1) == s.rev && FromBase64(stored["data"].Text(), mine)) r.data = std::move(mine);
+            s.SendUnsent();
+        }
+        s.out = true;
+        r.state = Result::Done;
+    });
+}
+void LeaveCaravan() {
+    Current().Post([] {
+        Session& s = Current();
+        Json reply;
+        if (!s.caravanId.empty()) s.Ask(Json().Set("op", "leave"), reply);
+        s.out = false; s.caravanId.clear();
+        std::lock_guard g(s.lock);
+        s.view.joined = false; s.view.members.clear();
+    });
+}
+void StoreProgress(const std::vector<uint8_t>& data, int year) {
+    { Session& s = Current(); std::lock_guard g(s.lock); s.view.unsent = 1; }
+    Current().Post([data, year] {
+        Session& s = Current();
+        if (s.caravanId.empty()) return;
+        WriteJson(Session::UnsentFile(s.caravanId), Json().Set("rev", s.rev).Set("year", year).Set("data", ToBase64(data)));
+        s.SendUnsent();      // offline: Idle() connects again and sends it
+    });
+}
+
+} // namespace FfccOnline

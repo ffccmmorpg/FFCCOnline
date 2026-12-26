@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Caravan server for the FFCC PC port: keeps shared caravans and tells players who is around.
+
+    python caravan_server.py                         listen on every address, port 27440
+    python caravan_server.py --name "Moonbase" --port 27440 --db caravans.db
+    python caravan_server.py --list                  show stored caravans
+    python caravan_server.py --delete ID             remove a caravan for good
+
+Needs Python 3.8 or newer and nothing else. It never needs or sees game files: a caravan's progress is an
+opaque block of save data, and characters stay on the players' own PCs.
+
+Protocol 1: one JSON object per line over TCP. Requests carry "op" and are answered in order with "ok";
+pushed notices carry "ev" instead. Passwords never travel: the client derives a key with PBKDF2 and proves
+that it has it by answering a one-time challenge (join), or stores the key (create).
+"""
+import argparse, asyncio, base64, binascii, hashlib, hmac, json, re, secrets, sqlite3, sys, time
+
+PROTO = 1
+MAX_LINE = 256 * 1024
+MAX_SAVE = 64 * 1024
+MAX_MEMBERS = 64
+BACKUPS = 10
+IDLE_SECONDS = 90          # clients ping every 20 s
+BUILD = "1"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS caravans(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, crest INTEGER NOT NULL, salt TEXT NOT NULL, key TEXT NOT NULL,
+  created INTEGER NOT NULL, played INTEGER NOT NULL, year INTEGER NOT NULL DEFAULT 1, rev INTEGER NOT NULL DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS caravan_name ON caravans(name COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS members(
+  caravan TEXT NOT NULL REFERENCES caravans(id) ON DELETE CASCADE, uid TEXT NOT NULL, token TEXT NOT NULL,
+  name TEXT NOT NULL, tribe INTEGER NOT NULL, gender INTEGER NOT NULL, look INTEGER NOT NULL, trade INTEGER NOT NULL,
+  seen INTEGER NOT NULL, PRIMARY KEY(caravan, uid));
+CREATE TABLE IF NOT EXISTS saves(
+  caravan TEXT NOT NULL REFERENCES caravans(id) ON DELETE CASCADE, rev INTEGER NOT NULL, data BLOB NOT NULL,
+  author TEXT NOT NULL, time INTEGER NOT NULL, PRIMARY KEY(caravan, rev));
+"""
+
+
+class Refused(Exception):
+    """A request the player can do something about; the text is shown in the game."""
+
+
+def text(value, low, high, what):
+    if not isinstance(value, str):
+        raise Refused(f"{what} is missing.")
+    value = value.strip()
+    if not low <= len(value) <= high or not all(32 <= ord(c) < 127 for c in value):
+        raise Refused(f"{what} must be {low} to {high} plain characters.")
+    return value
+
+
+def number(value, high, what):
+    if type(value) is not int or not 0 <= value <= high:
+        raise Refused(f"{what} is not valid.")
+    return value
+
+
+def hexed(value, size, what):
+    if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{%d}" % (size * 2), value):
+        raise Refused(f"{what} is not valid.")
+    return value
+
+
+class Client:
+    def __init__(self, writer):
+        self.writer = writer
+        self.host = (writer.get_extra_info("peername") or ("?",))[0]
+        self.caravan = None      # id, once joined
+        self.uid = None
+        self.name = None
+        self.nonces = {}
+
+    def send(self, message):
+        if not self.writer.is_closing():
+            # A client that stops reading must not make the server hoard memory.
+            if self.writer.transport.get_write_buffer_size() > 4 * MAX_LINE:
+                self.writer.transport.abort()
+                return
+            self.writer.write(json.dumps(message, separators=(",", ":")).encode() + b"\n")
+
+
+class Server:
+    def __init__(self, db, name, max_players=32, max_caravans=200):
+        self.name, self.max_players, self.max_caravans = name, max_players, max_caravans
+        self.db = sqlite3.connect(db, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA foreign_keys=ON")
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.executescript(SCHEMA)
+        self.clients = set()
+        self.travelling = {}     # caravan id -> Client that is out with it
+        self.failures = {}       # host -> [times of wrong passwords]
+
+    # ---- helpers
+    def caravan(self, cid):
+        row = self.db.execute("SELECT * FROM caravans WHERE id=?", (str(cid),)).fetchone()
+        if row is None:
+            raise Refused("That caravan no longer exists.")
+        return row
+
+    def online(self, cid):
+        return [c for c in self.clients if c.caravan == cid]
+
+    def summary(self, row):
+        out = self.travelling.get(row["id"])
+        members = self.db.execute("SELECT COUNT(*) FROM members WHERE caravan=?", (row["id"],)).fetchone()[0]
+        return {"id": row["id"], "name": row["name"], "crest": row["crest"], "locked": bool(row["key"]),
+                "online": len(self.online(row["id"])), "members": members, "year": row["year"],
+                "played": row["played"], "out": out.name if out else ""}
+
+    def members(self, cid):
+        here = {c.uid for c in self.online(cid)}
+        out = self.travelling.get(cid)
+        rows = self.db.execute("SELECT * FROM members WHERE caravan=? ORDER BY seen DESC", (cid,)).fetchall()
+        return [{"name": r["name"], "tribe": r["tribe"], "gender": r["gender"], "look": r["look"], "trade": r["trade"],
+                 "online": r["uid"] in here, "out": bool(out and out.uid == r["uid"])}
+                for r in sorted(rows, key=lambda r: r["uid"] not in here)]
+
+    def announce(self, cid):
+        message = {"ev": "members", "members": self.members(cid), "caravan": self.summary(self.caravan(cid))}
+        for c in self.online(cid):
+            c.send(message)
+
+    def need_joined(self, client):
+        if client.caravan is None:
+            raise Refused("Join a caravan first.")
+        return client.caravan
+
+    def leave(self, client):
+        cid, client.caravan = client.caravan, None
+        if cid is None:
+            return
+        if self.travelling.get(cid) is client:
+            del self.travelling[cid]
+        self.db.execute("UPDATE members SET seen=? WHERE caravan=? AND uid=?", (int(time.time()), cid, client.uid))
+        self.announce(cid)
+
+    def check_guessing(self, host):
+        recent = [t for t in self.failures.get(host, []) if time.time() - t < 300]
+        self.failures[host] = recent
+        if len(recent) >= 10:
+            raise Refused("Too many wrong passwords. Wait a few minutes.")
+
+    # ---- requests
+    def op_status(self, client, m):
+        return {"name": self.name, "proto": PROTO, "build": BUILD, "max": self.max_players,
+                "players": sum(1 for c in self.clients if c.caravan),
+                "caravans": self.db.execute("SELECT COUNT(*) FROM caravans").fetchone()[0]}
+
+    def op_ping(self, client, m):
+        return {}
+
+    def op_list(self, client, m):
+        rows = [self.summary(r) for r in self.db.execute("SELECT * FROM caravans")]
+        rows.sort(key=lambda r: (-r["online"], -r["played"]))
+        return {"caravans": rows}
+
+    def op_challenge(self, client, m):
+        row = self.caravan(m.get("id"))
+        nonce = secrets.token_hex(16)
+        client.nonces = {row["id"]: nonce}
+        return {"salt": row["salt"], "nonce": nonce}
+
+    def op_create(self, client, m):
+        name = text(m.get("name"), 1, 14, "The caravan's name")
+        crest = number(m.get("crest"), 3, "The crest")
+        locked = bool(m.get("key"))
+        salt = hexed(m.get("salt"), 16, "The password") if locked else ""
+        key = hexed(m.get("key"), 32, "The password") if locked else ""
+        if self.db.execute("SELECT COUNT(*) FROM caravans").fetchone()[0] >= self.max_caravans:
+            raise Refused("This server has no room for more caravans.")
+        if self.db.execute("SELECT 1 FROM caravans WHERE name=? COLLATE NOCASE", (name,)).fetchone():
+            raise Refused("A caravan with that name already exists.")
+        cid, now = secrets.token_hex(8), int(time.time())
+        self.db.execute("INSERT INTO caravans(id,name,crest,salt,key,created,played) VALUES(?,?,?,?,?,?,?)",
+                        (cid, name, crest, salt, key, now, now))
+        log(f"{client.host} created caravan '{name}' ({cid})")
+        return {"id": cid}
+
+    def op_join(self, client, m):
+        row = self.caravan(m.get("id"))
+        cid = row["id"]
+        who = m.get("member") if isinstance(m.get("member"), dict) else {}
+        uid = hexed(who.get("uid"), 16, "The character")
+        name = text(who.get("name"), 1, 7, "The character's name")
+        look = [number(who.get(k), high, "The character") for k, high in
+                (("tribe", 3), ("gender", 1), ("look", 3), ("trade", 7))]
+        known = self.db.execute("SELECT token FROM members WHERE caravan=? AND uid=?", (cid, uid)).fetchone()
+        token = m.get("token")
+        trusted = known is not None and isinstance(token, str) and hmac.compare_digest(known["token"].encode(), token.encode())
+        if not trusted:
+            if row["key"]:
+                self.check_guessing(client.host)
+                nonce = client.nonces.pop(cid, None)
+                proof = m.get("proof")
+                good = nonce and hmac.new(bytes.fromhex(row["key"]), bytes.fromhex(nonce), hashlib.sha256).hexdigest()
+                if not good or not isinstance(proof, str) or not hmac.compare_digest(good.encode(), proof.encode()):
+                    if proof:
+                        self.failures.setdefault(client.host, []).append(time.time())
+                        raise Refused("That password is not right.")
+                    return {"password": True, "joined": False}
+            if known is not None:
+                # Same character, lost token: the password (or an open caravan) is enough to come back.
+                pass
+            elif self.db.execute("SELECT COUNT(*) FROM members WHERE caravan=?", (cid,)).fetchone()[0] >= MAX_MEMBERS:
+                raise Refused("This caravan is full.")
+        if client.caravan is None and sum(1 for c in self.clients if c.caravan) >= self.max_players:
+            raise Refused("This server is full.")
+        for other in self.online(cid):
+            if other.uid == uid and other is not client:   # a dropped connection that has not timed out yet
+                other.send({"ev": "bye", "why": "This character joined from somewhere else."})
+                self.leave(other)
+                other.writer.close()
+        self.leave(client)
+        token, now = secrets.token_hex(16), int(time.time())
+        self.db.execute("INSERT OR REPLACE INTO members VALUES(?,?,?,?,?,?,?,?,?)", (cid, uid, token, name, *look, now))
+        client.caravan, client.uid, client.name = cid, uid, name
+        log(f"{client.host} {name} joined '{row['name']}'")
+        reply = {"joined": True, "token": token, "caravan": self.summary(row), "members": self.members(cid)}
+        for other in self.online(cid):
+            if other is not client:
+                other.send({"ev": "members", "members": reply["members"], "caravan": reply["caravan"]})
+        return reply
+
+    def op_leave(self, client, m):
+        self.leave(client)
+        return {}
+
+    def op_setout(self, client, m):
+        cid = self.need_joined(client)
+        holder = self.travelling.get(cid)
+        if holder is not None and holder is not client:
+            raise Refused(f"{holder.name} is travelling with the caravan right now.")
+        self.travelling[cid] = client
+        self.db.execute("UPDATE caravans SET played=? WHERE id=?", (int(time.time()), cid))
+        row = self.caravan(cid)
+        save = self.db.execute("SELECT data FROM saves WHERE caravan=? AND rev=?", (cid, row["rev"])).fetchone()
+        self.announce(cid)
+        return {"rev": row["rev"], "data": base64.b64encode(save["data"]).decode() if save else ""}
+
+    def op_save(self, client, m):
+        cid = self.need_joined(client)
+        row = self.caravan(cid)
+        holder = self.travelling.get(cid)
+        if type(m.get("rev")) is not int or m["rev"] != row["rev"] or (holder is not None and holder is not client):
+            raise Refused("The caravan moved on without you, so this progress was not stored.")
+        self.travelling[cid] = client      # a save after a dropped connection takes the reins again
+        try:
+            data = base64.b64decode(m.get("data", ""), validate=True)
+        except (binascii.Error, TypeError, ValueError):
+            raise Refused("The save data is damaged.")
+        if not 1 <= len(data) <= MAX_SAVE:
+            raise Refused("The save data has the wrong size.")
+        rev, now = row["rev"] + 1, int(time.time())
+        year = max(1, min(number(m.get("year", 1), 9999, "The year"), 9999))
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            self.db.execute("INSERT INTO saves VALUES(?,?,?,?,?)", (cid, rev, data, client.name, now))
+            self.db.execute("DELETE FROM saves WHERE caravan=? AND rev<=?", (cid, rev - BACKUPS))
+            self.db.execute("UPDATE caravans SET rev=?, year=?, played=? WHERE id=?", (rev, year, now, cid))
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        log(f"{client.name} saved '{row['name']}' (revision {rev}, year {year})")
+        self.announce(cid)
+        return {"rev": rev}
+
+    # ---- connection
+    async def serve(self, reader, writer):
+        if len(self.clients) >= self.max_players * 4 + 16:
+            writer.close()
+            return
+        client = Client(writer)
+        self.clients.add(client)
+        try:
+            while True:
+                line = await asyncio.wait_for(reader.readline(), IDLE_SECONDS)
+                if not line:
+                    break
+                try:
+                    message = json.loads(line)
+                    handler = getattr(self, "op_" + message["op"]) if re.fullmatch("[a-z]+", message["op"]) else None
+                except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                    break                     # not one of our clients
+                try:
+                    reply = dict(handler(client, message), ok=True)
+                except Refused as e:
+                    reply = {"ok": False, "error": str(e)}
+                if "n" in message:
+                    reply["n"] = message["n"]
+                client.send(reply)
+                await writer.drain()
+        except (asyncio.TimeoutError, ConnectionError, ValueError, asyncio.LimitOverrunError):
+            pass
+        except Exception as e:                # one bad request must not take the server down
+            log(f"{client.host}: internal error {type(e).__name__}: {e}")
+        finally:
+            self.clients.discard(client)
+            self.leave(client)
+            writer.close()
+
+
+def log(line):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), line, flush=True)
+
+
+async def main(args):
+    server = Server(args.db, args.name, args.players, args.caravans)
+    listener = await asyncio.start_server(server.serve, args.host or None, args.port, limit=MAX_LINE)
+    log(f"'{args.name}' is listening on port {args.port}, caravans in {args.db}")
+    async with listener:
+        await listener.serve_forever()
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description="Caravan server for the FFCC PC port")
+    ap.add_argument("--name", default="Caravan Server", help="name shown in the game (default: Caravan Server)")
+    ap.add_argument("--host", default="", help="address to listen on (default: all)")
+    ap.add_argument("--port", type=int, default=27440)
+    ap.add_argument("--db", default="caravans.db", help="where caravans are kept (default: caravans.db)")
+    ap.add_argument("--players", type=int, default=32, help="most players at once")
+    ap.add_argument("--caravans", type=int, default=200, help="most stored caravans")
+    ap.add_argument("--list", action="store_true", help="show stored caravans and stop")
+    ap.add_argument("--delete", metavar="ID", help="delete a caravan and stop")
+    a = ap.parse_args()
+    if a.list or a.delete:
+        s = Server(a.db, a.name)
+        if a.delete:
+            print("deleted" if s.db.execute("DELETE FROM caravans WHERE id=?", (a.delete,)).rowcount else "no such caravan")
+        for r in s.db.execute("SELECT * FROM caravans ORDER BY played DESC"):
+            v = s.summary(r)
+            print(f"{v['id']}  {v['name']:<14}  year {v['year']}  {v['members']} members  "
+                  f"{'password' if v['locked'] else 'open'}  last played {time.strftime('%Y-%m-%d', time.localtime(v['played']))}")
+        sys.exit()
+    try:
+        asyncio.run(main(a))
+    except KeyboardInterrupt:
+        pass

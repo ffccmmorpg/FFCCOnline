@@ -10,6 +10,8 @@
 #include <cstring>
 #include <algorithm>
 
+std::string FfccOnlineCardFolder();   // online_hooks.cpp: empty outside an online journey
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -36,7 +38,8 @@ namespace {
     }
 
     fs::path GetMemcardDir() {
-        fs::path p = fs::current_path() / "UserData" / "memcard_a";
+        const std::string online = FfccOnlineCardFolder();
+        fs::path p = online.empty() ? fs::current_path() / "UserData" / "memcard_a" : fs::path(online);
         if (!fs::exists(p)) {
             fs::create_directories(p);
         }

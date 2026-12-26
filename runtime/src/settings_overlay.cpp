@@ -4,6 +4,10 @@
 #include "controller_button_names.h"
 #include "controller_mapping_wizard.h"
 #include "input_bindings.h"
+#if defined(RECOMP_PROJECT_FFCC)
+#include "hle/ffcc/online/online_menu.h"
+#include <SDL3/SDL_clipboard.h>
+#endif
 #include "game_graphics_options.h"
 #include "music_attenuation.h"
 #include "runtime_config.h"
@@ -1377,6 +1381,22 @@ void HandleEvents(const AuroraEvent* events) noexcept {
             continue;
         }
         controller_mapping_wizard::HandleSdlEvent(ev->sdl);
+#if defined(RECOMP_PROJECT_FFCC)
+        if (ev->sdl.type == SDL_EVENT_KEY_DOWN && FfccOnline::Typing()) {
+            const SDL_KeyboardEvent& key = ev->sdl.key;
+            if ((key.mod & SDL_KMOD_CTRL) != 0 && (key.mod & SDL_KMOD_ALT) == 0) {
+                if (key.scancode == SDL_SCANCODE_V) {
+                    if (char* text = SDL_GetClipboardText()) {
+                        for (const char* c = text; *c != 0; ++c) FfccOnline::TypeKey(0, static_cast<unsigned char>(*c));
+                        SDL_free(text);
+                    }
+                }
+            } else {
+                FfccOnline::TypeKey(key.scancode, SDL_GetKeyFromScancode(key.scancode, key.mod, false));
+            }
+            continue;
+        }
+#endif
         if (g_rebind.active && (IsToggleKey(ev->sdl, SDL_SCANCODE_BACKSPACE) ||
                                 IsToggleKey(ev->sdl, SDL_SCANCODE_DELETE))) {
             CompleteRebind(g_rebind.kind == RebindKind::Controller ? PAD_NATIVE_BUTTON_DISABLED

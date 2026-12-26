@@ -1,0 +1,305 @@
+// Where the online menus and caravans meet the game: the mode screen, the controller, the load menu, saving.
+//
+// A caravan's journey uses the game's single-player path. The world's progress comes from the server in place
+// of a memory card; the characters come from this PC and never leave it.
+#include "online_draw.h"
+#include "online_menu.h"
+
+#include "abi_bridge.h"
+#include "hle_stubs.h"
+#include "memory.h"
+#include "runtime_log.h"
+
+#include <SDL3/SDL_keyboard.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <cstring>
+
+#if defined(RECOMP_PROJECT_FFCC)
+
+extern "C" bool FfccGbaPortHasController(uint32_t port);
+extern "C" void func_8006A764(CpuContext* ctx);   // CFlatRuntime2::drawLayer
+extern "C" void func_80020494(CpuContext* ctx);   // CPad::Frame
+extern "C" void func_800FCFB4(CpuContext* ctx);   // CMenuPcs::CalcLoadMenu
+extern "C" void func_800F7EFC(CpuContext* ctx);   // CMenuPcs::DrawLoadMenu
+extern "C" void func_800C369C(CpuContext* ctx);   // CMemoryCardMan::MakeSaveData
+
+namespace {
+std::atomic<bool> g_noHandhelds{false};
+}
+// aurora's pad code asks this first: with it, port 0 is an ordinary controller whatever the launcher chose.
+extern "C" bool FfccOnlineNoHandhelds() { return g_noHandhelds.load(std::memory_order_relaxed); }
+
+namespace FfccOnline {
+namespace {
+
+constexpr uint32_t kGame = 0x8021EEC0u, kGameWork = kGame + 8, kCaravanWork = kGame + 0x13F0, kCharaRomTable = kGame + 0xC5A0;
+constexpr uint32_t kPartySlots = kGameWork + 0x18, kTownName = kGameWork + 0x10A0;
+constexpr uint32_t kMenuPcs = 0x802EA1C0u, kWorldState = kMenuPcs + 0x82C, kCardMan = 0x802F2628u, kScript = 0x80299F60u;
+
+// Mc::SaveDat (FFCC-Decomp include/ffcc/memorycard.h).
+constexpr uint32_t kSaveSize = 0x8BD0, kSaveYear = 0x20, kSaveParty = 0x30, kSaveChars = 0x14D0, kCharSize = 0x9C0, kCharsSize = 8 * kCharSize;
+constexpr uint32_t kCharItems = 0x3C, kCharItemsSize = 0x80;
+
+int g_frame = 0, g_modeSeen = -1000, g_modeSince = 0;
+bool g_swallow = false;          // after the menu closes, until every button is let go
+int g_press = 0;                 // frames until the held-back A press goes to the game
+bool g_leaving = false;          // the mode screen is fading out after a choice
+bool g_travelling = false, g_loaded = false;
+uint16_t g_before = 0;
+int g_repeat = 0;
+int g_noticeUntil = 0;
+std::string g_notice, g_lastNotice;
+
+uint32_t ScriptVariable(int index) {
+    uint32_t values = 0;
+    return ::Memory::TryRead32(kScript + 0xC, values) && values >= 0x80000000u ? values + uint32_t(index) * 4 : 0;
+}
+uint32_t ReadScript(int index) { const uint32_t a = ScriptVariable(index); return a ? ::Memory::Read32(a) : 0; }
+
+std::vector<uint8_t> ReadGuest(uint32_t addr, uint32_t size) {
+    std::vector<uint8_t> out(size);
+    for (uint32_t i = 0; i < size; ++i) out[i] = ::Memory::Read8(addr + i);
+    return out;
+}
+void WriteGuest(uint32_t addr, const uint8_t* data, size_t size) { for (size_t i = 0; i < size; ++i) ::Memory::Write8(addr + uint32_t(i), data[i]); }
+
+bool ModeScreen() { return g_frame - g_modeSeen < 4; }
+
+void SendToGame() {
+    // The script reads controller 1; the game keeps a merged copy in slot 5.
+    for (const uint32_t pad : {0x80244140u + 4, 0x80244140u + 4 + 4 * 0x54}) {
+        ::Memory::Write16(pad, uint16_t(::Memory::Read16(pad) | kA));
+        ::Memory::Write16(pad + 4, uint16_t(::Memory::Read16(pad + 4) | kA));
+    }
+}
+void SilencePads() {
+    for (uint32_t i = 0; i < 5; ++i) {
+        const uint32_t pad = 0x80244140u + 4 + i * 0x54;
+        for (uint32_t at : {0u, 2u, 4u, 6u, 0xCu, 0xEu, 0x10u}) ::Memory::Write16(pad + at, 0);
+    }
+}
+uint16_t Held() {
+    const uint32_t pad = 0x80244140u + 4;
+    uint16_t held = uint16_t(::Memory::Read16(pad) | ::Memory::Read16(pad + 2));
+    const int8_t x = int8_t(::Memory::Read8(pad + 0x14)), y = int8_t(::Memory::Read8(pad + 0x15));
+    if (x < -40) held |= kLeft; else if (x > 40) held |= kRight;
+    if (y < -40) held |= kDown; else if (y > 40) held |= kUp;
+    if (Typing()) {
+        // The keyboard is also controller 1: while a key is down, it is typing.
+        int count = 0;
+        const bool* keys = SDL_GetKeyboardState(&count);
+        if (keys && std::find(keys, keys + count, true) != keys + count) return g_before;
+    }
+    return held;
+}
+
+void Notice(const std::string& text, int seconds) { g_notice = text; g_noticeUntil = g_frame + seconds * 25; }
+
+void EndJourney() {
+    if (!g_travelling) return;
+    g_travelling = g_loaded = false;
+    g_noHandhelds = false;
+    Disconnect();
+    RT_LOG(RT_TAG_OS) << "online: journey ended" << std::endl;
+}
+
+void PadFrame() {
+    ++g_frame;
+    if (g_loaded) {
+        uint32_t world = 0;
+        if (::Memory::TryRead32(kWorldState, world) && world >= 0x80000000u && ::Memory::Read32(kMenuPcs + 0x740) == 1 &&
+            ::Memory::Read16(world + 0x1C) == 6) EndJourney();       // back at the title
+    }
+    const uint16_t held = Held(), down = uint16_t(held & ~g_before);
+    g_repeat = held && held == g_before ? g_repeat + 1 : 0;
+    const uint16_t repeats = g_repeat > 8 && g_repeat % 2 == 0 ? uint16_t(held & (kUp | kDown | kLeft | kRight)) : 0;
+    g_before = held;
+
+    if (g_press > 0 && --g_press == 0) { SendToGame(); return; }
+    if (g_press > 0) { SilencePads(); return; }
+    if (g_swallow) { if (held) { SilencePads(); return; } g_swallow = false; }
+    if (!ModeScreen()) { g_leaving = false; return; }
+    if (g_leaving) return;
+
+    if (MenuOpen()) {
+        MenuInput(uint16_t(down | repeats));
+        SilencePads();
+        const Choice choice = TakeChoice();
+        if (choice == Choice::Local) { g_press = 4; g_leaving = true; }
+        if (choice == Choice::SetOut) {
+            // Into the game's own single-player "load" path: CalcLoadMenu below brings the caravan's progress.
+            g_noHandhelds = true;
+            g_travelling = true;
+            g_loaded = false;
+            ::Memory::Write32(ScriptVariable(2010), 0);
+            ::Memory::Write32(ScriptVariable(2011), 1);
+            g_press = 4; g_leaving = true;
+        } else if (!MenuOpen()) g_swallow = true;
+        return;
+    }
+    if (g_frame - g_modeSince < 55 || !(down & (kA | kStart)) || ReadScript(2009) != 1) return;
+    if (ReadScript(2010) == 1) { OpenMenu(); SilencePads(); }
+    else g_noHandhelds = true;       // single player uses an ordinary controller, whatever the launcher chose
+}
+
+// ---- the caravan's progress into the game
+void MakeCharacter(CpuContext* ctx, const Character& c) {       // CMenuPcs::SetSingMakeChara
+    const uint32_t work = kCaravanWork;
+    const int base = c.gender + c.tribe * 2;
+    GameCall(ctx, 0x800A29DC, work);                             // LoadInit
+    ::Memory::Write32(work + 0x3A4, 1);
+    ::Memory::Write32(work + 0x3A8, 0x101);
+    ::Memory::Write32(work + 0x3AC, uint32_t(c.trade));
+    PutString(work + 0x3CA, c.name, 17);
+    ::Memory::Write16(work + 0x3E0, uint16_t(c.tribe));
+    ::Memory::Write16(work + 0x3E4, uint16_t(c.look));
+    ::Memory::Write16(work + 0x3E2, uint16_t(c.gender));
+    ::Memory::Write16(work + 0x14, uint16_t(c.tribe * 200 + 100 + c.gender * 100 + c.look));
+    GameCall(ctx, 0x800A27B0, work, uint32_t(base), ::Memory::Read32(kCharaRomTable) + uint32_t(base) * 0x1D0, uint32_t(c.look));   // Init
+    GameCall(ctx, 0x800A293C, work);                             // LoadFinished
+}
+
+void LoadJourney(CpuContext* ctx) {
+    Journey& j = CurrentJourney();
+    const bool fresh = j.progress.size() != kSaveSize;
+    if (fresh) {
+        GameCall(ctx, 0x8001551C, kGame);                        // InitNewGame
+        PutString(kTownName, j.caravan.name, 16);
+        GameCall(ctx, 0x8001458C, kGame);                        // LoadInit: nobody in the caravan yet
+    }
+    GameCall(ctx, 0x800C4738, kCardMan);                         // CreateMcBuff
+    const uint32_t save = ::Memory::Read32(kCardMan + 0x14);
+    if (fresh) { ctx->gpr[3] = kCardMan; func_800C369C(ctx); GameCall(ctx, 0x800C1F20, kCardMan); }   // MakeSaveData, DecodeData
+    else WriteGuest(save, j.progress.data(), j.progress.size());
+
+    const bool known = j.who.data.size() == kCharsSize + 16;
+    if (known) {
+        WriteGuest(save + kSaveChars, j.who.data.data(), kCharsSize);
+        WriteGuest(save + kSaveParty, j.who.data.data() + kCharsSize, 16);
+    }
+    GameCall(ctx, 0x8001458C, kGame);
+    GameCall(ctx, 0x800C2DBC, kCardMan);                         // SetLoadData
+    GameCall(ctx, 0x80014540, kGame);                            // LoadFinished
+    GameCall(ctx, 0x800C46F8, kCardMan);                         // DestroyMcBuff
+    if (!known) {
+        MakeCharacter(ctx, j.who);
+        for (uint32_t i = 0; i < 4; ++i) ::Memory::Write32(kPartySlots + i * 4, i ? 0xFFFFFFFFu : 0);
+    }
+    GameCall(ctx, 0x800EEC84, kMenuPcs);                         // ChgAllModel
+    const uint32_t world = ::Memory::Read32(kWorldState);
+    for (uint32_t i = 0; i < 4; ++i) {
+        const uint16_t slot = uint16_t(::Memory::Read32(kPartySlots + i * 4));
+        ::Memory::Write16(world + 0x36 + i * 2, slot);
+        ::Memory::Write16(world + 0x3E + i * 2, slot);
+    }
+    RT_LOG(RT_TAG_OS) << "online: caravan loaded (" << (fresh ? "new" : "stored") << " progress, " << (known ? "known" : "new")
+                      << " character, party slot " << int32_t(::Memory::Read32(kPartySlots)) << ")" << std::endl;
+}
+
+// The save just made for the memory card, split: the world to the server, the characters to this PC.
+void KeepProgress(CpuContext* ctx) {
+    Journey& j = CurrentJourney();
+    const uint32_t save = ::Memory::Read32(kCardMan + 0x14);
+    GameCall(ctx, 0x800C1F20, kCardMan);                         // DecodeData
+    std::vector<uint8_t> data = ReadGuest(save, kSaveSize);
+    GameCall(ctx, 0x800C1FF0, kCardMan);                         // EncodeData: exactly undoes it
+    j.who.data.assign(data.begin() + kSaveChars, data.begin() + kSaveChars + kCharsSize);
+    j.who.data.insert(j.who.data.end(), data.begin() + kSaveParty, data.begin() + kSaveParty + 16);
+    const bool kept = SaveCharacter(j.who);
+    std::memset(data.data() + kSaveChars, 0, kCharsSize);
+    std::memset(data.data() + kSaveParty, 0xFF, 16);
+    for (uint32_t i = 0; i < 8; ++i) std::memset(data.data() + kSaveChars + i * kCharSize + kCharItems, 0xFF, kCharItemsSize);
+    j.progress = data;
+    const int year = int(::Memory::Read32(kGameWork + 8));
+    StoreProgress(data, std::clamp(year, 1, 9999));
+    if (!kept) Notice("Your character could not be saved to this PC!", 8);
+    RT_LOG(RT_TAG_OS) << "online: progress handed over, year " << year << std::endl;
+}
+
+void DrawNotice(CpuContext* ctx) {
+    if (!g_travelling || !g_loaded) return;
+    static bool waiting = false;
+    static int stored = 0;
+    const View v = Look();
+    const bool stuck = v.unsent && !v.connected;
+    if (stuck && !waiting) Notice("The server is out of reach. Your progress is kept and sent later.", 6);
+    if (v.stored > stored) Notice("The caravan's progress is stored on the server.", 5);
+    waiting = stuck;
+    stored = v.stored;
+    if (!v.trouble.empty() && v.trouble != g_lastNotice) { g_lastNotice = v.trouble; Notice(v.trouble, 10); }
+    if (g_frame > g_noticeUntil) return;
+    Painter p(ctx);
+    p.Text(-200, -200, " ", kCream, 0.7f);     // the game leaves its font in another mode; measure in ours
+    const float w = p.Width(g_notice, 0.7f) + 32;
+    p.Shade(320 - w / 2, 14, w, 28, 0.7f);
+    p.Centered(320, 19, g_notice, kCream, 0.7f);
+}
+
+} // namespace
+
+bool HandheldsReady() { return FfccGbaPortHasController(0); }
+
+std::string TradeName(int trade) {
+    std::string out;
+    uint32_t text = 0;
+    if (::Memory::TryRead32(0x80214140u + uint32_t(trade & 7) * 4, text) && text >= 0x80000000u && text < 0x81800000u)
+        for (uint32_t i = 0; i < 16; ++i) { const char c = char(::Memory::Read8(text + i)); if (!c) break; out += c; }
+    return out;
+}
+
+} // namespace FfccOnline
+
+using namespace FfccOnline;
+
+// Saves made on a journey stay apart from the player's own memory card.
+std::string FfccOnlineCardFolder() { return g_travelling ? CardFolder(CurrentJourney().caravan.id) : std::string(); }
+void FfccOnlineDrawNotice(CpuContext* ctx) { DrawNotice(ctx); }
+
+extern "C" void online_pad_80020494(CpuContext* ctx) { func_80020494(ctx); PadFrame(); }
+REGISTER_NATIVE_FUNCTION_AS(0x80020494, online_pad_80020494, "online_pad_80020494");
+
+extern "C" void online_layer_8006a764(CpuContext* ctx) {
+    char name[12] = {};
+    for (uint32_t i = 0; i + 1 < sizeof(name); ++i) if ((name[i] = char(::Memory::Read8(ctx->gpr[5] + i))) == 0) break;
+    if (std::strncmp(name, "playmode_bg", 11) == 0) {
+        if (!ModeScreen()) {
+            g_modeSince = g_frame;
+            g_noHandhelds = false;
+            RT_LOG(RT_TAG_OS) << "online: mode screen, script state " << ReadScript(2009) << " " << ReadScript(2010) << " " << ReadScript(2011) << std::endl;
+        }
+        g_modeSeen = g_frame;
+    } else if (MenuOpen() && std::strncmp(name, "mode_", 5) == 0) {
+        if (std::strcmp(name, "mode_m") == 0) DrawMenu(ctx);
+        return;
+    }
+    func_8006A764(ctx);
+}
+REGISTER_NATIVE_FUNCTION_AS(0x8006A764, online_layer_8006a764, "online_layer_8006a764");
+
+extern "C" void online_calcload_800fcfb4(CpuContext* ctx) {
+    const uint32_t world = ::Memory::Read32(kWorldState);
+    if (!g_travelling || ::Memory::Read16(world + 0x10) < 2) { func_800FCFB4(ctx); return; }
+    if (g_loaded) return;
+    LoadJourney(ctx);
+    g_loaded = true;
+    ::Memory::Write16(world + 0x1E, 1);      // m_nextMenuMode: done, on to the world map
+    ::Memory::Write16(world + 0x18, 1);      // m_delay
+}
+REGISTER_NATIVE_FUNCTION_AS(0x800FCFB4, online_calcload_800fcfb4, "online_calcload_800fcfb4");
+
+extern "C" void online_drawload_800f7efc(CpuContext* ctx) {
+    func_800F7EFC(ctx);
+    if (g_travelling) { Painter p(ctx); p.Help("The caravan sets out..."); }
+}
+REGISTER_NATIVE_FUNCTION_AS(0x800F7EFC, online_drawload_800f7efc, "online_drawload_800f7efc");
+
+extern "C" void online_makesave_800c369c(CpuContext* ctx) {
+    func_800C369C(ctx);
+    if (g_travelling && g_loaded) KeepProgress(ctx);
+}
+REGISTER_NATIVE_FUNCTION_AS(0x800C369C, online_makesave_800c369c, "online_makesave_800c369c");
+
+#endif // RECOMP_PROJECT_FFCC

@@ -1,0 +1,51 @@
+// Drawing with the game's own menu code: same font, artwork and 640x448 space as its menus.
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+
+struct CpuContext;
+
+namespace FfccOnline {
+
+// Slots of CMenuPcs::m_textures while the title / world map set is loaded (wm_menu.cpp, PAL).
+enum Art : int {
+    kArtHand = 0, kArtHelpBar = 31, kArtArrow = 43, kArtWindow = 44, kArtCrests = 49, kArtParty = 50,
+    kArtFaces = 55, kArtCrystal = 57, kArtFrames = 58, kArtCurl = 59, kArtGlow = 61,
+};
+enum Tint : int { kGold = 6, kCream = 7, kGrey = 8, kBright = 0x17 };
+
+class Painter {
+public:
+    explicit Painter(CpuContext* ctx);
+    void Image(int slot, float x, float y, float w, float h, float u, float v, float sx = 1, float sy = 1, float alpha = 1,
+               uint32_t rgb = 0xFFFFFF, int flags = 0);
+    void Shade(float x, float y, float w, float h, float alpha);
+    void Text(float x, float y, const std::string& text, int tint = kCream, float scale = 1, float alpha = 1);
+    void Centered(float x, float y, const std::string& text, int tint = kCream, float scale = 1, float alpha = 1);
+    float Width(const std::string& text, float scale = 1);
+    std::vector<std::string> Wrap(const std::string& text, float width, float scale = 1);
+
+    void Title(const std::string& text);
+    void Panel(float x, float y, float w, float h);      // the ornate parchment
+    void Window(float x, float y, float w, float h);     // the framed window of the memory card messages
+    void Plaque(float cx, float cy, float w, bool lit, const std::string& text);
+    void Help(const std::string& text);
+    void Glow(float x, float y, float w, float h);
+    void Hand(float x, float y);
+    void Face(int tribe, int gender, int look, float x, float y, float size, float alpha = 1);
+    void Crest(int crest, float x, float y, float size, float alpha = 1);
+
+private:
+    void Ready();
+    CpuContext* m_ctx;
+    bool m_afterText = true;
+};
+
+// Calling the game's functions.
+uint32_t Scratch();                                      // guest memory the game never touches
+void PutString(uint32_t addr, const std::string& text, size_t size);
+uint32_t GameCall(CpuContext* ctx, uint32_t target, uint32_t a = 0, uint32_t b = 0, uint32_t c = 0, uint32_t d = 0, uint32_t e = 0);
+void PlaySound(CpuContext* ctx, int id);                 // 1 move, 2 decide, 3 cancel, 4 refused, 11 confirm
+
+} // namespace FfccOnline
