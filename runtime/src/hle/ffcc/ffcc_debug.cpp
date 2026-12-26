@@ -5,6 +5,9 @@
 //       cannot pass: CGame::Create reads the name from Game.m_startScriptName.
 //   WIICOMPILED_FX_SHOTS=<n> - log calls to the framebuffer-warping effects and, with
 //       WIICOMPILED_SHOT_DIR set, capture every n-th one.
+//   WIICOMPILED_SKIP=<hexaddr>[,...] - leave out one of the drawing functions hooked below, to find
+//       which one draws something.
+//   WIICOMPILED_POKE8=<hexaddr>=<hexbyte>[,...] - hold guest bytes at a value (applied once per scene frame).
 #include "hle_stubs.h"
 #include "abi_bridge.h"
 #include "runtime_log.h"
@@ -14,8 +17,11 @@
 #include <aurora/gfx.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <utility>
+#include <vector>
 
 #if defined(RECOMP_PROJECT_FFCC)
 
@@ -25,6 +31,39 @@ namespace {
 constexpr uint32_t kGame = 0x8021EEC0u;
 constexpr uint32_t kStartScriptName = kGame + 0xC8F4u;   // char[256]
 constexpr size_t kMaxScriptName = 64;
+
+void ApplyPokes() {
+    static const auto pokes = [] {
+        std::vector<std::pair<uint32_t, uint8_t>> out;
+        if (const char* e = std::getenv("WIICOMPILED_POKE8")) {
+            for (char* p = const_cast<char*>(e); *p != 0;) {
+                const uint32_t addr = std::strtoul(p, &p, 16);
+                if (*p != '=') break;
+                out.emplace_back(addr, uint8_t(std::strtoul(p + 1, &p, 16)));
+                if (*p == ',') ++p;
+            }
+        }
+        return out;
+    }();
+    for (const auto& [addr, value] : pokes) ::Memory::Write8(addr, value);
+}
+
+bool Skipped(uint32_t address) {
+    static const auto skipped = [] {
+        std::vector<uint32_t> out;
+        if (const char* e = std::getenv("WIICOMPILED_SKIP")) {
+            for (char* p = const_cast<char*>(e); *p != 0; p += (*p == ',')) {
+                char* end = p;
+                out.push_back(std::strtoul(p, &end, 16));
+                if (end == p) break;
+                p = end;
+            }
+        }
+        return out;
+    }();
+    for (const uint32_t a : skipped) if (a == address) return true;
+    return false;
+}
 
 void NoteEffect(const char* name, uint32_t& calls) {
     static const int every = [] { const char* e = std::getenv("WIICOMPILED_FX_SHOTS"); return e ? std::atoi(e) : 0; }();
@@ -52,27 +91,72 @@ extern "C" void create_start_script_80015610(CpuContext* ctx) {
 }
 REGISTER_NATIVE_FUNCTION_AS(0x80015610, create_start_script_80015610, "create_start_script_80015610");
 
+extern "C" void func_800148F4(CpuContext* ctx);   // CGame::Draw
+extern "C" void draw_pokes_800148f4(CpuContext* ctx) { ApplyPokes(); func_800148F4(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x800148F4, draw_pokes_800148f4, "draw_pokes_800148f4");
+
 // Registered one by one: the translator finds overrides by scanning for literal addresses.
 extern "C" void func_8008EEC8(CpuContext* ctx);
-extern "C" void note_8008eec8(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("YmDeformationShp", calls); func_8008EEC8(ctx); }
+extern "C" void note_8008eec8(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("YmDeformationShp", calls); if (!Skipped(0x8008EEC8u)) func_8008EEC8(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x8008EEC8, note_8008eec8, "note_8008eec8");
 extern "C" void func_8009159C(CpuContext* ctx);
-extern "C" void note_8009159c(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("YmDeformationScreen", calls); func_8009159C(ctx); }
+extern "C" void note_8009159c(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("YmDeformationScreen", calls); if (!Skipped(0x8009159Cu)) func_8009159C(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x8009159C, note_8009159c, "note_8009159c");
 extern "C" void func_800D19F0(CpuContext* ctx);
-extern "C" void note_800d19f0(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("YmDeformationMdl", calls); func_800D19F0(ctx); }
+extern "C" void note_800d19f0(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("YmDeformationMdl", calls); if (!Skipped(0x800D19F0u)) func_800D19F0(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800D19F0, note_800d19f0, "note_800d19f0");
 extern "C" void func_800DC9A0(CpuContext* ctx);
-extern "C" void note_800dc9a0(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("Crystal", calls); func_800DC9A0(ctx); }
+extern "C" void note_800dc9a0(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("Crystal", calls); if (!Skipped(0x800DC9A0u)) func_800DC9A0(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800DC9A0, note_800dc9a0, "note_800dc9a0");
 extern "C" void func_8013E694(CpuContext* ctx);
-extern "C" void note_8013e694(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("Crystal2", calls); func_8013E694(ctx); }
+extern "C" void note_8013e694(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("Crystal2", calls); if (!Skipped(0x8013E694u)) func_8013E694(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x8013E694, note_8013e694, "note_8013e694");
 extern "C" void func_800DDAF8(CpuContext* ctx);
-extern "C" void note_800ddaf8(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("BlurChara", calls); func_800DDAF8(ctx); }
+extern "C" void note_800ddaf8(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("BlurChara", calls); if (!Skipped(0x800DDAF8u)) func_800DDAF8(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800DDAF8, note_800ddaf8, "note_800ddaf8");
 extern "C" void func_8012D458(CpuContext* ctx);
-extern "C" void note_8012d458(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("ScreenBreak", calls); func_8012D458(ctx); }
+extern "C" void note_8012d458(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("ScreenBreak", calls); if (!Skipped(0x8012D458u)) func_8012D458(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x8012D458, note_8012d458, "note_8012d458");
+
+// Skippable drawing helpers (WIICOMPILED_SKIP).
+extern "C" void func_8003E71C(CpuContext* ctx);   // CMaterialMan::SetShadow
+extern "C" void skip_8003e71c(CpuContext* ctx) { if (!Skipped(0x8003E71Cu)) func_8003E71C(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x8003E71C, skip_8003e71c, "skip_8003e71c");
+extern "C" void func_8003E904(CpuContext* ctx);   // CMaterialMan::SetFullScreenShadow
+extern "C" void skip_8003e904(CpuContext* ctx) { if (!Skipped(0x8003E904u)) func_8003E904(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x8003E904, skip_8003e904, "skip_8003e904");
+extern "C" void func_80042180(CpuContext* ctx);   // CMaterialMan::addtev_full_shadow
+extern "C" void skip_80042180(CpuContext* ctx) { if (!Skipped(0x80042180u)) func_80042180(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x80042180, skip_80042180, "skip_80042180");
+extern "C" void func_8002E27C(CpuContext* ctx);   // COctTree::DrawCharaShadow
+extern "C" void skip_8002e27c(CpuContext* ctx) { if (!Skipped(0x8002E27Cu)) func_8002E27C(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x8002E27C, skip_8002e27c, "skip_8002e27c");
+extern "C" void func_80031178(CpuContext* ctx);   // CMapMng::DrawMapShadow
+extern "C" void skip_80031178(CpuContext* ctx) { if (!Skipped(0x80031178u)) func_80031178(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x80031178, skip_80031178, "skip_80031178");
+extern "C" void func_80042814(CpuContext* ctx);   // CMaterialMan::addtev_lightmap
+extern "C" void skip_80042814(CpuContext* ctx) { if (!Skipped(0x80042814u)) func_80042814(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x80042814, skip_80042814, "skip_80042814");
+extern "C" void func_800424D0(CpuContext* ctx);   // CMaterialMan::addtev_shadow
+extern "C" void skip_800424d0(CpuContext* ctx) { if (!Skipped(0x800424D0u)) func_800424D0(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x800424D0, skip_800424d0, "skip_800424d0");
+extern "C" void func_80027B24(CpuContext* ctx);   // CMapMesh::DrawMesh
+extern "C" void skip_80027b24(CpuContext* ctx) { if (!Skipped(0x80027B24u)) func_80027B24(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x80027B24, skip_80027b24, "skip_80027b24");
+extern "C" void func_80065384(CpuContext* ctx);   // pppDrawMdl
+extern "C" void skip_80065384(CpuContext* ctx) { if (!Skipped(0x80065384u)) func_80065384(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x80065384, skip_80065384, "skip_80065384");
+extern "C" void func_800654B4(CpuContext* ctx);   // pppDrawShape
+extern "C" void skip_800654b4(CpuContext* ctx) { if (!Skipped(0x800654B4u)) func_800654B4(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x800654B4, skip_800654b4, "skip_800654b4");
+extern "C" void func_8007096C(CpuContext* ctx);   // CChara::CModel::Draw
+extern "C" void skip_8007096c(CpuContext* ctx) { if (!Skipped(0x8007096Cu)) func_8007096C(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x8007096C, skip_8007096c, "skip_8007096c");
+extern "C" void func_80087FD0(CpuContext* ctx);   // pppDrawMdlTs
+extern "C" void skip_80087fd0(CpuContext* ctx) { if (!Skipped(0x80087FD0u)) func_80087FD0(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x80087FD0, skip_80087fd0, "skip_80087fd0");
+extern "C" void func_8008A38C(CpuContext* ctx);   // pppRenderYmDrawMdlTexAnm
+extern "C" void skip_8008a38c(CpuContext* ctx) { if (!Skipped(0x8008A38Cu)) func_8008A38C(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x8008A38C, skip_8008a38c, "skip_8008a38c");
 
 #endif
