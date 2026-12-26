@@ -90,6 +90,9 @@ struct TextureResolveIdentity {
   u32 texObjId = 0;
   u32 texDataVersion = 0;
   u8 flags = 0;
+  // The palette behind a colour-indexed texture: loading another one changes the picture just as much.
+  u32 tlutObjId = 0;
+  u32 tlutDataVersion = 0;
 
   bool operator==(const TextureResolveIdentity& rhs) const = default;
   template <typename H>
@@ -116,6 +119,9 @@ struct TextureResolveIdentityCacheEntry {
 static std::array<TextureResolveIdentityCacheEntry, 2048> s_textureResolveIdentityCache{};
 
 static TextureResolveIdentity make_texture_resolve_identity(const GXTexObj_& obj) noexcept {
+  const auto tlutIdx = static_cast<size_t>(obj.tlut);
+  const GXTlutObj_* palette = is_palette_format(obj.format()) && tlutIdx < g_gxState.loadedTluts.size()
+                                  ? &g_gxState.loadedTluts[tlutIdx] : nullptr;
   return {
       .data = obj.data,
       .mode0 = obj.mode0,
@@ -129,6 +135,8 @@ static TextureResolveIdentity make_texture_resolve_identity(const GXTexObj_& obj
       .texObjId = obj.texObjId,
       .texDataVersion = obj.texDataVersion,
       .flags = obj.flags,
+      .tlutObjId = palette ? palette->tlutObjId : 0,
+      .tlutDataVersion = palette ? palette->tlutDataVersion : 0,
   };
 }
 
