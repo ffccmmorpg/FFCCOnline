@@ -64,6 +64,39 @@ public sealed class PairedFlowCodeGenTests
     }
 
     [Fact]
+    public void ResolvedScalarLoadReplacesPairedStateAcrossBlocks()
+    {
+        // Eight accesses off one base are enough for GuestMemoryRangeLowering to
+        // turn these loads into IrResolvedLoad before the paired-state analysis.
+        var entry = new List<IrInstruction>
+        {
+            new IrCall("f6", "PPC_PsMul", new[] { IrValue.Register("f1"), IrValue.Register("f2") }),
+            new IrLoad("f6", new IrAddress("r2", 8), 8)
+        };
+        for (var i = 0; i < 9; i++)
+            entry.Add(new IrLoad("f7", new IrAddress("r2", 16 + i * 4), 4));
+        entry.Add(new IrJump("next"));
+        var function = new IrFunction("resolved_scalar_load", "entry", new[]
+        {
+            new IrBasicBlock("entry", entry.ToArray()),
+            new IrBasicBlock("next", new IrInstruction[]
+            {
+                new IrBinary("f4", IrValue.Register("f3"), IrValue.Register("f6"), "sub"),
+                new IrReturn(null)
+            })
+        });
+        var types = new RepresentationEnvironment(Enumerable.Range(0, 8)
+            .ToDictionary(index => $"f{index}", _ => (ValueRepresentation)ValueRepresentation.Float64));
+        var signature = new FunctionAbiClassification("resolved_scalar_load", ValueRepresentation.Void);
+
+        var code = new CxxLinearCodeGenerator().Emit(
+            0x80006008, new SsaTransformer().Convert(function), signature, types);
+
+        Assert.Contains("MemoryInline::ReadResolvedFloat64(", code, StringComparison.Ordinal);
+        Assert.DoesNotContain("PPC_PsToScalarInline(f6.d)", code, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void FloatingCrCompareExtractsPs0FromPairedOperands()
     {
         var function = new IrFunction("paired_fcmp", "entry", new[]

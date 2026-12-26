@@ -462,6 +462,40 @@ public sealed partial class CxxLinearCodeGenerator
                                 }
                                 break;
                             }
+                        // GuestMemoryRangeLowering runs before this analysis, so the resolved
+                        // forms must transfer exactly like the loads they replaced.
+                        case IrResolvedLoad load:
+                            {
+                                var destBit = PairedFloatRegisterBit(load.Destination);
+                                if (destBit >= 0)
+                                {
+                                    newOut &= ~(1u << destBit);
+                                }
+                                break;
+                            }
+                        case IrResolvedLoadPair pair:
+                            {
+                                var firstBit = PairedFloatRegisterBit(pair.FirstDestination);
+                                if (firstBit >= 0)
+                                {
+                                    newOut &= ~(1u << firstBit);
+                                }
+                                var secondBit = PairedFloatRegisterBit(pair.SecondDestination);
+                                if (secondBit >= 0)
+                                {
+                                    newOut &= ~(1u << secondBit);
+                                }
+                                break;
+                            }
+                        case IrResolvedPsqLoad load:
+                            {
+                                var destBit = PairedFloatRegisterBit(load.Destination);
+                                if (destBit >= 0)
+                                {
+                                    newOut |= 1u << destBit;
+                                }
+                                break;
+                            }
                     }
                 }
 

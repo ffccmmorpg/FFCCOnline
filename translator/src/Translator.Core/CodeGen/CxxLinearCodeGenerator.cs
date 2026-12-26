@@ -919,6 +919,16 @@ public sealed partial class CxxLinearCodeGenerator
             case IrLoad load:
                 return NonvolatileFprMask(load.Destination);
 
+            case IrResolvedLoad load:
+                return NonvolatileFprMask(load.Destination);
+
+            case IrResolvedPsqLoad load:
+                return NonvolatileFprMask(load.Destination);
+
+            case IrResolvedLoadPair pair:
+                return NonvolatileFprMask(pair.FirstDestination) |
+                       NonvolatileFprMask(pair.SecondDestination);
+
             case IrCall call:
                 return InlineRestoreNonvolatileFprMask(call) |
                        (string.IsNullOrWhiteSpace(call.Destination) ? 0 : NonvolatileFprMask(call.Destination));
