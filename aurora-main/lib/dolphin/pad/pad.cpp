@@ -1,3 +1,4 @@
+#include <cstdio>
 #include "../../fs_helper.hpp"
 #include "../../input.hpp"
 #include "../../internal.hpp"
@@ -2024,7 +2025,31 @@ static uint16_t ffcc_gba_keys_from_keyboard(uint32_t port) {
   if (pad & PAD_TRIGGER_L) k |= 0x200;
   return k;
 }
+// Test harness: WIICOMPILED_PAD_FILE (see runtime/src/hle/input/pad.cpp) also drives the forced GBA ports,
+// which never see PADRead.
+static uint16_t ffcc_gba_keys_from_pad_file(uint32_t port) {
+  static const char* s_path = std::getenv("WIICOMPILED_PAD_FILE");
+  if (s_path == nullptr || !ffcc_fake_gba_forced(port)) return 0;
+  std::FILE* f = std::fopen(s_path, "rb");
+  if (f == nullptr) return 0;
+  unsigned pad = 0;
+  if (std::fscanf(f, "%x", &pad) != 1) pad = 0;
+  std::fclose(f);
+  uint16_t k = 0;
+  if (pad & PAD_BUTTON_A) k |= 0x001;
+  if (pad & PAD_BUTTON_B) k |= 0x002;
+  if (pad & PAD_TRIGGER_Z) k |= 0x004;
+  if (pad & PAD_BUTTON_START) k |= 0x008;
+  if (pad & PAD_BUTTON_RIGHT) k |= 0x010;
+  if (pad & PAD_BUTTON_LEFT) k |= 0x020;
+  if (pad & PAD_BUTTON_UP) k |= 0x040;
+  if (pad & PAD_BUTTON_DOWN) k |= 0x080;
+  if (pad & PAD_TRIGGER_R) k |= 0x100;
+  if (pad & PAD_TRIGGER_L) k |= 0x200;
+  return k;
+}
 extern "C" uint16_t FfccGbaReadKeys(uint32_t port) {
+  if (const uint16_t keys = ffcc_gba_keys_from_pad_file(port); keys != 0) return keys;
   // Own gamepad first; then the port's own keyboard set (ports 2 and 3 get one by default, so one
   // keyboard drives two extra players); only then mirror player 0's gamepad or keyboard.
   auto* c = aurora::input::get_controller_for_player(port);
