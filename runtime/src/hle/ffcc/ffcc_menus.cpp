@@ -351,7 +351,7 @@ void Frame(CpuContext* ctx, bool friendsInMenus, bool alone) {
         }
         SwallowPress(i, pressed);
     }
-    if (!alone) for (uint32_t i = 0; i < 4; ++i) SwallowPress(i, kStart);     // Start stops this PC only: not with friends around
+    if (!alone) for (uint32_t i = 0; i < 4; ++i) if (!Open(i)) SwallowPress(i, kStart);     // Start stops this PC only: not with friends around
     MaskPads();
     for (uint32_t i = 0; i < 4; ++i) {
         Player& p = g_players[i];

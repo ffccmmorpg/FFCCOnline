@@ -38,7 +38,7 @@ constexpr uint32_t kWindows = 0x802EA1C0u + 0x10C;
 constexpr uint32_t kActive = 8, kState = 0xC, kTimer = 0x10, kIndex = 0x18, kText = 0x1C, kFlags = 0x3D8C, kButtons = 0x3D90;
 constexpr uint32_t kValues = kText + 0x3CC0, kChoices = kText + 0x3D14, kChoice = kText + 0x3D18;
 constexpr int kWindowCount = 16, kValueCount = 20, kSystem = 0x10000;
-constexpr int kPatience = 500, kAlone = 250;         // frames: for a friend after a scene; for a friend's window to open
+constexpr int kPatience = 500, kReadying = 3000, kAlone = 250;   // frames: for a friend after a scene, or getting ready for a level; for a friend's window to open
 
 // What a friend did with a window of theirs.
 struct Record {
@@ -67,6 +67,7 @@ struct Friend { std::string name; int seen = 0, met = 0, told = -1; bool story =
 std::map<std::string, Friend> g_friends;
 
 int g_now = 0, g_serial = 0, g_toldAt = -1000, g_holdUntil = 0, g_arrived = 0, g_diffAt = 0, g_nearSince = 0;
+bool g_prepared = false;                             // this level began with everybody getting ready
 bool g_company = false, g_story = true, g_first = true, g_mirroring = false, g_joining = false;
 std::string g_me, g_host, g_area;
 Json g_events = Json::List();
@@ -91,6 +92,12 @@ void Note(const std::string& what) { static const bool on = std::getenv("WIICOMP
 
 // The scripts take the party's displays away for every scene and bring them back when play goes on.
 bool InStory() { return (Mem::Read32(kShown) & 1) == 0; }
+// At a level's opening every player says when they are ready; the scripts mark whoever has not.
+bool Preparing() {
+    const bool one = Mem::Read8(kGameAt + 8) != 0;
+    for (uint32_t i = 0; i < (one ? 1u : 4u); ++i) if (const uint32_t p = Player(i)) if (Mem::Read16(p + 0x6F4) & 4) return true;
+    return false;
+}
 bool Town() { return IsTown(g_area.substr(0, g_area.find('/'))); }
 bool Here(const std::string& id) { const auto it = g_friends.find(id); return it != g_friends.end() && it->second.seen == g_now; }
 
@@ -186,8 +193,9 @@ void Listen(CpuContext* ctx, const Scene& around) {
 
 // Out of a scene: wait until every friend is out of it as well.
 void Wait() {
-    const bool story = InStory();
-    if (g_story && !story && g_company | g_first) { g_holdUntil = g_now + kPatience; Note("out of the scene"); }
+    const bool preparing = Preparing(), story = InStory() || preparing;
+    if (preparing) g_prepared = true;
+    if (g_story && !story && g_company | g_first) { g_holdUntil = g_now + (g_prepared ? kReadying : kPatience); Note("out of the scene"); }
     if (g_story && !story) g_arrived = g_first ? g_now : 0;
     if (!g_story && story) Note("a scene begins");
     if (story) g_holdUntil = 0; else g_first = false;
@@ -198,7 +206,7 @@ void Wait() {
         const bool late = f.seen != g_now ? g_arrived > 0 : f.told >= 0 ? f.story : g_now - f.met < 75;
         if (late) names += (names.empty() ? "" : ", ") + f.name;
     }
-    if (names.empty() || g_now > g_holdUntil) { g_holdUntil = 0; g_arrived = 0; Note(names.empty() ? "everybody is here" : "went on without " + names); return; }
+    if (names.empty() || g_now > g_holdUntil) { g_holdUntil = 0; g_arrived = 0; g_prepared = false; Note(names.empty() ? "everybody is here" : "went on without " + names); return; }
     ShowNotice("Waiting for " + names + "...", 1);
 }
 
@@ -280,7 +288,7 @@ void TalkFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     ++g_now;
     g_me = around.me; g_host = around.host;
     if (area != g_area) {
-        g_area = area; g_story = g_first = true; g_toldAt = -1000;
+        g_area = area; g_story = g_first = true; g_prepared = false; g_toldAt = -1000;
         for (auto it = g_friends.begin(); it != g_friends.end();) {     // whoever set off with us is expected here, too
             if (g_now - it->second.seen > 250 || it->second.name.empty()) { it = g_friends.erase(it); continue; }
             it->second.told = -1; it->second.story = true;
