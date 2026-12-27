@@ -31,7 +31,7 @@ static bool g_frameDataBuilt = false;
 
 static std::vector<SDL_Texture*> g_sdlTextures;
 static std::vector<wgpu::Texture> g_wgpuTextures;
-// Textures a caller updates every frame (FFCC: emulated GBA screens drawn by the overlay).
+// Textures a caller updates every frame.
 struct DynamicTexture { ImTextureID id; SDL_Texture* sdl; wgpu::Texture tex; uint32_t w, h; };
 static std::vector<DynamicTexture> g_dynamicTextures;
 

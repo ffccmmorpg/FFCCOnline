@@ -244,9 +244,9 @@ std::string Goal(uint32_t i) {
         const uint32_t text = Mem::Read32(names + (Mem::Read8(g_players[i].work + 0xBA4) * 2u + half) * 4);
         if (!Ram(text)) return "";
         if (half && !out.empty()) out += ": ";
-        const size_t before = out.size();
-        for (uint32_t n = 0; n < 60; ++n) if (const char c = char(Mem::Read8(text + n))) out += c >= 32 ? c : ' '; else break;
-        if (half && out.size() == before) return "";              // none given yet
+        bool any = false;
+        for (uint32_t n = 0; n < 60; ++n) if (const char c = char(Mem::Read8(text + n))) { out += c >= 32 ? c : ' '; any |= c > 32; } else break;
+        if (half && !any) return "";              // none given yet
     }
     return out;
 }

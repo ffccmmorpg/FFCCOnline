@@ -70,7 +70,7 @@ Everything above applies. The following is specific to the Final Fantasy Crystal
   translated output (`generated/`), or link recordings (they carry streamed game data). The
   `.gitignore` blocks the usual suspects; check `git status` before you commit anyway.
 - **Evidence over inference.** A change to game-facing behaviour cites where the behaviour comes
-  from: the FFCC decompilation (file and line), a symbol in the map, a recorded link trace, or a
+  from: the FFCC decompilation (file and line), a symbol in the map, or a
   measurement in the runtime log. "It seemed to work" is a test note, not a justification.
 - **Keep the Mario Kart build intact.** Anything game-specific goes in `projects/ffcc/`, in
   `runtime/src/hle/ffcc/`, or behind `RECOMP_PROJECT_FFCC` in shared files. If you touch a shared
@@ -84,25 +84,23 @@ Everything above applies. The following is specific to the Final Fantasy Crystal
    and boot the game. Most first-time failures live in steps the working tree has absorbed.
 2. **Diagnostics out.** Temporary logs, counters and test modes are fine while you work; strip them
    before the PR or gate them behind an environment variable that is documented in `docs/ffcc.md`.
-3. **Say how you tested.** Which scene, how many players, which controllers, and for anything near
-   the handheld link, attach a trace recorded with `WIICOMPILED_GBA_TRACE=<file>` from a run that
-   shows the fix (the replay harness in `scripts/ffcc/` can replay it against a fresh client).
-4. **Small and separable.** One concern per PR. A rendering fix, a link change and a doc edit are
+3. **Say how you tested.** Which scene, how many players, which controllers, on one PC or online.
+4. **Small and separable.** One concern per PR. A rendering fix, an online change and a doc edit are
    three PRs, each reviewable in one sitting.
 5. **Commit messages** explain the why and the evidence, not just the what. Reference decomp lines
-   as `joybus.cpp:1234` and runtime measurements in plain words.
+   as `partyobj.cpp:1234` and runtime measurements in plain words.
 
 ### Reporting a bug
 
 Open an issue with: the commit you built, your OS and GPU, the number of players and controllers,
 what you did, what happened, and the runtime log (`build-ffcc/UserData/Logs` or the console output).
-For link problems add a `WIICOMPILED_GBA_TRACE` recording of the failing session. For rendering
+For rendering
 problems a Dolphin capture of the same scene is the single most useful thing you can attach.
 
 ### Where things are
 
 - `projects/ffcc/recomp.yml` - project manifest (memory layout, entry points, hooks, DOL hash).
 - `runtime/src/hle/project_guest_addresses.h` - per-project SDK addresses.
-- `runtime/src/hle/ffcc/` - FFCC-only runtime modules; the handheld link is `ffcc_gba*.cpp`.
-- `scripts/ffcc/` - mGBA build script, link replay harness and client probe.
+- `runtime/src/hle/ffcc/` - FFCC-only runtime modules; the players' menus are `ffcc_menus.cpp`, the online game is in `online/`.
+- `scripts/ffcc/` - unpacking a disc and packing a build.
 - `docs/ffcc.md` - the full guide, environment variables, and how to adapt the runtime to another game.

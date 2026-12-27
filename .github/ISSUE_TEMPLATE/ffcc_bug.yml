@@ -5,7 +5,7 @@ labels: ["ffcc", "bug"]
 body:
   - type: markdown
     attributes:
-      value: "Do not attach game data (DOL, disc files, saves). Logs and link traces are fine."
+      value: "Do not attach game data (DOL, disc files, saves). Logs are fine."
   - type: input
     id: commit
     attributes: { label: Commit built, placeholder: "git rev-parse --short HEAD" }
@@ -23,4 +23,4 @@ body:
     validations: { required: true }
   - type: textarea
     id: log
-    attributes: { label: Runtime log, description: "build-ffcc/UserData/Logs or the console output. For link problems attach a WIICOMPILED_GBA_TRACE recording; for rendering problems a Dolphin capture of the same scene.", render: text }
+    attributes: { label: Runtime log, description: "build-ffcc/UserData/Logs or the console output. For rendering problems a Dolphin capture of the same scene.", render: text }

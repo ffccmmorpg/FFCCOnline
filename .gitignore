@@ -75,7 +75,5 @@ output.txt
 # Operating System
 .DS_Store
 
-# FFCC: translated output of the user's own DOL, the standalone mGBA build and link recordings
+# FFCC: translated output of the user's own DOL
 /generated_*/
-/third_party/mgba-standalone/
-link_trace*.bin
