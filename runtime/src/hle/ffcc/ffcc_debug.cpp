@@ -8,6 +8,8 @@
 //   WIICOMPILED_SKIP=<hexaddr>[,...] - leave out one of the drawing functions hooked below, to find
 //       which one draws something.
 //   WIICOMPILED_POKE8=<hexaddr>=<hexbyte>[,...] - hold guest bytes at a value (applied once per scene frame).
+//   WIICOMPILED_RECORD=<first>,<last>[,<step>] - with WIICOMPILED_SHOT_DIR set, capture consecutive scene
+//       frames as n<number>.png, to see flicker.
 #include "hle_stubs.h"
 #include "abi_bridge.h"
 #include "runtime_log.h"
@@ -46,6 +48,20 @@ void ApplyPokes() {
         return out;
     }();
     for (const auto& [addr, value] : pokes) ::Memory::Write8(addr, value);
+}
+
+void Record() {
+    static uint32_t first = 1, last = 0, step = 1, frame = 0;
+    static const char* const dir = [] {
+        const char* e = std::getenv("WIICOMPILED_RECORD");
+        if (e != nullptr) std::sscanf(e, "%u,%u,%u", &first, &last, &step);
+        return e != nullptr && step > 0 ? std::getenv("WIICOMPILED_SHOT_DIR") : nullptr;
+    }();
+    if (dir == nullptr) return;
+    if (const uint32_t n = frame++; n >= first && n <= last && (n - first) % step == 0) {
+        const std::string path = std::string(dir) + "/n" + std::to_string(n) + ".png";
+        aurora_request_frame_capture(aurora::gfx::current_frame() + 1u, path.c_str());
+    }
 }
 
 bool Skipped(uint32_t address) {
@@ -92,7 +108,7 @@ extern "C" void create_start_script_80015610(CpuContext* ctx) {
 REGISTER_NATIVE_FUNCTION_AS(0x80015610, create_start_script_80015610, "create_start_script_80015610");
 
 extern "C" void func_800148F4(CpuContext* ctx);   // CGame::Draw
-extern "C" void draw_pokes_800148f4(CpuContext* ctx) { ApplyPokes(); func_800148F4(ctx); }
+extern "C" void draw_pokes_800148f4(CpuContext* ctx) { ApplyPokes(); Record(); func_800148F4(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800148F4, draw_pokes_800148f4, "draw_pokes_800148f4");
 
 // Registered one by one: the translator finds overrides by scanning for literal addresses.

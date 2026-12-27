@@ -519,7 +519,11 @@ static inline bool copy_texture_format_compatible(GXTexFmt copyFmt, u32 sampleFm
 
   switch (copyFmt) {
   case GX_CTF_R4:
+  case GX_CTF_Z4:
     return sampleFmt == GX_TF_I4;
+  case GX_TF_Z8:      // depth copies are read back as intensity: FFCC tests its shadow map this way
+  case GX_CTF_Z8M:
+  case GX_CTF_Z8L:
   case GX_CTF_R8:
   case GX_CTF_G8:
   case GX_CTF_B8:
