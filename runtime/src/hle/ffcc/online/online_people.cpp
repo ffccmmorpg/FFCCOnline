@@ -121,11 +121,14 @@ struct Person {
     std::map<std::string, int> motions;   // -> animation slot, -1: does not exist
     std::string motion;
     float alpha = 0, side = 0, sideGoal = 0;      // side: how far it steps aside
+    float stoodX = 0, stoodZ = 0;
+    int still = 0;                                // frames without a step
     float headX = 0, headY = 0, headDepth = 0;
     bool visible = false, broken = false;
 };
 std::map<std::string, std::unique_ptr<Person>> g_people;
 uint64_t g_serial = 0;
+int g_still = 0;                       // frames without a step by our own players
 std::string g_area;
 
 uint32_t Model(uint32_t handle) { return handle ? Mem::Read32(handle + 0x168) : 0; }
@@ -387,13 +390,18 @@ void PeopleGone(CpuContext* ctx) {
     TalkGone();
 }
 
-// The scenes that tell a story put the first player of every PC on the same spot. There a friend steps aside.
+// The scenes that tell a story put the first player of every PC on the same spot. There a friend steps aside, and also in play
+// (the mail at the end of a level) while two stand inside each other and neither walks.
 static void MakeRoom(Person& p, Actor& a, std::vector<std::pair<float, float>>& places) {
     const float sideX = std::cos(a.turn), sideZ = -std::sin(a.turn);
+    const bool play = Mem::Read32(kShownNow) & 1;
+    p.still = std::hypot(a.x - p.stoodX, a.z - p.stoodZ) < 0.2f ? p.still + 1 : 0;
+    p.stoodX = a.x; p.stoodZ = a.z;
+    const bool stuck = p.still > 12 && g_still > 12 && std::any_of(places.begin(), places.end(), [&](const auto& q) { return std::hypot(q.first - a.x, q.second - a.z) < 8; });
     const auto free = [&](float by) { return std::none_of(places.begin(), places.end(), [&](const auto& q) { return std::hypot(q.first - a.x - sideX * by, q.second - a.z - sideZ * by) < 11; }); };
-    if (Mem::Read32(kShownNow) & 1) p.sideGoal = 0;
+    if (play && !stuck) p.sideGoal = 0;
     else if (!free(p.sideGoal)) for (const float by : {13.0f, -13.0f, 26.0f, -26.0f, 39.0f, -39.0f}) if (free(by)) { p.sideGoal = by; break; }
-    const float pace = Mem::Read32(kShownNow) & 1 ? 0.6f : 3.0f;
+    const float pace = play ? 0.6f : 3.0f;
     p.side += std::clamp(p.sideGoal - p.side, -pace, pace);
     places.emplace_back(a.x + sideX * p.sideGoal, a.z + sideZ * p.sideGoal);
     a.x += sideX * p.side; a.z += sideZ * p.side;
@@ -469,6 +477,11 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
     const Lens lens = Look3D();
     std::vector<std::pair<float, float>> places;        // where somebody stands already
     for (const Actor& a : mine) places.emplace_back(a.x, a.z);
+    static std::vector<std::pair<float, float>> stood;
+    bool walked = stood.size() != places.size();
+    for (size_t i = 0; !walked && i < places.size(); ++i) walked = std::hypot(places[i].first - stood[i].first, places[i].second - stood[i].second) >= 0.2f;
+    g_still = walked ? 0 : g_still + 1;
+    stood = places;
     OurPoses poses;
     bool busy = false;
     int count = 0;
