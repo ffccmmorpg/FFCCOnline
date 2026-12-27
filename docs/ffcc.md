@@ -15,6 +15,8 @@ Working:
 - Title, roster, character creation, towns, world map, dungeons, combat, saves.
 - One to four players on one screen, each with their own menu (command list, items, equipment, artefacts, treasures, money,
   favourites, family, letters), shop and smith.
+- Fusing spells in the command list works for a player on their own. With a second player around, on the same PC or online,
+  fused spells come apart and spells are combined by casting them together.
 - Caravans online, with several players on each PC.
 - Two extra players on one keyboard when only two gamepads are present.
 

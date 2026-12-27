@@ -1,6 +1,7 @@
 #include "ffcc_menus.h"
 
 #include "online/online_draw.h"
+#include "online/online_people.h"
 
 #include "abi_bridge.h"
 #include "hle_stubs.h"
@@ -234,6 +235,39 @@ May MayOpen(uint32_t i) {
     return ready ? May::Yes : May::Refused;
 }
 
+// A player on their own may join ("fuse") spells in the command list; the original keeps that for one player, because several
+// combine theirs by casting together. With somebody else around, on this PC or another, joined spells come apart.
+bool g_mayJoin[4] = {true, true, true, true};
+void JoinedSpells(CpuContext* ctx, bool alone) {
+    constexpr uint32_t kJoined = 0x214, kSlots = 0xBAA, kDoing = 0x520;       // CCaravanWork (0: not joined, -1: goes with the one before)
+    const bool may = alone && Mem::Read8(kOnePlayer) != 0;
+    if (Mem::Read32(kMode) != 0) return;
+    for (uint32_t i = 0; i < 4; ++i) {
+        const uint32_t object = Mem::Read32(kPartyObjects + i * 4), work = Mem::Read32(kPartyWork + i * 4);
+        if (!Ram(object) || !Ram(work) || g_players[i].state != State::Closed) continue;      // an open menu keeps to one rule
+        g_mayJoin[i] = may;
+        const uint32_t doing = Mem::Read32(object + kDoing);
+        if (may || doing == 2 || doing == 6) continue;                      // not in the middle of a spell
+        const uint32_t slots = std::min<uint32_t>(Mem::Read16(work + kSlots), 8);
+        const auto joined = [&](uint32_t n) { return int16_t(Mem::Read16(work + kJoined + n * 2)); };
+        bool any = false;
+        for (uint32_t n = 0; n < slots; ++n) {
+            if (joined(n) <= 0) continue;
+            uint32_t count = 1;
+            while (n + count < slots && joined(n + count) == -1) ++count;
+            const auto registers = std::make_unique<CpuContext>(*ctx);
+            ctx->gpr[1] = (ctx->gpr[1] - 0x400) & ~0x1Fu;
+            const uint8_t one = Mem::Read8(kOnePlayer);
+            Mem::Write8(kOnePlayer, 1);
+            GameCall(ctx, 0x8009EA48, work, n, count);                      // UnuniteComList
+            Mem::Write8(kOnePlayer, one);
+            *ctx = *registers;
+            any = true;
+        }
+        if (any) FfccOnline::ShowNotice("Fused spells come apart with others around. Cast them together!", 6);
+    }
+}
+
 // In a dungeon everybody has a goal of their own that earns extra points; the handheld kept it from the others.
 std::string Goal(uint32_t i) {
     if (Mem::Read8(kOnePlayer) != 0 || int16_t(Mem::Read16(kGame + 8 + 0x13CC)) >= 0xE) return "";
@@ -351,6 +385,7 @@ void Frame(CpuContext* ctx, bool friendsInMenus, bool alone) {
         }
         SwallowPress(i, pressed);
     }
+    JoinedSpells(ctx, alone);
     if (!alone) for (uint32_t i = 0; i < 4; ++i) if (!Open(i)) SwallowPress(i, kStart);     // Start stops this PC only: not with friends around
     MaskPads();
     for (uint32_t i = 0; i < 4; ++i) {
@@ -524,6 +559,14 @@ REGISTER_NATIVE_FUNCTION_AS(0x80052100, menus_leaveshop_80052100, "menus_leavesh
 REGISTER_NATIVE_FUNCTION_AS(0x80149E5C, menus_calc_80149E5C, "menus_calc_80149E5C");
 REGISTER_NATIVE_FUNCTION_AS(0x80149534, menus_draw_80149534, "menus_draw_80149534");
 REGISTER_NATIVE_FUNCTION_AS(0x80096800, menus_mode_80096800, "menus_mode_80096800");
+
+extern "C" void func_8014C6BC(CpuContext* ctx);   // CMenuPcs::ChkUnite(slot, int found[5][2]): what could be joined there
+extern "C" void menus_joins_8014c6bc(CpuContext* ctx) {
+    if (g_current < 0 || g_mayJoin[g_current]) { func_8014C6BC(ctx); return; }
+    if (const uint32_t found = ctx->gpr[5]) for (uint32_t i = 0; i < 10; ++i) Mem::Write32(found + i * 4, 0xFFFFFFFFu);
+    ctx->gpr[3] = 0;
+}
+REGISTER_NATIVE_FUNCTION_AS(0x8014C6BC, menus_joins_8014c6bc, "menus_joins_8014c6bc");
 
 // ---- what the game says about handhelds
 extern "C" void func_8009B168(CpuContext* ctx);   // CMes::Set

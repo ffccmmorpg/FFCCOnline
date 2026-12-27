@@ -903,6 +903,22 @@ void ShareTest(CpuContext* ctx) {
         }
         if (what == "found" && in >> n) for (uint32_t i = 0; i < 4; ++i) if (const uint32_t at = Mem::Read32(Player(0) + kWorkOf) + 0x1F6 + i * 2; int16_t(Mem::Read16(at)) <= 0) { Mem::Write16(at, uint16_t(n)); break; }       // an artifact, in hand
         if (what == "score" && in >> n) for (uint32_t i = 0; i < 4; ++i, n -= 10) if (Player(i)) Mem::Write16(Mem::Read32(Player(i) + kWorkOf) + 0xBC4, uint16_t(std::max(n, 0)));
+        if (what == "stones" || what == "joined") for (uint32_t i = 0; i < 4; ++i) if (Player(i)) {     // two of Fire: one in the command list, or both joined there
+            const uint32_t work = Mem::Read32(Player(i) + kWorkOf);
+            int bag[2] = {-1, -1};
+            for (int k = 0, slot = 63; slot >= 0 && k < 2; --slot) if (int16_t(Mem::Read16(work + 0xB6 + uint32_t(slot) * 2)) <= 0) bag[k++] = slot;
+            for (const int slot : bag) if (slot >= 0) { Mem::Write16(work + 0xB6 + uint32_t(slot) * 2, 0xDF); Mem::Write16(work + 0xB4, uint16_t(Mem::Read16(work + 0xB4) + 1)); }
+            Mem::Write16(work + 0x204 + 4, uint16_t(bag[0]));
+            if (what == "stones") continue;
+            Mem::Write16(work + 0x204 + 6, uint16_t(bag[1]));
+            Mem::Write16(work + 0x214 + 4, 0x208); Mem::Write16(work + 0x214 + 6, 0xFFFF);
+        }
+        if (what == "list") for (uint32_t i = 0; i < 4; ++i) if (Player(i)) {
+            const uint32_t work = Mem::Read32(Player(i) + kWorkOf);
+            std::string s;
+            for (uint32_t k = 0; k < Mem::Read16(work + 0xBAA) && k < 8; ++k) s += " " + std::to_string(int16_t(Mem::Read16(work + 0x204 + k * 2))) + "/" + std::to_string(int16_t(Mem::Read16(work + 0x214 + k * 2)));
+            RT_LOG(RT_TAG_OS) << "test:   player " << i << " list" << s << " third is " << Call(ctx, 0x8009F458, {work, 2}) << std::endl;
+        }
         if (what == "prizes") Call(ctx, 0x80096800, {0x802EA1C0u, 2});                    // straight to the choice at the end
         if (what == "treasure" && in >> n && n >= 0 && n < 64) if (const uint32_t o = Mem::Read32(kMonsters + uint32_t(n) * 4); Valid(o) && Alive(o)) for (uint32_t i = 0; i < 4; ++i) Mem::Write16(o + kDrops + i * 2, uint16_t(i ? 0 : 0xA0));       // an artifact
         if (what == "flag" && in >> n) { const uint32_t at = kGameAt + 8 + 0x10CC + uint32_t(n); Mem::Write8(at, Mem::Read8(at) ^ 1); }     // one byte of the story
