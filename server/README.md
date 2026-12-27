@@ -13,7 +13,7 @@ Players then choose **Multiplayer > Online > Add a server** and type the machine
 | `--name` | the name players see |
 | `--port`, `--host` | where to listen (27440, every address) |
 | `--db` | the file that holds everything (`caravans.db`); copy it to make a backup |
-| `--players`, `--caravans` | limits (32 at once, 200 stored; besides, one address gets 16 places and 10 new caravans an hour) |
+| `--players`, `--caravans` | limits (128 at once, 200 stored; besides, one address gets 16 places and 10 new caravans an hour) |
 | `--list` | show the stored caravans and stop |
 | `--delete ID` | delete a caravan for good and stop |
 
@@ -48,6 +48,8 @@ where its characters are and what they do, and hears about everyone else in the 
   game should look after monsters that two games claim.
 - `tell`: something that happened (a hit, a fallen monster, helping a friend up), passed on as `told` to the travellers of the
   same caravan in the same area. Strangers see each other but never affect each other.
+  At most 16 characters see each other in one place; when more come, they are split into groups. The members of a caravan
+  always end up in the same group, and at most 16 can be out with one caravan.
 
 In every area one game is the **host**, shown with a crown. That is the leader's game, unless a friend was there well before the
 leader. When the host leaves or drops out, a friend who is there takes over at once, with the monsters, the loot and the story as

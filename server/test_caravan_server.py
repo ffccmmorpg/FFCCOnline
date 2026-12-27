@@ -120,6 +120,43 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await c.ask("ping"))["ok"])
         self.s.tick()
 
+    async def crowd(self, caravan, sizes, area="village_0/1"):
+        out = []
+        for n, size in enumerate(sizes):
+            c = cs.Client(type("W", (), {"get_extra_info": lambda s, k: None, "is_closing": lambda s: True})())
+            c.caravan, c.name, c.area, c.size, c.at = caravan, "x", area, size, "{}"
+            self.s.clients.add(c)
+            out.append(c)
+        return out
+
+    async def test_crowds_are_split(self):
+        def groups():
+            here = {}
+            for c in self.s.clients:
+                here.setdefault(c.caravan, []).append(c)
+            got = {}
+            for cid, g in self.s.split("village_0/1", here).items():
+                got.setdefault(g, []).append(cid)
+            return {g: sum(c.size for cid in cids for c in here[cid]) for g, cids in got.items()}, got
+        for i in range(40):
+            await self.crowd("c%02d" % i, [1] * (1 + i % 4))
+        load, got = groups()
+        self.assertEqual(sum(load.values()), 100)
+        self.assertLessEqual(max(load.values()), 16)
+        self.assertLessEqual(len(load), 8)
+        self.assertEqual(groups()[1], got)                              # nobody jumps about without a reason
+        await self.crowd("c00", [1] * 9)                                # a caravan grows, and stays together
+        load, got = groups()
+        self.assertLessEqual(max(load.values()), 16)
+        for c in list(self.s.clients)[:]:                               # nearly all leave: the rest meet again
+            if c.caravan not in ("c01", "c22", "c38"):
+                self.s.clients.discard(c)
+        for _ in range(4):
+            load, got = groups()
+        self.assertEqual(len(load), 1)
+        self.s.tick()
+        self.s.clients.clear()
+
     async def test_coming_back_after_a_dropped_line(self):
         cid, a, b = await self.together()
         for p in (a, b):

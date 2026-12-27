@@ -29,6 +29,7 @@ TICK = 0.08
 MAX_AT = 2048             # bytes of one "at"
 HOST_GRACE = 15           # seconds: a leader who comes later than this does not take over an area
 MAX_TELL = 16 * 1024
+CROWD = 16                # characters who see each other in one place; more are split into groups
 PER_HOST = 16             # connections from one address, so that nobody can take every place
 NEW_PER_HOST = 10         # caravans one address may create in an hour
 HERE = ("127.0.0.1", "::1")
@@ -91,6 +92,7 @@ class Client:
         self.rev = None                  # the newest progress this player has lived through
         self.at = ""                     # this player's entry in "seen", ready to send
         self.saw = ""
+        self.size = 1                    # characters on this PC
 
     def send_text(self, line):
         # Positions are worthless once late: skip them for a client that cannot keep up.
@@ -107,7 +109,8 @@ class Client:
 
 
 class Server:
-    def __init__(self, db, name, max_players=32, max_caravans=200):
+    def __init__(self, db, name, max_players=128, max_caravans=200):
+        self.groups = {}                 # area -> which caravans see each other there
         self.name, self.max_players, self.max_caravans = name, max_players, max_caravans
         self.db = sqlite3.connect(db, isolation_level=None)
         self.db.row_factory = sqlite3.Row
@@ -269,6 +272,8 @@ class Server:
         cid = self.need_joined(client)
         out = self.travelling.setdefault(cid, [])
         if client not in out:
+            if sum(c.size for c in out) >= CROWD:
+                raise Refused(f"{CROWD} are already out with this caravan.")
             out.append(client)
         self.db.execute("UPDATE caravans SET played=? WHERE id=?", (int(time.time()), cid))
         row = self.caravan(cid)
@@ -325,6 +330,7 @@ class Server:
             client.area, client.since, client.saw = area, time.monotonic(), ""
             if moved:                      # friends in camp can follow
                 self.announce(cid)
+        client.size = max(1, len(people))
         entry = json.dumps({"id": client.id, "c": cid, "t": m.get("t"), "p": people}, separators=(",", ":"))
         client.at = entry if area and people and len(entry) <= MAX_AT else ""
         return None
@@ -355,20 +361,51 @@ class Server:
         self.hosts[cid, area] = best
         return best
 
+    def split(self, area, parties):
+        """Groups of at most CROWD characters. A caravan is never torn apart: its members share what happens."""
+        size = {cid: sum(c.size for c in friends) for cid, friends in parties.items()}
+        placed = self.groups.setdefault(area, {})      # caravan -> group, the longest here first
+        for cid in [cid for cid in placed if cid not in parties]:
+            del placed[cid]
+        load = {}
+        for cid, group in list(placed.items()):        # a caravan has grown: the latest to come make room
+            if group in load and load[group] + size[cid] > CROWD:
+                del placed[cid]
+            else:
+                load[group] = load.get(group, 0) + size[cid]
+        for cid in parties:
+            if cid not in placed:
+                room = [g for g in load if load[g] + size[cid] <= CROWD]
+                group = max(room, key=lambda g: (load[g], -g)) if room else next(g for g in range(len(load) + 1) if g not in load)
+                placed[cid] = group
+                load[group] = load.get(group, 0) + size[cid]
+        if len(load) > 1:                              # two groups that have emptied out become one
+            few, more = sorted(load, key=lambda g: (load[g], -g))[:2]
+            if load[few] + load[more] <= CROWD * 3 // 4:
+                for cid in placed:
+                    if placed[cid] == few:
+                        placed[cid] = more
+        return placed
+
     def tick(self):
         areas = {}
         for c in self.clients:
             if c.area:
                 areas.setdefault(c.area, []).append(c)
         self.hosts = {k: c for k, c in self.hosts.items() if c.area == k[1] and c.caravan == k[0]}
+        self.groups = {a: g for a, g in self.groups.items() if a in areas}
         for area, people in areas.items():
             hosts, here = {}, {}
             for c in people:
                 here.setdefault(c.caravan, []).append(c)
             for cid, friends in here.items():
                 hosts[cid] = self.host_of(cid, area, friends)
+            groups = self.split(area, here)
+            around = {}
             for c in people:
-                others = ",".join(o.at for o in people if o is not c and o.at)
+                around.setdefault(groups[c.caravan], []).append(c)
+            for c in people:
+                others = ",".join(o.at for o in around[groups[c.caravan]] if o is not c and o.at)
                 host = hosts[c.caravan]
                 line = '{"ev":"seen","a":%s,"me":"%s","host":"%s","hn":%s,"n":%d,"p":[%s]}\n' % (
                     json.dumps(area), c.id, host.id, json.dumps(host.name), len(here[c.caravan]), others)
@@ -444,7 +481,7 @@ if __name__ == "__main__":
     ap.add_argument("--host", default="", help="address to listen on (default: all)")
     ap.add_argument("--port", type=int, default=27440)
     ap.add_argument("--db", default="caravans.db", help="where caravans are kept (default: caravans.db)")
-    ap.add_argument("--players", type=int, default=32, help="most players at once")
+    ap.add_argument("--players", type=int, default=128, help="most players at once")
     ap.add_argument("--caravans", type=int, default=200, help="most stored caravans")
     ap.add_argument("--list", action="store_true", help="show stored caravans and stop")
     ap.add_argument("--delete", metavar="ID", help="delete a caravan and stop")
