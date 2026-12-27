@@ -38,6 +38,7 @@ ServerStatus StatusOf(const std::string& address);
 // ---- the connection
 struct Caravan {
     std::string id, name, out;      // out: who is travelling with it
+    std::string where;              // the scene the travellers are in; empty: on the world map
     int crest = 0, online = 0, members = 0, year = 1, party = 0;     // party: how many are out
     int64_t played = 0;
     bool locked = false;

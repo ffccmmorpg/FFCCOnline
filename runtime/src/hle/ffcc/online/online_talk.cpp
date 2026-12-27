@@ -1,0 +1,416 @@
+#include "online_talk.h"
+
+#include "online_draw.h"
+#include "online_json.h"
+#include "online_people.h"
+
+#include "abi_bridge.h"
+#include "hle_stubs.h"
+#include "memory.h"
+#include "runtime_log.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <memory>
+
+#if defined(RECOMP_PROJECT_FFCC)
+
+extern "C" void func_8009D69C(CpuContext* ctx);   // CMesMenu::onCalc
+extern "C" void func_8009B5FC(CpuContext* ctx);   // CMesMenu::Open(text, x, y, flags, buttons, face, name)
+extern "C" void func_8009AF54(CpuContext* ctx);   // CMes::Next: the next page
+extern "C" void func_80095EE4(CpuContext* ctx);   // CMenuPcs::GetButtonDown
+extern "C" void func_80095E70(CpuContext* ctx);   // CMenuPcs::GetButtonRepeat
+
+namespace FfccOnline {
+namespace TalkCode {
+
+using Mem = ::Memory;
+
+// PAL addresses and structures: FFCC-Decomp, config/GCCP01/symbols.txt, include/ffcc/mesmenu.h and mes.h.
+constexpr uint32_t kGameAt = 0x8021EEC0u, kParty = kGameAt + 0xC5B0, kChalice = kGameAt + 0xC7D0, kStoryFlags = kGameAt + 8 + 0x10CC;
+constexpr uint32_t kFlat = 0x80299F60u, kShown = kFlat + 0x12A0, kSceneTexts = kFlat + 0xCF20 + 0xD4, kSystemTexts = kGameAt + 0xE1E0;
+constexpr uint32_t kWindows = 0x802EA1C0u + 0x10C;
+constexpr uint32_t kActive = 8, kState = 0xC, kTimer = 0x10, kIndex = 0x18, kText = 0x1C, kFlags = 0x3D8C, kButtons = 0x3D90;
+constexpr uint32_t kValues = kText + 0x3CC0, kChoices = kText + 0x3D14, kChoice = kText + 0x3D18;
+constexpr int kWindowCount = 16, kValueCount = 20, kSystem = 0x10000;
+constexpr int kPatience = 500, kAlone = 250;         // frames: for a friend after a scene; for a friend's window to open
+
+// What a friend did with a window of theirs.
+struct Record {
+    std::string from;
+    int index = 0, serial = 0, text = -1, flags = 0, face = -1, name = -1, heard = 0;
+    bool talk = false;                               // somebody was spoken to; otherwise part of a scene everybody sees
+    std::array<int, kValueCount> values{};
+    std::vector<int> steps;                          // the choice at the end of every page left behind
+    int choice = -1;                                 // where the pointer is now; -1: where the text puts it
+    bool closed = false, used = false;
+};
+std::deque<Record> g_records;
+
+enum class Role { Own, Lead, Follow, Mirror };
+struct Window {
+    uint32_t at = 0;
+    Role role = Role::Own;
+    int text = -1, pages = 0, openedAt = 0, serial = 0, choice = 0, pressedAt = 0;
+    bool talk = false;
+    std::string leader;
+    int record = -1;                                 // the leader's serial, once known
+};
+Window g_windows[kWindowCount];
+
+struct Friend { std::string name; int seen = 0, met = 0, told = -1; bool story = true; };
+std::map<std::string, Friend> g_friends;
+
+int g_now = 0, g_serial = 0, g_toldAt = -1000, g_holdUntil = 0, g_arrived = 0, g_diffAt = 0, g_nearSince = 0;
+bool g_company = false, g_story = true, g_first = true, g_mirroring = false, g_joining = false;
+std::string g_me, g_host, g_area;
+Json g_events = Json::List();
+bool g_any = false;
+Window* g_current = nullptr;                         // the window being worked out
+int g_press = -1;                                    // the buttons it gets to see; -1: the real ones
+bool g_localPress = false;
+std::array<uint8_t, 256> g_storyBefore{};
+
+float GetF(uint32_t a) { const uint32_t v = Mem::Read32(a); float f; std::memcpy(&f, &v, 4); return f; }
+void PutF(uint32_t a, float f) { uint32_t v; std::memcpy(&v, &f, 4); Mem::Write32(a, v); }
+bool Valid(uint32_t a) { return a >= 0x80000000u && a < 0x81800000u; }
+uint32_t Call(CpuContext* ctx, uint32_t target, std::initializer_list<uint32_t> args) {
+    int r = 3;
+    for (const uint32_t a : args) ctx->gpr[r++] = a;
+    InvokeIndirectCpu(target, ctx);
+    return ctx->gpr[3];
+}
+uint32_t Player(uint32_t i) { const uint32_t o = Mem::Read32(kParty + i * 4); return Valid(o) && Valid(Mem::Read32(o + 0x58)) ? o : 0; }
+void Note(const std::string& what) { static const bool on = std::getenv("WIICOMPILED_ONLINE_LOG") != nullptr; if (on) RT_LOG(RT_TAG_OS) << "talk: " << what << std::endl; }
+
+// The scripts take the party's displays away for every scene and bring them back when play goes on.
+bool InStory() { return (Mem::Read32(kShown) & 1) == 0; }
+bool Town() { return IsTown(g_area.substr(0, g_area.find('/'))); }
+bool Here(const std::string& id) { const auto it = g_friends.find(id); return it != g_friends.end() && it->second.seen == g_now; }
+
+// Texts go by their number: every game reads them in its own language.
+int TextNumber(uint32_t text) {
+    for (const uint32_t table : {kSceneTexts, kSystemTexts}) {
+        const uint32_t count = std::min(Mem::Read32(table - 8), 1122u);
+        for (uint32_t i = 0; i < count; ++i) if (Mem::Read32(table + i * 4) == text) return int(i) + (table == kSystemTexts ? kSystem : 0);
+    }
+    return -1;
+}
+uint32_t TextOf(int number) {
+    const uint32_t table = number >= kSystem ? kSystemTexts : kSceneTexts, i = uint32_t(number % kSystem);
+    const uint32_t text = number >= 0 && i < std::min(Mem::Read32(table - 8), 1122u) ? Mem::Read32(table + i * 4) : 0;
+    return Valid(text) ? text : 0;
+}
+
+void Event(std::initializer_list<int64_t> values) { Json row = Json::List(); for (const int64_t v : values) row.Add(v); g_events.Add(std::move(row)); g_any = true; }
+Record* Find(const std::string& from, int serial) {
+    for (Record& r : g_records) if (r.serial == serial && r.from == from) return &r;
+    return nullptr;
+}
+bool Open(const Window& w) { return Valid(w.at) && Mem::Read32(w.at + kActive) && Mem::Read32(w.at + kState) <= 1; }
+int Waits(CpuContext* ctx, uint32_t window) { return int(Call(ctx, 0x80099440, {window + kText})); }        // 0 still writing, 3 a choice
+
+void Closed(Window& w) {
+    if (w.role == Role::Lead) {
+        Event({2, w.at ? int64_t(Mem::Read32(w.at + kIndex)) : 0, w.serial, int64_t(int32_t(Mem::Read32(w.at + kChoice)))});
+        if (w.talk && !Town()) g_diffAt = g_now + 25;
+    }
+    w.role = Role::Own;
+}
+
+void Opened(uint32_t window, uint32_t text, int flags, int buttons, int face, int name) {
+    const int index = int(Mem::Read32(window + kIndex));
+    if (index < 0 || index >= kWindowCount) return;
+    Window& w = g_windows[index];
+    const int serial = w.serial;
+    w = Window();
+    w.at = window; w.openedAt = g_now; w.serial = serial;
+    if (g_mirroring || !g_company || !buttons || (w.text = TextNumber(text)) < 0) return;
+    const bool speaker = face >= 0 || name >= 0;
+    if (InStory()) {
+        const auto host = g_friends.find(g_host);
+        const bool follows = g_host != g_me && Here(g_host) && (host->second.told < 0 || host->second.story);
+        w.role = follows ? Role::Follow : Role::Lead;
+        w.leader = g_host;
+    } else if (index < 4 && speaker) { w.role = Role::Lead; w.talk = true; }
+    Note("window " + std::to_string(index) + " text " + std::to_string(w.text) + (w.role == Role::Lead ? w.talk ? " talk" : " leads" : w.role == Role::Follow ? " follows" : " own"));
+    if (w.role != Role::Lead) return;
+    w.serial = ++g_serial;
+    w.choice = int32_t(Mem::Read32(window + kChoice));
+    if (w.talk && g_diffAt == 0) for (uint32_t i = 0; i < 256; ++i) g_storyBefore[i] = Mem::Read8(kStoryFlags + i);
+    Json row = Json::List();
+    for (const int64_t v : {int64_t(0), int64_t(index), int64_t(w.serial), int64_t(w.text), int64_t(w.talk), int64_t(flags), int64_t(face), int64_t(name)}) row.Add(v);
+    for (uint32_t i = 0; i < kValueCount; ++i) row.Add(int64_t(int32_t(Mem::Read32(window + kValues + i * 4))));
+    g_events.Add(std::move(row)); g_any = true;
+}
+
+void Mirror(CpuContext* ctx, Record& r) {
+    const uint32_t window = Mem::Read32(kWindows), text = TextOf(r.text);
+    r.used = true;
+    if (!Valid(window) || !text) return;
+    for (uint32_t i = 0; i < kValueCount; ++i) Mem::Write32(window + kValues + i * 4, uint32_t(r.values[i]));
+    g_mirroring = true;
+    Call(ctx, 0x8009B5FC, {window, text, 16, 16, uint32_t(r.flags), 0, uint32_t(r.face), uint32_t(r.name)});
+    g_mirroring = false;
+    Window& w = g_windows[0];
+    w.role = Role::Mirror; w.talk = true; w.text = r.text; w.leader = r.from; w.record = r.serial;
+    Note("listens to " + r.from + ", text " + std::to_string(r.text));
+}
+
+bool WithinEarshot(const Record& r, const Scene& around) {
+    if (!Town()) return true;
+    const uint32_t me = Player(0);
+    for (const Traveller& t : around.others) if (me && t.id == r.from)
+        for (const Actor& a : t.actors) if (std::hypot(a.x - GetF(me + 0x15C), a.z - GetF(me + 0x164)) < 60) return true;
+    return false;
+}
+
+void Listen(CpuContext* ctx, const Scene& around) {
+    Window& w = g_windows[0];
+    const uint32_t first = Mem::Read32(kWindows);
+    if (w.role == Role::Mirror) {
+        const Record* r = Find(w.leader, w.record);
+        if (!Open(w)) w.role = Role::Own;
+        else if (!r || !Here(w.leader) || (r->closed && w.pages >= int(r->steps.size()))) { Call(ctx, 0x8009B4F0, {w.at, 0}); w.role = Role::Own; }
+        return;
+    }
+    if (InStory() || !Valid(first) || Mem::Read32(first + kActive)) return;
+    for (Record& r : g_records) if (r.talk && !r.used && !r.closed && Here(r.from) && WithinEarshot(r, around)) { Mirror(ctx, r); return; }
+}
+
+// Out of a scene: wait until every friend is out of it as well.
+void Wait() {
+    const bool story = InStory();
+    if (g_story && !story && g_company | g_first) { g_holdUntil = g_now + kPatience; Note("out of the scene"); }
+    if (g_story && !story) g_arrived = g_first ? g_now : 0;
+    if (!g_story && story) Note("a scene begins");
+    if (story) g_holdUntil = 0; else g_first = false;
+    g_story = story;
+    if (!g_holdUntil) return;
+    std::string names;
+    for (const auto& [id, f] : g_friends) {
+        const bool late = f.seen != g_now ? g_arrived > 0 : f.told >= 0 ? f.story : g_now - f.met < 75;
+        if (late) names += (names.empty() ? "" : ", ") + f.name;
+    }
+    if (names.empty() || g_now > g_holdUntil) { g_holdUntil = 0; g_arrived = 0; Note(names.empty() ? "everybody is here" : "went on without " + names); return; }
+    ShowNotice("Waiting for " + names + "...", 1);
+}
+
+void ShareStory() {                                  // what a talk has changed in the caravan's story
+    if (g_diffAt == 0 || g_now < g_diffAt) return;
+    g_diffAt = 0;
+    Json rows = Json::List();
+    bool any = false;
+    for (uint32_t i = 0; i < 256; ++i) {
+        const uint8_t now = Mem::Read8(kStoryFlags + i), was = g_storyBefore[i];
+        if (now == was) continue;
+        Json row = Json::List();
+        row.Add(int64_t(i)); row.Add(int64_t(now & ~was)); row.Add(int64_t(was & ~now));
+        rows.Add(std::move(row)); any = true;
+    }
+    if (any && g_company) Tell(Json().Set("a", g_area).Set("f", std::move(rows)));
+}
+
+// Somebody who joins his caravan on the way stands beside the friend who is nearest to the chalice.
+void StandBeside(const Scene& around) {
+    if (!g_joining || g_story || !g_company) { g_nearSince = 0; return; }
+    if (g_nearSince == 0) g_nearSince = g_now;
+    if (g_now - g_nearSince < 25) return;            // the chalice goes to where they carry it first
+    const uint32_t chalice = Mem::Read32(kChalice);
+    const Actor* best = nullptr;
+    float gap = 0;
+    for (const Traveller& t : around.others) if (t.caravan == around.caravan) for (const Actor& a : t.actors) {
+        const float d = Valid(chalice) ? std::hypot(a.x - GetF(chalice + 0x15C), a.z - GetF(chalice + 0x164)) : 0;
+        if (a.hp > 0 && (!best || d < gap)) { best = &a; gap = d; }
+    }
+    if (!best) return;
+    g_joining = false;
+    const bool one = Mem::Read8(kGameAt + 8) != 0;   // then the second place is the moogle's
+    for (uint32_t i = 0; i < (one ? 1u : 4u); ++i) if (const uint32_t p = Player(i)) for (const uint32_t at : {0x15Cu, 0x168u}) {
+        PutF(p + at, best->x); PutF(p + at + 4, best->y + 1); PutF(p + at + 8, best->z);
+    }
+    ShowNotice("You have caught up with " + best->name + ".", 4);
+    RT_LOG(RT_TAG_OS) << "online: joined the friends at " << best->x << " " << best->z << std::endl;
+}
+
+} // namespace TalkCode
+
+void TalkHear(CpuContext* ctx, const Told& told) {
+    using namespace TalkCode;
+    (void)ctx;
+    const Json& m = *told.what;
+    if (const std::vector<Json>& v = m["v"].Items(); !v.empty()) { Friend& f = g_friends[told.from]; f.told = g_now; f.story = v[0].Int() != 0; }
+    for (const Json& row : m["f"].Items()) {
+        const std::vector<Json>& v = row.Items();
+        if (v.size() < 3 || v[0].Int() < 0 || v[0].Int() > 255) continue;
+        const uint32_t at = kStoryFlags + uint32_t(v[0].Int());
+        Mem::Write8(at, uint8_t((Mem::Read8(at) | v[1].Int()) & ~v[2].Int()));
+        Note("story byte " + std::to_string(v[0].Int()) + " from " + told.from);
+    }
+    for (const Json& row : m["w"].Items()) {
+        const std::vector<Json>& v = row.Items();
+        if (v.size() < 4) continue;
+        const int type = int(v[0].Int()), serial = int(v[2].Int()), choice = int(std::clamp<int64_t>(v[3].Int(), -1, 63));
+        if (type == 0) {
+            if (v.size() < 8 + kValueCount) continue;
+            Record r;
+            r.from = told.from; r.index = int(v[1].Int()); r.serial = serial; r.text = int(v[3].Int()); r.talk = v[4].Int() != 0;
+            r.flags = int(v[5].Int()); r.face = int(v[6].Int()); r.name = int(v[7].Int()); r.heard = g_now;
+            for (int i = 0; i < kValueCount; ++i) r.values[size_t(i)] = int(v[size_t(8 + i)].Int());
+            g_records.push_back(std::move(r));
+            if (g_records.size() > 60) g_records.pop_front();
+            continue;
+        }
+        Record* r = Find(told.from, serial);
+        if (!r) continue;
+        r->choice = choice;
+        if (type == 1 && r->steps.size() < 200) { r->steps.push_back(choice); r->choice = -1; }
+        if (type == 2) r->closed = true;
+    }
+}
+
+void TalkFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
+    using namespace TalkCode;
+    ++g_now;
+    g_me = around.me; g_host = around.host;
+    if (area != g_area) {
+        g_area = area; g_story = g_first = true; g_toldAt = -1000;
+        for (auto it = g_friends.begin(); it != g_friends.end();) {     // whoever set off with us is expected here, too
+            if (g_now - it->second.seen > 250 || it->second.name.empty()) { it = g_friends.erase(it); continue; }
+            it->second.told = -1; it->second.story = true;
+            ++it;
+        }
+    }
+    g_company = false;
+    if (around.area == area) for (const Traveller& t : around.others) if (t.caravan == around.caravan && !t.actors.empty()) {
+        Friend& f = g_friends[t.id];
+        if (f.seen != g_now - 1) f.met = g_now;
+        f.seen = g_now; f.name = t.actors.front().name;
+        g_company = true;
+    }
+    const bool before = g_story;
+    Wait();
+    for (Window& w : g_windows) {
+        if (w.role != Role::Lead) continue;
+        if (!Open(w)) { Closed(w); continue; }
+        if (const int choice = int32_t(Mem::Read32(w.at + kChoice)); choice != w.choice && Waits(ctx, w.at) == 3) {
+            w.choice = choice;
+            Event({3, int64_t(Mem::Read32(w.at + kIndex)), w.serial, choice});
+        }
+    }
+    Listen(ctx, around);
+    ShareStory();
+    StandBeside(around);
+    if (!g_company) { g_events = Json::List(); g_any = false; return; }
+    if (g_any || before != g_story || g_now - g_toldAt > 50) {
+        Json state = Json::List();
+        state.Add(int64_t(g_story));
+        Json m = Json().Set("a", area).Set("v", std::move(state));
+        if (g_any) m.Set("w", std::move(g_events));
+        Tell(m);
+        g_events = Json::List(); g_any = false; g_toldAt = g_now;
+    }
+}
+
+void TalkGone() {
+    using namespace TalkCode;
+    for (Window& w : g_windows) w = Window();
+    g_records.clear();
+    g_events = Json::List();
+    g_any = g_company = false;
+    g_holdUntil = g_diffAt = 0;
+    g_area.clear();
+}
+
+void TalkApart() { TalkCode::g_friends.clear(); }
+bool TalkHolding() { return TalkCode::g_holdUntil != 0; }
+void TalkJoin() { TalkCode::g_joining = true; TalkCode::g_nearSince = 0; }
+bool TalkJoining() { return TalkCode::g_joining; }
+
+void TalkWindow(CpuContext* ctx) {
+    using namespace TalkCode;
+    const uint32_t window = ctx->gpr[3];
+    const int index = int(Mem::Read32(window + kIndex));
+    Window* w = index >= 0 && index < kWindowCount ? &g_windows[index] : nullptr;
+    if (!w || w->role == Role::Own || !Open(*w)) { func_8009D69C(ctx); return; }
+    g_current = w;
+    if (w->role == Role::Lead) { func_8009D69C(ctx); g_current = nullptr; return; }
+
+    if (w->role == Role::Follow && w->record < 0) {
+        for (Record& r : g_records) if (!r.used && !r.talk && r.from == w->leader && r.index == index && r.text == w->text) { r.used = true; w->record = r.serial; break; }
+    }
+    const Record* r = w->record >= 0 ? Find(w->leader, w->record) : nullptr;
+    if (w->role == Role::Follow && (!Here(w->leader) || (!r && g_now - w->openedAt > kAlone))) {
+        Note("window " + std::to_string(index) + ": nobody leads, our player goes on");
+        w->role = Role::Own;
+        g_current = nullptr;
+        func_8009D69C(ctx);
+        return;
+    }
+    bool press = false;
+    if (r && Mem::Read32(window + kState) == 1 && int32_t(Mem::Read32(window + kTimer)) > 0) {
+        const auto registers = std::make_unique<CpuContext>(*ctx);
+        ctx->gpr[1] -= 0x100;
+        const bool behind = w->pages < int(r->steps.size());
+        const int choice = behind ? r->steps[size_t(w->pages)] : r->choice;
+        if (Waits(ctx, window) == 3 && choice >= 0 && choice < int32_t(Mem::Read32(window + kChoices))) Mem::Write32(window + kChoice, uint32_t(choice));
+        press = (behind || r->closed) && g_now - w->pressedAt >= 3;
+        if (press) w->pressedAt = g_now;
+        *ctx = *registers;
+    }
+    const uint32_t buttons = Mem::Read32(window + kButtons);
+    Mem::Write32(window + kButtons, 1);
+    g_press = press ? 0x100 : 0;
+    g_localPress = false;
+    func_8009D69C(ctx);
+    g_press = -1;
+    g_current = nullptr;
+    Mem::Write32(window + kButtons, buttons);
+    if (g_localPress && w->role == Role::Follow) if (const auto it = g_friends.find(w->leader); it != g_friends.end()) ShowNotice(it->second.name + " leads this conversation.", 2);
+}
+
+} // namespace FfccOnline
+
+using namespace FfccOnline;
+
+extern "C" void online_windowopen_8009b5fc(CpuContext* ctx) {
+    using namespace TalkCode;
+    const uint32_t window = ctx->gpr[3], text = ctx->gpr[4];
+    const int flags = int(ctx->gpr[7]), buttons = int(ctx->gpr[8]), face = int(ctx->gpr[9]), name = int(ctx->gpr[10]);
+    if (const uint32_t index = Mem::Read32(window + kIndex); index < uint32_t(kWindowCount)) Closed(g_windows[index]);
+    func_8009B5FC(ctx);
+    Opened(window, text, flags, buttons, face, name);
+}
+REGISTER_NATIVE_FUNCTION_AS(0x8009B5FC, online_windowopen_8009b5fc, "online_windowopen_8009b5fc");
+
+extern "C" void online_nextpage_8009af54(CpuContext* ctx) {
+    using namespace TalkCode;
+    if (g_current && ctx->gpr[3] == g_current->at + kText) {
+        if (g_current->role == Role::Lead) Event({1, int64_t(Mem::Read32(g_current->at + kIndex)), g_current->serial, int64_t(int32_t(Mem::Read32(g_current->at + kChoice)))});
+        ++g_current->pages;
+    }
+    func_8009AF54(ctx);
+}
+REGISTER_NATIVE_FUNCTION_AS(0x8009AF54, online_nextpage_8009af54, "online_nextpage_8009af54");
+
+extern "C" void online_buttondown_80095ee4(CpuContext* ctx) {
+    using namespace TalkCode;
+    func_80095EE4(ctx);
+    if (g_press < 0) return;
+    if (ctx->gpr[3] & 0x100) g_localPress = true;
+    ctx->gpr[3] = uint32_t(g_press);
+}
+REGISTER_NATIVE_FUNCTION_AS(0x80095EE4, online_buttondown_80095ee4, "online_buttondown_80095ee4");
+
+extern "C" void online_buttonrepeat_80095e70(CpuContext* ctx) {
+    func_80095E70(ctx);
+    if (TalkCode::g_press >= 0) ctx->gpr[3] = 0;
+}
+REGISTER_NATIVE_FUNCTION_AS(0x80095E70, online_buttonrepeat_80095e70, "online_buttonrepeat_80095e70");
+
+#endif // RECOMP_PROJECT_FFCC

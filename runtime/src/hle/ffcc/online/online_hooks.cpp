@@ -6,6 +6,7 @@
 #include "online_menu.h"
 #include "online_people.h"
 #include "online_share.h"
+#include "online_talk.h"
 
 #include "abi_bridge.h"
 #include "hle_stubs.h"
@@ -113,6 +114,13 @@ void EndJourney() {
     RT_LOG(RT_TAG_OS) << "online: journey ended" << std::endl;
 }
 
+void Travel(const std::string& scene) {
+    ::Memory::Write32(ScriptVariable(59), 9);
+    ::Memory::Write32(ScriptVariable(60), 1);
+    PutString(kGame + 0xCB30, scene, 16);
+    ::Memory::Write32(kGame + 0xCB28, 1);
+}
+
 // For tests: WIICOMPILED_ONLINE_GOTO=<scene> goes straight there from the caravan's menu.
 void GoTo() {
     static const char* const scene = std::getenv("WIICOMPILED_ONLINE_GOTO");
@@ -121,15 +129,40 @@ void GoTo() {
     const std::string now = SceneName();
     if (!scene || !g_loaded || g_newcomers || wait < 0 || (now != "farewell_0" && (now != "world" || ++wait < (after ? std::atoi(after) : 50)))) return;
     wait = -1;
-    ::Memory::Write32(ScriptVariable(59), 9);
-    ::Memory::Write32(ScriptVariable(60), 1);
-    PutString(kGame + 0xCB30, scene, 16);
-    ::Memory::Write32(kGame + 0xCB28, 1);
+    Travel(scene);
+}
+
+// "Join your friends": from the world map straight to their scene, and after them if they have moved on meanwhile.
+bool g_following = false;
+int g_followed = 0, g_followedAt = 0, g_mapSince = 0;
+void FollowFriends() {
+    if (!g_following || !g_loaded || g_newcomers) { g_mapSince = 0; return; }
+    const std::string now = SceneName(), where = Look().caravan.where;
+    if (now == "farewell_0" || now == "world") {
+        if (++g_mapSince < 50 || (g_followed && g_frame - g_followedAt < 250)) return;
+        if (!where.empty()) { ++g_followed; g_followedAt = g_frame; g_mapSince = 0; TalkJoin(); Travel(where); }
+        else if (g_mapSince > 250) { g_following = false; Notice("Your friends are on the world map.", 6); }
+        return;
+    }
+    g_mapSince = 0;
+    if (!g_followed) return;
+    if (!TalkJoining() || g_frame - g_followedAt > 2500) { g_following = false; return; }
+    if (!where.empty() && where != now && g_followed < 4 && g_frame - g_followedAt > 250) { ++g_followed; g_followedAt = g_frame; Travel(where); }
+}
+
+void HoldPads() {
+    SilencePads();
+    for (uint32_t i = 0; i < 5; ++i) {
+        const uint32_t pad = 0x80244140u + 4 + i * 0x54;
+        for (const uint32_t at : {8u, 0xAu, 0x12u, 0x14u, 0x16u}) ::Memory::Write16(pad + at, 0);
+        for (uint32_t at = 0x18; at < 0x30; at += 4) ::Memory::Write32(pad + at, 0);
+    }
 }
 
 void PadFrame() {
     ++g_frame;
     GoTo();
+    FollowFriends();
     if (g_loaded) {
         uint32_t world = 0;
         if (::Memory::TryRead32(kWorldState, world) && world >= 0x80000000u && ::Memory::Read32(kMenuPcs + 0x740) == 1 &&
@@ -148,6 +181,7 @@ void PadFrame() {
     if (g_press > 0 && --g_press == 0) { SendToGame(); return; }
     if (g_press > 0) { SilencePads(); return; }
     if (g_swallow) { if (held) { SilencePads(); return; } g_swallow = false; }
+    if (g_loaded && TalkHolding()) { HoldPads(); return; }
     if (!ModeScreen()) { g_leaving = false; return; }
     if (g_leaving) return;
 
@@ -162,6 +196,7 @@ void PadFrame() {
             g_noHandhelds = !together;
             g_travelling = true;
             g_loaded = false;
+            g_following = CurrentJourney().join; g_followed = 0;
             ::Memory::Write32(ScriptVariable(2010), together ? 1 : 0);
             ::Memory::Write32(ScriptVariable(2011), CurrentJourney().opening ? 0 : 1);     // 0: the game's own new game, opening included
             g_press = 4; g_leaving = true;

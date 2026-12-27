@@ -143,6 +143,15 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
         await b.ask("ping")
         self.assertEqual([e["m"]["t"] for e in b.events if e["ev"] == "told"], [["x"]])
 
+    async def test_friends_in_camp_hear_where_the_travellers_are(self):
+        cid, a, b = await self.together()
+        await a.ask("setout")
+        where = lambda: [e["caravan"]["where"] for e in b.events if e["ev"] == "members"][-1]
+        for area, scene in (("river_0/23", "river_0"), ("river_1/5", "river_1"), ("", "")):
+            a.tell("at", a=area, t=1, p=[[0]] if area else [])
+            await a.ask("ping"); await b.ask("ping")
+            self.assertEqual(where(), scene)
+
     async def test_a_silent_line_is_given_up(self):
         before, cs.IDLE_SECONDS = cs.IDLE_SECONDS, 0.3
         try:

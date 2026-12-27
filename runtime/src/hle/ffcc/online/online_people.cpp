@@ -1,4 +1,5 @@
 #include "online_people.h"
+#include "online_talk.h"
 
 #include "online_client.h"
 #include "online_monsters.h"
@@ -379,6 +380,7 @@ void PeopleGone(CpuContext* ctx) {
     g_people.clear();
     g_area.clear();
     MonstersGone();
+    TalkGone();
 }
 
 void PeopleFrame(CpuContext* ctx, bool travelling) {
@@ -388,10 +390,12 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
     const bool alone = scene.empty() || scene == "world" || scene == "title" || scene.rfind("ffcc_", 0) == 0 || scene.rfind("ff44", 0) == 0 || scene.rfind("farewell", 0) == 0;
     const std::vector<Actor> mine = alone ? std::vector<Actor>() : MyParty();
     const std::string area = mine.empty() ? std::string() : scene + "/" + std::to_string(Mem::Read32(kMapId));
+    if (scene == "world") TalkApart();
     if (area.empty()) {
         if (!g_area.empty()) { PeopleGone(ctx); ShowMyself("", g_time, {}); }
         return;
     }
+    if (area != g_area && !g_area.empty()) PeopleGone(ctx);            // its last news go out before we do
     if (area != g_area || g_time % 2 == 0) ShowMyself(area, g_time, mine);
     if (area != g_area) { RT_LOG(RT_TAG_OS) << "online: scene " << area << std::endl; PeopleGone(ctx); g_area = area; g_serial = 0; return; }
 
@@ -402,6 +406,7 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
     // Our calls run in the middle of the game's own frame: leave no trace in its registers.
     const auto registers = std::make_unique<CpuContext>(*ctx);
     ctx->gpr[1] -= 0x400;
+    TalkFrame(ctx, around, area);
     ShareTest(ctx);
     Revive(ctx, around, mine);
     const uint32_t me = PartyBody(uint32_t(mine.front().slot));

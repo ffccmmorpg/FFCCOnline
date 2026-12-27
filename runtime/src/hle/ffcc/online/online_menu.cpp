@@ -277,17 +277,22 @@ void InputNewCharacter(uint16_t p) {
     }
 }
 
+bool CanJoin() { return !Look().caravan.where.empty(); }
+
 void InputCamp(uint16_t p) {
+    if (!CanJoin()) g.cursor = 0;
+    else if (p & (kUp | kDown)) { g.cursor = g.cursor ? 0 : 1; g.sound = 1; return; }
     if (p & kB) { Ask("Leave the caravan's camp?", [] { Leave(); }); return; }
     if (p & (kLeft | kRight) && HandheldsReady()) { g_journey.together = !g_journey.together; g.sound = 1; return; }
     if (!(p & (kA | kStart))) return;
     if (!HandheldsReady()) g_journey.together = false;
+    g_journey.join = CanJoin() && g.cursor == 0;
     WaitFor("Getting the caravan ready...", SetOut(), [](const Result& r) {
         if (r.state != Result::Done) { Say(r.error); return; }
         g_journey.caravan = Look().caravan;
         g_journey.progress = r.data;
         const auto go = [](bool opening) { g_journey.opening = opening; g.choice = Choice::SetOut; g.sound = 11; };
-        if (!r.data.empty()) { go(false); return; }
+        if (!r.data.empty() || g_journey.join) { go(false); return; }
         Ask("A new caravan sets out for the first time. Watch the opening?", [go] { go(true); });
         g.dialog.no = [go] { go(false); };
         g.dialog.choice = 0;
@@ -480,6 +485,13 @@ void DrawCamp(Painter& p, const View& v) {
         p.Centered(320, 306, g_journey.together ? "Several players on this PC, one handheld each" : "One player on this PC", kCream, 0.7f);
         p.Text(76, 306, "<", kGold, 0.8f);
         p.Text(554, 306, ">", kGold, 0.8f);
+    }
+    if (!v.caravan.where.empty()) {
+        p.Plaque(320, 332, 240, g.cursor == 0, "Join Your Friends");
+        p.Plaque(320, 366, 240, g.cursor != 0, "Set Out");
+        p.Hand(164, g.cursor ? 352.0f : 318.0f);
+        p.Help(g.cursor ? "Begin on the world map." : "Go straight to where your friends are.");
+        return;
     }
     p.Plaque(320, 344, 200, true, "Set Out");
     p.Hand(184, 330);

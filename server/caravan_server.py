@@ -124,7 +124,8 @@ class Server:
         members = self.db.execute("SELECT COUNT(*) FROM members WHERE caravan=?", (row["id"],)).fetchone()[0]
         return {"id": row["id"], "name": row["name"], "crest": row["crest"], "locked": bool(row["key"]),
                 "online": len(self.online(row["id"])), "members": members, "year": row["year"],
-                "played": row["played"], "out": out[0].name if out else "", "party": len(out)}
+                "played": row["played"], "out": out[0].name if out else "", "party": len(out),
+                "where": next((c.area.split("/")[0] for c in out if c.area), "")}
 
     def members(self, cid):
         here = {c.uid for c in self.online(cid)}
@@ -300,7 +301,10 @@ class Server:
         if not isinstance(area, str) or len(area) > 32 or not isinstance(people, list) or len(people) > 4:
             return None
         if not area or area != client.area:
+            moved = area.split("/")[0] != client.area.split("/")[0]
             client.area, client.since, client.saw = area, time.monotonic(), ""
+            if moved:                      # friends in camp can follow
+                self.announce(cid)
         entry = json.dumps({"id": client.id, "c": cid, "t": m.get("t"), "p": people}, separators=(",", ":"))
         client.at = entry if area and people and len(entry) <= MAX_AT else ""
         return None

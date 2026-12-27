@@ -3,6 +3,7 @@
 #include "online_draw.h"
 #include "online_json.h"
 #include "online_share.h"
+#include "online_talk.h"
 
 #include "abi_bridge.h"
 #include "hle_stubs.h"
@@ -45,7 +46,7 @@ struct Monster {
     float x = 0, y = 0, z = 0, turn = 0;
     int hp = 0, maxHp = 0, phase = 0;
     bool known = false;             // the owner has told where it is
-    int hitAt = -1000, sentAt = -1000;
+    int hitAt = -1000, sentAt = -1000, movedAt = -1000;
     float sentX = 0, sentZ = 0;
 };
 Monster g_monsters[kCount];
@@ -131,6 +132,7 @@ void Hear(CpuContext* ctx, const Told& t, const Scene& around) {
         if (mon.owner != t.from && claim <= mon.claim && !(mon.owner.empty() && claim == mon.claim && t.from == around.host)) continue;
         if (mon.owner == t.from && claim < mon.claim) continue;
         mon.owner = t.from; mon.claim = claim; mon.known = true;
+        if (std::hypot(float(v[3].Int()) / 100 - mon.x, float(v[5].Int()) / 100 - mon.z) > 0.5f) mon.movedAt = g_now;
         mon.x = float(v[3].Int()) / 100; mon.y = float(v[4].Int()) / 100; mon.z = float(v[5].Int()) / 100; mon.turn = float(v[6].Int()) / 100;
         mon.phase = v.size() > 9 ? int(v[9].Int()) : 0;
         mon.hp = int(std::clamp<int64_t>(v[7].Int(), 0, 65535)); mon.maxHp = int(std::clamp<int64_t>(v[8].Int(), 1, 65535));
@@ -243,6 +245,7 @@ void Follow(CpuContext* ctx, uint32_t object, Monster& mon) {
         GameCall(ctx, kMoveVector, object, v, 1, 1, 0);
     } else {
         PutF(object + kTurnTo, mon.turn);
+        if (boss && gap > 0.5f && g_now - mon.movedAt > 5) GameCall(ctx, 0x8007DEF8, object, 1);     // CancelMove: its charge is over
         if (gap > (boss ? 0.5f : 1.5f)) for (const uint32_t at : {kPlace, kPlaceBefore}) {
             PutF(object + at, GetF(object + kPlace) + dx * 0.1f * (at == kPlace)); PutF(object + at + 8, GetF(object + kPlace + 8) + dz * 0.1f * (at == kPlace));
         }
@@ -253,6 +256,7 @@ void Follow(CpuContext* ctx, uint32_t object, Monster& mon) {
 
 void MonstersGone() {
     using namespace MonsterCode;
+    if (g_shared && g_eventCount) Tell(Json().Set("a", g_where).Set("e", g_events));      // the last blow may start the ending at once
     for (Monster& m : g_monsters) m = Monster();
     g_shared = false;
     g_events = Json::List();
@@ -277,7 +281,7 @@ void MonstersFrame(CpuContext* ctx, const Scene& around, const std::string& area
     g_shared = true;
     const auto registers = std::make_unique<CpuContext>(*ctx);
     ctx->gpr[1] -= 0x400;
-    for (const Told& t : TakeTold()) if ((*t.what)["a"].Text() == g_where) { Hear(ctx, t, around); ShareHear(ctx, t, around); }
+    for (const Told& t : TakeTold()) if ((*t.what)["a"].Text() == g_where) { Hear(ctx, t, around); ShareHear(ctx, t, around); TalkHear(ctx, t); }
     ShareFrame(ctx, around, area);
     Decide(ctx, around);
     static const bool log = std::getenv("WIICOMPILED_ONLINE_LOG") != nullptr;
@@ -332,6 +336,7 @@ extern "C" void online_addhp_8010f5bc(CpuContext* ctx) {
     using namespace MonsterCode;
     const uint32_t object = ctx->gpr[3], source = ctx->gpr[5];
     const int32_t delta = int32_t(ctx->gpr[4]);
+    if (delta < 0 && TalkHolding()) for (uint32_t i = 0; i < 4; ++i) if (Mem::Read32(kPartyAt + i * 4) == object) return;     // waiting for a friend must not hurt
     const int slot = g_shared && !g_replaying && delta < 0 && source ? SlotOf(object) : -1;
     if (slot >= 0) {
         for (uint32_t i = 0; i < 4; ++i) if (Mem::Read32(kPartyAt + i * 4) == source) {

@@ -207,7 +207,8 @@ private:
 
 Caravan ReadCaravan(const Json& j) {
     Caravan c;
-    c.id = j["id"].Text(); c.name = j["name"].Text(); c.out = j["out"].Text();
+    c.id = j["id"].Text(); c.name = j["name"].Text(); c.out = j["out"].Text(); c.where = j["where"].Text();
+    if (c.where.size() > 15 || c.where.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos) c.where.clear();
     c.crest = int(j["crest"].Int()) & 3; c.online = int(j["online"].Int()); c.members = int(j["members"].Int());
     c.party = int(j["party"].Int()); c.year = int(j["year"].Int(1)); c.played = j["played"].Int(); c.locked = j["locked"].True();
     return c;
@@ -390,8 +391,8 @@ struct Session {
             Json at;
             std::deque<Json> send;
             { std::lock_guard g(lock); if (std::exchange(myselfNew, false)) at = myself; send.swap(tells); }
+            for (const Json& t : send) if (got >= 0 && !line.Send(Json().Set("op", "tell").Set("m", t))) got = -1;     // first: they belong to where we still are
             if (got >= 0 && at.IsObject() && !line.Send(at)) got = -1;
-            for (const Json& t : send) if (got >= 0 && !line.Send(Json().Set("op", "tell").Set("m", t))) got = -1;
             if (got < 0) Lost();
             else if (Clock::now() - lastPing > std::chrono::seconds(8)) Ask(Json().Set("op", "ping"), m);
         } else if (out && !address.empty() && Clock::now() > retryAt) {

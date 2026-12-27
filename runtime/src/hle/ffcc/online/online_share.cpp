@@ -3,6 +3,7 @@
 #include "online_draw.h"
 #include "online_json.h"
 #include "online_people.h"
+#include "online_talk.h"
 
 #include "abi_bridge.h"
 #include "hle_stubs.h"
@@ -52,7 +53,7 @@ enum { kChaliceKind = 10, kKeyKind = 12, kPotKind = 13, kBigPotKind = 14, kLockK
 
 int g_now = 0, g_entered = 0;
 bool g_shared = false, g_replaying = false;
-std::string g_me, g_host;
+std::string g_me, g_host, g_where;
 Json g_out;                         // the next message
 bool g_any = false;
 
@@ -108,6 +109,11 @@ void Script(CpuContext* ctx, uint32_t object, const std::string& name, std::init
         return;
     }
     RT_LOG(RT_TAG_OS) << "online: no script function " << name << std::endl;
+}
+std::string ClassName(int i) {
+    std::string out;
+    for (uint32_t n = 0, at = Mem::Read32(kFlat + 0x18) + uint32_t(i) * 0x22C + 4; n < 28; ++n) if (const char c = char(Mem::Read8(at + n)); c) out += c; else break;
+    return out;
 }
 int ClassNumber(const char* name) {
     const uint32_t count = Mem::Read32(kFlat + 0x14), classes = Mem::Read32(kFlat + 0x18);
@@ -569,7 +575,7 @@ void ShareHear(CpuContext* ctx, const Told& told, const Scene& around) {
 void ShareFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     using namespace ShareCode;
     ++g_now;
-    g_me = around.me; g_host = around.host;
+    g_me = around.me; g_host = around.host; g_where = area;
     if (!g_shared) { g_shared = true; g_entered = g_now; }
     if (!g_leader.empty() && !g_answered && std::none_of(around.others.begin(), around.others.end(), [](const Traveller& t) { return t.id == g_leader; })) { g_leader.clear(); g_left = -1000; }
     HeavyFrame(ctx, around);
@@ -627,6 +633,20 @@ void ShareTest(CpuContext* ctx) {
         if (what == "to" && in >> n) EveryObject([&](uint32_t o) {        // 12000: key 0; 26000: lock 0
             if (IsThing(o) && Kind(o) * 1000 + (Kind(o) == kLockKind ? int(Mem::Read32(Var(o, 1))) : Number(o)) == n) { bring(GetF(o + kAt) + 7, GetF(o + kAt + 4) + 1, GetF(o + kAt + 8) - 9); PutAt(p, GetF(o + kAt) + 7, GetF(o + kAt + 4) + 1, GetF(o + kAt + 8)); PutF(p + kTurnGoal, -1.57f); PutF(p + kTurnAt, -1.57f); }
         });
+        if (what == "near") EveryObject([&](uint32_t o) { if (IsThing(o) && !IsItem(o) && std::hypot(GetF(o + kAt) - GetF(p + kAt), GetF(o + kAt + 8) - GetF(p + kAt + 8)) < 400)
+            RT_LOG(RT_TAG_OS) << "test:   near " << ClassName(int16_t(Mem::Read16(o + kClass))) << " " << GetF(o + kAt) << " " << GetF(o + kAt + 4) << " " << GetF(o + kAt + 8) << " turn " << GetF(o + kTurnAt) << std::endl; });
+        if (what == "shown" && in >> n) Mem::Write32(kFlat + 0x12A0, uint32_t(n));       // 2 a scene, 31 play
+        if (what == "window" && in >> n) Call(ctx, 0x8009B5FC, {Mem::Read32(0x802EA1C0u + 0x10C + 9 * 4), Mem::Read32(kGameAt + 0xE1E0 + uint32_t(n) * 4), 320, 224, 168, 15, 0xFFFFFFFFu, 0xFFFFFFFFu});
+        if (what == "by") {                     // by <class> <gap>: in front of somebody, looking at them
+            std::string name; in >> name >> x;
+            bool done = false;
+            EveryObject([&](uint32_t o) {
+                if (done || !IsThing(o) || ClassName(int16_t(Mem::Read16(o + kClass))) != name) return;
+                const float t = GetF(o + kTurnAt);
+                PutAt(p, GetF(o + kAt) + std::sin(t) * x, GetF(o + kAt + 4) + 1, GetF(o + kAt + 8) + std::cos(t) * x);
+                PutF(p + kTurnGoal, t + 3.14159f); PutF(p + kTurnAt, t + 3.14159f); done = true;
+            });
+        }
         if (what == "face" && in >> x) { PutF(p + kTurnGoal, x); PutF(p + kTurnAt, x); }
         if (what == "kill" && in >> n && n >= 0 && n < 64) if (const uint32_t o = Mem::Read32(kMonsters + uint32_t(n) * 4); Valid(o) && Alive(o))
             Call(ctx, 0x8010F5BC, {o, uint32_t(-int(Mem::Read16(Mem::Read32(o + kWorkOf) + 0x1C))), p});
@@ -662,6 +682,7 @@ void ShareAlone() {
 
 void ShareGone() {
     using namespace ShareCode;
+    if (g_shared && g_any) { g_out.Set("a", g_where); Tell(g_out); }
     g_shared = false;
     g_heavy.clear(); g_loot.clear(); g_takenEarly.clear(); g_aims.clear();
     for (Circle& c : g_circles) c = Circle();
@@ -771,7 +792,7 @@ extern "C" void online_window_8009d69c(CpuContext* ctx) {
     const bool ours = Mem::Read32(window + kWindowIndex) == kExitWindow && Mem::Read32(window + kWindowActive);
     if (!ours || g_leader.empty()) {
         const bool open = ours && Mem::Read32(window + kWindowState) == 1;
-        func_8009D69C(ctx);
+        if (ours && g_toldExit) func_8009D69C(ctx); else TalkWindow(ctx);
         if (!open || !g_shared || !g_toldExit || Mem::Read32(window + kWindowState) == 1) return;
         const auto registers = std::make_unique<CpuContext>(*ctx);
         ctx->gpr[1] -= 0x100;

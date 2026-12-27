@@ -53,6 +53,11 @@ A caravan has one chalice (and one moogle), one set of treasure and one boss: wh
 and what is taken, opened, unlocked or cast is told to the others. Leaving an area takes everybody along; whoever leads the way
 answers "World Map or back?".
 
+In camp, "Join Your Friends" goes straight to the area the travellers are in and puts the newcomer beside them. When somebody
+talks to a villager, friends nearby see the same words (everybody in a dungeon does); whoever started the talk answers. In story
+scenes whoever was in the area first turns the pages. After a scene everybody waits until all friends are out of it, 20 seconds
+at most.
+
 A game that has been silent for 25 seconds is taken out, so that its friends' monsters do not stand still.
 
 Each game decides for itself whether its own players hit or were hit, so there is no waiting for the server.
