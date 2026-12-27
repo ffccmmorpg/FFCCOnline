@@ -1,4 +1,5 @@
 #include "online_map.h"
+#include "online_level.h"
 
 #include "online_draw.h"
 #include "online_json.h"
@@ -305,8 +306,10 @@ using namespace FfccOnline;
 // Meetings on the road are drawn by lot, on the host's PC only.
 extern "C" void online_rand_8001bf9c(CpuContext* ctx) {
     const bool lot = ctx->gpr[4] == 100 && MapCode::Riding();
+    const int fixed = LevelDice(int(ctx->gpr[4]));
     func_8001BF9C(ctx);
     if (lot) ctx->gpr[3] = 0;
+    if (fixed >= 0) ctx->gpr[3] = uint32_t(fixed);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8001BF9C, online_rand_8001bf9c, "online_rand_8001bf9c");
 

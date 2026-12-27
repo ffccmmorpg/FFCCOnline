@@ -1,4 +1,5 @@
 #include "online_monsters.h"
+#include "online_level.h"
 
 #include "online_draw.h"
 #include "online_json.h"
@@ -263,6 +264,7 @@ void MonstersGone() {
     g_events = Json::List();
     g_eventCount = 0;
     g_where.clear();
+    LevelGone();
     ShareGone();
 }
 
@@ -275,6 +277,7 @@ void MonstersFrame(CpuContext* ctx, const Scene& around, const std::string& area
     if (!company) {
         if (g_shared) { for (Monster& m : g_monsters) { m.owner.clear(); m.known = false; } g_shared = false; }
         ShareAlone();
+        LevelGone();
         g_events = Json::List(); g_eventCount = 0;
         return;
     }
@@ -282,8 +285,9 @@ void MonstersFrame(CpuContext* ctx, const Scene& around, const std::string& area
     g_shared = true;
     const auto registers = std::make_unique<CpuContext>(*ctx);
     ctx->gpr[1] -= 0x400;
-    for (const Told& t : TakeTold()) if ((*t.what)["a"].Text() == g_where) { Hear(ctx, t, around); ShareHear(ctx, t, around); TalkHear(ctx, t); MapHear(ctx, t, around); }
+    for (const Told& t : TakeTold()) if ((*t.what)["a"].Text() == g_where) { Hear(ctx, t, around); ShareHear(ctx, t, around); TalkHear(ctx, t); MapHear(ctx, t, around); LevelHear(ctx, t); }
     ShareFrame(ctx, around, area);
+    LevelFrame(ctx, around, area);
     Decide(ctx, around);
     static const bool log = std::getenv("WIICOMPILED_ONLINE_LOG") != nullptr;
     if (log && g_now % 12 == 0)

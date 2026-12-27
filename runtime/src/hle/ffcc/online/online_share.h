@@ -18,6 +18,8 @@ void ShareState(uint32_t object, int state);            // CGPrgObj::changeStat,
 void ShareKeyOf(CpuContext* ctx, uint32_t monster);      // a monster killed before we came: leave the key it held
 uint32_t ScriptGlobal(int n);                            // addresses of the scripts' own variables
 uint32_t ScriptVar(uint32_t object, int n);
+int ScriptClass(const char* className);                  // -1: this scene has none
+void ScriptCall(CpuContext* ctx, uint32_t object, const char* name, std::initializer_list<uint32_t> args);     // a script's own function
 uint32_t ScriptObject(const char* className, int number);     // the object its script counts as `number`; 0: none
 float ShareFade();                                      // 0..1: how dark the picture is while leaving with a friend
 

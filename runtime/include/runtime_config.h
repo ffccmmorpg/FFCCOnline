@@ -232,6 +232,10 @@ inline std::optional<std::filesystem::path> ExecutableDirectory() {
 // derives from it and they must not disagree with each other.
 inline const std::optional<std::filesystem::path>& PortableRootDirectory() {
     static const std::optional<std::filesystem::path> root = []() -> std::optional<std::filesystem::path> {
+        // Several copies of one install at a time, each with its own files (tests).
+        if (const char* chosen = std::getenv("WIICOMPILED_HOME"); chosen && *chosen) {
+            return std::filesystem::path(chosen);
+        }
         const auto executableDirectory = ExecutableDirectory();
         if (!executableDirectory) {
             return std::nullopt;
@@ -979,6 +983,13 @@ inline std::filesystem::path ResolveRelativeToConfig(const std::string& value) {
 // The extracted DATA directory. Empty when nothing is configured.
 inline std::filesystem::path ResolvedDvdRoot() {
     const std::string configured = DvdRoot();
+#if defined(RECOMP_PROJECT_FFCC)
+    // Without a usable setting: the "game" folder next to the program, so that a copied install keeps working.
+    std::error_code ec;
+    if (configured.empty() || !std::filesystem::is_directory(ResolveRelativeToConfig(configured), ec)) {
+        if (const auto program = ExecutableDirectory(); program && std::filesystem::is_directory(*program / "game", ec)) return *program / "game";
+    }
+#endif
     return configured.empty() ? std::filesystem::path{} : ResolveRelativeToConfig(configured);
 }
 
@@ -987,7 +998,11 @@ inline std::string RetroRewindRoot(std::string fallback = "") {
     return Get().retroRewindRoot.value_or(std::move(fallback));
 }
 
+#if defined(RECOMP_PROJECT_FFCC)
+inline bool DiscordPresenceEnabled(bool fallback = false) {    // the presence texts are Mario Kart's
+#else
 inline bool DiscordPresenceEnabled(bool fallback = true) {
+#endif
     return Get().discordPresenceEnabled.value_or(fallback);
 }
 

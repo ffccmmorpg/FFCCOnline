@@ -13,13 +13,14 @@ namespace FfccOnline {
 constexpr int kDefaultPort = 27440;
 
 // ---- the player's files, kept in UserData/online
-struct SavedServer { std::string name, address; };
+struct SavedServer { std::string name, address; bool bundled = false; };
 struct Character {
     std::string uid, name;
     int tribe = 0, gender = 0, look = 0, trade = 0;
     std::vector<uint8_t> data;      // the game's own character record; empty until the first save
 };
-std::vector<SavedServer> LoadServers();
+std::vector<SavedServer> BundledServers();  // servers.txt next to the program, never written by the game
+std::vector<SavedServer> LoadServers();     // the player's own list
 void SaveServers(const std::vector<SavedServer>& servers);
 std::vector<Character> LoadCharacters();    // the last used one first
 bool SaveCharacter(const Character& c);

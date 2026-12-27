@@ -1,3 +1,4 @@
+#include "runtime_config.h"
 #include "hle_stubs.h"
 #include "abi_bridge.h"
 #include "memory.h"
@@ -39,7 +40,7 @@ namespace {
 
     fs::path GetMemcardDir() {
         const std::string online = FfccOnlineCardFolder();
-        fs::path p = online.empty() ? fs::current_path() / "UserData" / "memcard_a" : fs::path(online);
+        fs::path p = online.empty() ? RuntimeConfigFile::ApplicationDataDirectory() / "memcard_a" : fs::path(online);
         if (!fs::exists(p)) {
             fs::create_directories(p);
         }

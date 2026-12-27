@@ -295,6 +295,9 @@ function(mkw_configure_product target)
     endif()
     add_custom_command(TARGET ${target} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${MKW_DSP_COEFFICIENT_ROM}" "$<TARGET_FILE_DIR:${target}>/dsp_coef.bin")
+    # The caravan servers that come with the game (kept apart from the player's own list).
+    add_custom_command(TARGET ${target} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${MKW_RUNTIME_SOURCE_DIR}/../projects/ffcc/servers.txt" "$<TARGET_FILE_DIR:${target}>/servers.txt")
 
     # Aurora imports this portable recipe database into each user's writable
     # pipeline cache. Keep the upstream filename so its default resourcesPath

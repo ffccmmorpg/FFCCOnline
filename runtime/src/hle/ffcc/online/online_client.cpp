@@ -23,6 +23,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include "runtime_config.h"
 using Socket = SOCKET;
 static constexpr Socket kNoSocket = INVALID_SOCKET;
 static void CloseSocket(Socket s) { closesocket(s); }
@@ -30,6 +31,7 @@ static bool WouldBlock() { return WSAGetLastError() == WSAEWOULDBLOCK; }
 static void SetBlocking(Socket s, bool on) { u_long v = on ? 0 : 1; ioctlsocket(s, FIONBIO, &v); }
 static constexpr int kSendFlags = 0;
 #else
+#include "runtime_config.h"
 #include <cerrno>
 #include <fcntl.h>
 #include <netdb.h>
@@ -58,7 +60,7 @@ namespace {
 
 // ---- files
 fs::path Folder() {
-    const fs::path p = fs::current_path() / "UserData" / "online";
+    const fs::path p = RuntimeConfigFile::ApplicationDataDirectory() / "online";
     std::error_code ec;
     fs::create_directories(p / "characters", ec);
     return p;
@@ -448,6 +450,25 @@ std::map<std::string, Check> g_status;
 } // namespace
 
 // ---------------------------------------------------------------- files
+std::vector<SavedServer> BundledServers() {
+    std::vector<SavedServer> out;
+    const char* home = std::getenv("WIICOMPILED_HOME");              // tests bring their own
+    const auto program = home && *home ? std::optional<fs::path>(home) : RuntimeConfigFile::ExecutableDirectory();
+    if (!program) return out;
+    std::ifstream f(*program / "servers.txt");
+    const auto trim = [](const std::string& s) {
+        const size_t a = s.find_first_not_of(" \t\r\xEF\xBB\xBF");
+        return a == std::string::npos ? std::string() : s.substr(a, s.find_last_not_of(" \t\r") - a + 1);
+    };
+    for (std::string line; std::getline(f, line) && out.size() < 50;) {
+        line = trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        const size_t eq = line.find('=');
+        const std::string address = trim(eq == std::string::npos ? line : line.substr(eq + 1));
+        if (!address.empty()) out.push_back({eq == std::string::npos ? "" : trim(line.substr(0, eq)), address, true});
+    }
+    return out;
+}
 std::vector<SavedServer> LoadServers() {
     Json j;
     std::vector<SavedServer> out;

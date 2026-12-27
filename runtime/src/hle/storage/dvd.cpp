@@ -143,14 +143,19 @@ static bool IsDvdDataRoot(const fs::path& path) {
     }
     std::fprintf(stderr,
                  "\n[dvd] Set [paths] dvd_root in Config.toml "
-                 "to your extracted Mario Kart Wii DATA directory.\n");
+                 "to your extracted disc folder.\n");
     std::string details = source ? source : "The configured DVD root could not be opened.";
     if (!path.empty()) {
         details += "\n\nPath: ";
         details += HostPathText(path);
     }
+#if defined(RECOMP_PROJECT_FFCC)
+    details += "\n\nPut your own disc image (.iso, European version) next to WiiCompiled.exe and start the game "
+               "again: its files are then unpacked into the \"game\" folder.";
+#else
     details += "\n\nSet [paths] dvd_root in Config.toml to the extracted "
                "Mario Kart Wii DATA directory.";
+#endif
     FailDvd("dvd_root", "DVD data is unavailable", details);
 }
 

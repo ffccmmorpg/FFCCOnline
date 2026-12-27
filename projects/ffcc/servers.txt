@@ -1,0 +1,5 @@
+# Caravan servers that come with the game. They are shown first in the server list.
+# One per line:  name = address     (the port is 27440 when none is given)
+# Servers you add in the game are kept apart from this file, in UserData/online/servers.json.
+
+Moonbase = ffcconline.duckdns.org:27440

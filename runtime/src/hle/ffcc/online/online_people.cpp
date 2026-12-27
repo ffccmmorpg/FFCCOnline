@@ -31,6 +31,7 @@ namespace {
 using Mem = ::Memory;
 
 // PAL addresses (FFCC-Decomp config/GCCP01/symbols.txt) and structures (include/ffcc).
+constexpr uint32_t kShownNow = 0x80299F60u + 0x12A0;      // bit 0: play, not a scene
 constexpr uint32_t kGame = 0x8021EEC0u, kParty = kGame + 0xC5B0, kMapId = kGame + 0xC7E8, kScriptName = kGame + 0xC7F4;
 constexpr uint32_t kCharaPcs = 0x802E9964u, kCharaStage = kCharaPcs + 0xC0, kLoadStages = kCharaPcs + 0xCC, kAllocStage = kCharaPcs + 0xE4;
 constexpr uint32_t kMemory = 0x8023C888u, kStageList = kMemory + 4, kCamera = 0x802687A8u;
@@ -119,7 +120,7 @@ struct Person {
     bool posed = false;
     std::map<std::string, int> motions;   // -> animation slot, -1: does not exist
     std::string motion;
-    float alpha = 0;
+    float alpha = 0, side = 0, sideGoal = 0;      // side: how far it steps aside
     float headX = 0, headY = 0, headDepth = 0;
     bool visible = false, broken = false;
 };
@@ -386,6 +387,43 @@ void PeopleGone(CpuContext* ctx) {
     TalkGone();
 }
 
+// The scenes that tell a story put the first player of every PC on the same spot. There a friend steps aside.
+static void MakeRoom(Person& p, Actor& a, std::vector<std::pair<float, float>>& places) {
+    const float sideX = std::cos(a.turn), sideZ = -std::sin(a.turn);
+    const auto free = [&](float by) { return std::none_of(places.begin(), places.end(), [&](const auto& q) { return std::hypot(q.first - a.x - sideX * by, q.second - a.z - sideZ * by) < 11; }); };
+    if (Mem::Read32(kShownNow) & 1) p.sideGoal = 0;
+    else if (!free(p.sideGoal)) for (const float by : {13.0f, -13.0f, 26.0f, -26.0f, 39.0f, -39.0f}) if (free(by)) { p.sideGoal = by; break; }
+    const float pace = Mem::Read32(kShownNow) & 1 ? 0.6f : 3.0f;
+    p.side += std::clamp(p.sideGoal - p.side, -pace, pace);
+    places.emplace_back(a.x + sideX * p.sideGoal, a.z + sideZ * p.sideGoal);
+    a.x += sideX * p.side; a.z += sideZ * p.side;
+}
+
+// Everybody also arrives on the same spot. The game has four places next to each other there, one for each of its own
+// players; we walk ours apart in the first seconds instead. One of two always stays where they are.
+static void Spread(const Scene& around, const std::vector<Actor>& mine) {
+    static bool scene = true;
+    static int since = 0;
+    if (!(Mem::Read32(kShownNow) & 1)) { scene = true; return; }
+    if (std::exchange(scene, false)) since = g_time;
+    if (g_time - since > 125) return;
+    int before = 0;
+    bool close = false;
+    for (const Traveller& t : around.others) {
+        if (t.caravan != around.caravan || t.actors.empty() || t.id >= around.me) continue;
+        ++before;
+        for (const Actor& a : t.actors) for (const Actor& m : mine) close |= std::hypot(a.x - m.x, a.z - m.z) < 9;
+    }
+    if (!close) return;
+    const float way = before % 2 ? 0.5f : -0.5f, turn = mine.front().turn;
+    for (const Actor& m : mine) {
+        const uint32_t body = PartyBody(uint32_t(m.slot));
+        if (!body) continue;
+        WriteFloat(body + 0x15C, ReadFloat(body + 0x15C) + std::cos(turn) * way);
+        WriteFloat(body + 0x164, ReadFloat(body + 0x164) - std::sin(turn) * way);
+    }
+}
+
 void PeopleFrame(CpuContext* ctx, bool travelling) {
     ++g_time;
     const std::string scene = travelling ? SceneName() : std::string();
@@ -415,6 +453,7 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
 
     const Scene around = Around();
     if (around.area == area && around.serial != g_serial) { g_serial = around.serial; Meet(around); }
+    if (around.area == area) Spread(around, mine);
     MapFrame(ctx, around, area, false);
     MonstersFrame(ctx, around, area);
 
@@ -428,6 +467,8 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
     const uint32_t myHandle = Mem::Read32(me + 0xF8), flags = Mem::Read32(myHandle + 8);
     const float shade = ReadFloat(myHandle + 0x11C);
     const Lens lens = Look3D();
+    std::vector<std::pair<float, float>> places;        // where somebody stands already
+    for (const Actor& a : mine) places.emplace_back(a.x, a.z);
     OurPoses poses;
     bool busy = false;
     int count = 0;
@@ -438,7 +479,8 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
         const double want = double(p.samples.back().time) - kBehind;
         p.clock += 1 + std::clamp((want - p.clock) * 0.08, -0.5, 0.5);
         if (std::abs(want - p.clock) > 25) p.clock = want;
-        const Actor a = Now(p);
+        Actor a = Now(p);
+        MakeRoom(p, a, places);
         if (!busy) busy = Dress(ctx, p, a);
         poses.Room();
         if (p.body) Pose(ctx, p, a, lens, flags, shade, p.caravan != around.caravan && !IsTown(scene));

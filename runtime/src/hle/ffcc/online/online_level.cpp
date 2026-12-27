@@ -1,0 +1,401 @@
+#include "online_level.h"
+
+#include "online_draw.h"
+#include "online_json.h"
+#include "online_people.h"
+#include "online_share.h"
+
+#include "abi_bridge.h"
+#include "hle_stubs.h"
+#include "memory.h"
+#include "runtime_log.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <set>
+#include <tuple>
+
+#if defined(RECOMP_PROJECT_FFCC)
+
+extern "C" void func_8010B1A8(CpuContext* ctx);   // CGBaseObj::onPush(other, type)
+
+namespace FfccOnline {
+namespace LevelCode {
+
+using Mem = ::Memory;
+
+// PAL addresses and structures: FFCC-Decomp, config/GCCP01/symbols.txt and include/ffcc.
+constexpr uint32_t kGameAt = 0x8021EEC0u, kParty = kGameAt + 0xC5B0, kChalice = kGameAt + 0xC7D0, kEventWork = kGameAt + 8 + 0x11CC;
+constexpr uint32_t kFlat = 0x80299F60u, kFirst = kFlat + 0x8CC, kNext = 0x24, kVars = 0x10, kClass = 0x14, kFlags = 0x38;
+constexpr uint32_t kId = 0x30, kWorkOf = 0x58, kAt = 0x15C, kTurnAt = 0x1A8, kKind = 0x500, kCarries = 0x6F0, kLife = 0x1C;
+constexpr int kStage = 51, kPlayers = 463;      // the scripts' variables: the level's state, how many play on this PC
+constexpr uint32_t kRiddle = kEventWork + 40 * 2;                // how far desert_0's riddle is solved
+constexpr int kChaliceMark = 4;
+
+float GetF(uint32_t a) { const uint32_t v = Mem::Read32(a); float f; std::memcpy(&f, &v, 4); return f; }
+void PutF(uint32_t a, float f) { uint32_t v; std::memcpy(&v, &f, 4); Mem::Write32(a, v); }
+bool Valid(uint32_t a) { return a >= 0x80000000u && a < 0x81800000u; }
+int Get(uint32_t object, int n) { return int32_t(Mem::Read32(ScriptVar(object, n))); }
+void Put(uint32_t object, int n, int v) { Mem::Write32(ScriptVar(object, n), uint32_t(v)); }
+int Stage(int i) { return int32_t(Mem::Read32(ScriptGlobal(kStage + i))); }
+void SetStage(int i, int v) { Mem::Write32(ScriptGlobal(kStage + i), uint32_t(v)); }
+uint32_t Player(int i) { const uint32_t o = Mem::Read32(kParty + uint32_t(i) * 4); return Valid(o) && Valid(Mem::Read32(o + kWorkOf)) ? o : 0; }
+bool Stands(uint32_t player) { return Mem::Read16(Mem::Read32(player + kWorkOf) + kLife) != 0; }
+bool Moogle(int i) { return i == 1 && Mem::Read8(kGameAt + 8) != 0; }        // he fills the second place for a single player
+
+enum class Way {
+    None,
+    Push,       // its own script is told that somebody stands on it
+    Weight,     // counts the people on it: one more in the given variable
+    Ride,       // leaves when everybody is on it, wherever they play
+    Switch,     // fires once its variable 5 is set
+    Cart, Crate, Goblin, Riddle,
+};
+struct Rule { const char* scene; const char* name; Way way; int var; };
+constexpr Rule kRules[] = {
+    {"", "SwitchSphere", Way::Switch, 20},
+    {"", "myFootSwitchAnim", Way::Push, 0}, {"", "myFunsuiSw", Way::Push, 0}, {"river_1", "BossQuad", Way::Push, 0},
+    {"", "SinkQuad", Way::Weight, 15}, {"", "myStairFlip", Way::Weight, 18},
+    {"cave_0", "elevater", Way::Ride, 18}, {"kinoko_0", "myKinokoJump", Way::Ride, 14},
+    {"mine_0", "Truck", Way::Cart, 0}, {"mine_0", "Woodbox", Way::Crate, 0}, {"lava_1", "EventGob_a", Way::Goblin, 0}, {"desert_0", "EventCamera", Way::Riddle, 0},
+};
+// Lasting state. A friend's variable has all bits of `when` and ours has not: ours gets `set`, and the level's script does the rest.
+struct Latch { const char* scene; int index, when, set; };
+constexpr Latch kLatches[] = {
+    {"cave_0", 0, 64, 7}, {"cave_0", 0, 128, 56}, {"cave_1", 4, 8, 7},
+    {"city_0", 3, 1, 1}, {"city_0", 4, 20, 20}, {"city_0", 4, 64, 64},
+    {"city_1", 5, 24, 24}, {"city_1", 6, 24, 24}, {"city_1", 6, 1, 1}, {"city_1", 6, 2, 2}, {"city_1", 6, 4, 4}, {"city_1", 6, 32, 32},
+    {"city_1", 5, 1, 1}, {"city_1", 5, 2, 2}, {"city_1", 5, 4, 4}, {"city_1", 5, 32, 32 | 0x1FFE0000},
+    {"lava_0", 0, 1, 1}, {"lava_0", 0, 2, 2}, {"lava_1", 0, 4, 4}, {"lava_1", 0, 8, 8}, {"lava_1", 0, 16, 16},
+};
+// The same for switches: every bit belongs to one of them, which is then set off here as well.
+struct Bits { const char* scene; int index, bit, count, first; };
+constexpr Bits kSwitchBits[] = {
+    {"water_0", 4, 0, 6, 29000}, {"gob_0", 4, 0, 9, 24000}, {"gob_1", 5, 0, 13, 24100}, {"city_2", 6, 6, 2, 30200},
+    {"desert_1", 5, 2, 12, 14100}, {"meteo_0", 6, 0, 11, 31000}, {"ruin_0", 5, 0, 1, 2500},
+};
+
+using Key = std::pair<int, int>;                                 // which rule, and the thing's number
+struct Friend { std::map<Key, std::set<int>> on; int heard = -1000, alive = 1; bool told = false; int stage[8] = {}, riddle = 0; };
+struct Ride { bool going = false; int goUntil = -1000; };
+
+int g_now = 0;
+std::string g_scene;
+std::map<int, int> g_classes;                                    // the script's class -> which rule
+std::map<Key, std::map<int, int>> g_on;                          // what our own players stand on, and when they last did
+std::map<Key, std::set<int>> g_said;
+std::map<std::string, Friend> g_friends;
+std::map<uint32_t, int> g_fired;                                 // the last seen variable 5
+std::map<Key, Ride> g_rides;
+std::vector<int> g_was;                                          // desert_0's variables as last seen
+int g_saidAt = -1000, g_stageAt = -1000, g_alive = 0;
+size_t g_company = 0;
+bool g_shared = false, g_passing = false;
+
+bool Alive(uint32_t o) { return int16_t(Mem::Read16(o + kClass)) >= 0 && (Mem::Read8(o + kFlags) & 0xC0) == 0 && Valid(Mem::Read32(o + kVars)); }
+int RuleOf(uint32_t o) { const auto it = g_classes.find(int16_t(Mem::Read16(o + kClass))); return it == g_classes.end() ? -1 : it->second; }
+int NumberOf(int rule, uint32_t o) { return kRules[rule].way == Way::Riddle || kRules[rule].way == Way::Cart ? 0 : Get(o, kRules[rule].way == Way::Switch ? 20 : 0); }
+template <class F> void Things(F f) {
+    uint32_t o = Mem::Read32(kFirst + kNext);
+    for (int i = 0; i < 600 && Valid(o) && o != kFirst; ++i) {
+        const uint32_t next = Mem::Read32(o + kNext);
+        if (Alive(o)) if (const int r = RuleOf(o); r >= 0) f(o, r, Key(r, NumberOf(r, o)));
+        o = next;
+    }
+}
+void Note(const std::string& what) { RT_LOG(RT_TAG_OS) << "online: level " << g_scene << ": " << what << std::endl; }
+std::string Text(const Key& k) { return std::string(kRules[k.first].name) + " " + std::to_string(k.second); }
+
+uint32_t Call(CpuContext* ctx, uint32_t target, std::initializer_list<uint32_t> args) {
+    int r = 3;
+    for (const uint32_t a : args) ctx->gpr[r++] = a;
+    InvokeIndirectCpu(target, ctx);
+    return ctx->gpr[3];
+}
+Json List(std::initializer_list<int64_t> values) { Json j = Json::List(); for (const int64_t v : values) j.Add(v); return j; }
+
+// The scripts are told who did it. A friend is no object here, so our first player stands in, placed where it matters.
+struct StandIn {
+    uint32_t p = Player(0);
+    float was[4] = {};
+    StandIn(float x, float y, float z, float turn) {
+        if (!p) return;
+        for (uint32_t i = 0; i < 3; ++i) was[i] = GetF(p + kAt + i * 4);
+        was[3] = GetF(p + kTurnAt);
+        PutF(p + kAt, x); PutF(p + kAt + 4, y); PutF(p + kAt + 8, z); PutF(p + kTurnAt, turn);
+    }
+    ~StandIn() { if (p) { for (uint32_t i = 0; i < 3; ++i) PutF(p + kAt + i * 4, was[i]); PutF(p + kTurnAt, was[3]); } }
+};
+
+void Fire(CpuContext* ctx, uint32_t o, const Key& key, const std::vector<Json>& v) {
+    const Way way = kRules[key.first].way;
+    if (way == Way::Goblin ? Get(o, 5) == 1001 : way != Way::Riddle && Get(o, 5) != 0) return;
+    const int value = int(v[2].Int());
+    Note("a friend sets off " + Text(key) + " (" + std::to_string(value) + ")");
+    if (way == Way::Switch) Put(o, 5, value);
+    else if (way == Way::Goblin) {
+        if (const uint32_t p = Player(0)) ScriptCall(ctx, o, "onDamageEventGob_a", {Mem::Read16(p + kId), 0, 0, 0, 0, 0});
+    } else if (way == Way::Cart && v.size() >= 7) {
+        const float x = float(v[3].Int()) / 100, z = float(v[4].Int()) / 100, turn = float(v[5].Int()) / 1000;
+        PutF(o + kAt, x); PutF(o + kAt + 8, z); PutF(o + kTurnAt, turn); PutF(o + kTurnAt + 12, turn);
+        PutF(ScriptVar(o, 14), float(v[6].Int()) / 100);
+        StandIn hitter(x - 10 * std::sin(turn), GetF(o + kAt + 4), z - 10 * std::cos(turn), turn);       // it rolls away from the blow
+        if (hitter.p) ScriptCall(ctx, o, "onDamageTruck", {Mem::Read16(hitter.p + kId), 0, 0, 0, 0, 0});
+    } else if (way == Way::Riddle && v.size() >= 6) {
+        Mem::Write16(kRiddle, uint16_t(std::max<int64_t>(int16_t(Mem::Read16(kRiddle)), std::clamp<int64_t>(v[3].Int(), 0, 9))));
+        SetStage(4, int(v[4].Int())); SetStage(2, int(v[5].Int()));
+        g_was = {Stage(2), Stage(4)};
+        ScriptCall(ctx, o, "setPRGEventCamera", {uint32_t(value)});
+    }
+    g_fired[o] = Get(o, 5);
+}
+
+// The lasting state of everybody who was here before us, again and again until this level has caught up.
+void CatchUp(CpuContext* ctx, const Friend& f) {
+    for (const Latch& l : kLatches)
+        if (g_scene == l.scene && (f.stage[l.index] & l.when) == l.when && (Stage(l.index) & l.when) != l.when) { Note("catches up, " + std::to_string(l.index) + ": " + std::to_string(l.when)); SetStage(l.index, Stage(l.index) | l.set); }
+    if (g_scene == "desert_0" && f.riddle > int16_t(Mem::Read16(kRiddle))) Mem::Write16(kRiddle, uint16_t(f.riddle));
+    if (g_scene == "mine_0") {
+        uint32_t cart = 0;
+        std::vector<uint32_t> crates;
+        Things([&](uint32_t o, int r, const Key& key) {
+            if (kRules[r].way == Way::Cart) cart = o;
+            if (kRules[r].way == Way::Crate && key.second > 5 && key.second < 31 && (f.stage[2] & 1 << key.second) && !(Stage(2) & 1 << key.second) && Get(o, 17)) crates.push_back(o);
+        });
+        if (cart && Get(cart, 5) == 0 && (f.stage[5] || f.stage[6]) && !Stage(4) && !Stage(5) && !Stage(6)) {
+            Note("catches up, the cart");
+            for (int i = 4; i < 8; ++i) SetStage(i, f.stage[i]);
+            const float turn = float(f.stage[7]) / 100000;
+            PutF(cart + kAt, float(f.stage[5]) / 1000); PutF(cart + kAt + 8, float(f.stage[6]) / 1000);
+            PutF(cart + kTurnAt, turn); PutF(cart + kTurnAt + 12, turn);
+            PutF(ScriptVar(cart, 14), float(f.stage[4]) / 1000);
+        }
+        if (cart) for (const uint32_t crate : crates) {              // only a rolling cart breaks them
+            const int was = Get(cart, 5);
+            Note("catches up, crate " + std::to_string(Get(crate, 0)));
+            Put(cart, 5, 1000);
+            ScriptCall(ctx, crate, "onPushWoodbox", {Mem::Read16(cart + kId), 0});
+            Put(cart, 5, was);
+        }
+    }
+    // The goblins walk by themselves; how far they are is kept there, too.
+    if (g_scene == "lava_1") Things([&](uint32_t o, int r, const Key& key) {
+        if (kRules[r].way != Way::Goblin || key.second < 0 || key.second > 2) return;
+        const float there = float(f.stage[key.second + 1]) / 10000;
+        if (there > GetF(ScriptVar(o, 21)) + 25) PutF(ScriptVar(o, 21), there);
+    });
+    if (g_scene == "river_0") for (const int i : {3, 4}) if (f.stage[i] >= 3 && Stage(i) < 3) SetStage(i, 3);
+    if (g_scene == "magic_0" && f.stage[0] && !Stage(0) && !Mem::Read32(ScriptGlobal(2042))) { Mem::Write32(ScriptGlobal(2040), 2); Mem::Write32(ScriptGlobal(2041), 1); }
+    for (const Bits& b : kSwitchBits) {
+        if (g_scene != b.scene) continue;
+        for (int i = 0; i < b.count; ++i) {
+            const int bit = 1 << (b.bit + i);
+            if (!(f.stage[b.index] & bit) || (Stage(b.index) & bit)) continue;
+            Things([&](uint32_t o, int r, const Key& key) {
+                if (kRules[r].way != Way::Switch || key.second != b.first + i || Get(o, 5) != 0) return;
+                Note("catches up, switch " + std::to_string(key.second));
+                Put(o, 5, key.second); g_fired[o] = key.second;
+            });
+        }
+    }
+}
+
+// Lifts and jumping mushrooms: with friends here the script's own count of heads is replaced by one that has everybody.
+void RideFrame(uint32_t o, const Key& key, const Scene& around, Json& started) {
+    const bool lift = kRules[key.first].var == 18;
+    const int need = int32_t(Mem::Read32(ScriptGlobal(kPlayers))) + 1, count = kRules[key.first].var;
+    Ride& ride = g_rides[key];
+    const bool going = lift ? Get(o, 18) == need && Get(o, 19) == 0 : Get(o, 14) == need && Mem::Read32(ScriptGlobal(2034)) == 1;
+    if (going != ride.going) {
+        ride.going = going;
+        if (going && g_now > ride.goUntil) { started.Add(List({key.first, key.second})); Note(Text(key) + " leaves"); }
+        if (going) ride.goUntil = -1000;
+    }
+    if (going) return;
+    if (!lift && ((key.second == 6 && Mem::Read32(ScriptGlobal(2033)) == 9) || (key.second == 0 && Mem::Read32(ScriptGlobal(2033)) == 0))) return;
+    const auto mine = g_on.find(key);
+    int here = 0, down = 0;
+    bool chalice = false, all = true;
+    const uint32_t cup = Mem::Read32(kChalice);
+    for (int i = 0; i < 4; ++i) {
+        const uint32_t p = Player(i);
+        if (!p || Moogle(i)) continue;
+        if (!Stands(p)) {               // the script counts those lying next to the middle by itself
+            const float x = GetF(ScriptVar(o, lift ? 22 + i : 35)), z = GetF(ScriptVar(o, lift ? 26 + i : 37));
+            if (std::hypot(GetF(p + kAt) - x, GetF(p + kAt + 8) - z) < (lift ? 10 : 18)) ++down;
+            continue;
+        }
+        const bool on = mine != g_on.end() && mine->second.count(i) && g_now - mine->second.at(i) < 4;
+        all &= on; here += on;
+        if (on && Valid(cup)) chalice |= std::hypot(GetF(p + kAt) - GetF(cup + kAt), GetF(p + kAt + 8) - GetF(cup + kAt + 8)) < 35;
+    }
+    for (const Traveller& t : around.others) {
+        if (t.caravan != around.caravan) continue;
+        const auto f = g_friends.find(t.id);
+        if (f == g_friends.end()) { all = false; continue; }
+        const auto on = f->second.on.find(key);
+        int there = 0;
+        if (on != f->second.on.end()) for (const int who : on->second) there += who < kChaliceMark;
+        all &= there >= f->second.alive; here += there;
+        chalice |= on != f->second.on.end() && on->second.count(kChaliceMark);
+    }
+    const bool go = g_now < ride.goUntil || (all && here > 0 && chalice);
+    if (g_now < ride.goUntil && lift) Put(o, 19, 1);
+    if (go) Put(o, count, need - down); else if (here > 0 && !lift) Put(o, count, 1); else Put(o, count, 0);
+}
+
+} // namespace LevelCode
+
+// fort_0 throws dice for who carries its two keys. All PCs of a caravan have to throw the same.
+int LevelDice(int below) {
+    using namespace LevelCode;
+    if (below != 3 || SceneName() != "fort_0" || Stage(6) != 0) return -1;
+    const View v = Look();
+    if (v.caravan.id.empty()) return -1;
+    uint32_t h = 2166136261u;
+    for (const char c : v.caravan.id + std::to_string(v.caravan.year)) h = (h ^ uint8_t(c)) * 16777619u;
+    return int((h >> 8) % 3);
+}
+
+void LevelGone() {
+    using namespace LevelCode;
+    g_scene.clear(); g_classes.clear(); g_on.clear(); g_said.clear(); g_friends.clear(); g_fired.clear(); g_rides.clear(); g_was.clear();
+    g_saidAt = g_stageAt = -1000; g_company = 0; g_shared = false;
+}
+
+void LevelHear(CpuContext* ctx, const Told& told) {
+    using namespace LevelCode;
+    const Json& m = (*told.what)["lv"];
+    if (!g_shared || (m["n"].Int() == 0 && m["t"].Items().empty() && m["r"].Items().empty() && m["v"].Items().empty() && m["s"].Items().empty())) return;
+    Friend& f = g_friends[told.from];
+    if (m["n"].Int() > 0) {
+        f.on.clear(); f.heard = g_now; f.alive = int(std::clamp<int64_t>(m["n"].Int() - 1, 0, 4));
+        for (const Json& row : m["p"].Items()) if (const std::vector<Json>& v = row.Items(); v.size() >= 3 && f.on.size() < 16) f.on[{int(v[0].Int()), int(v[1].Int())}].insert(int(v[2].Int()));
+    }
+    if (const std::vector<Json>& s = m["s"].Items(); s.size() >= 8) { f.told = true; for (int i = 0; i < 8; ++i) f.stage[i] = int(s[size_t(i)].Int()); if (s.size() > 8) f.riddle = int(std::clamp<int64_t>(s[8].Int(), 0, 9)); }
+    for (const Json& row : m["v"].Items())
+        if (const std::vector<Json>& v = row.Items(); g_scene == "desert_0" && v.size() >= 3)
+            if (const int i = int(v[0].Int()); (i == 2 || i == 4) && Stage(i) == int(v[1].Int())) { SetStage(i, int(v[2].Int())); g_was = {Stage(2), Stage(4)}; }
+    for (const Json& row : m["t"].Items()) {
+        const std::vector<Json>& v = row.Items();
+        if (v.size() < 3) continue;
+        const Key key(int(v[0].Int()), int(v[1].Int()));
+        Things([&](uint32_t o, int, const Key& k) { if (k == key) Fire(ctx, o, key, v); });
+    }
+    for (const Json& row : m["r"].Items())
+        if (const std::vector<Json>& v = row.Items(); v.size() >= 2) if (Ride& r = g_rides[{int(v[0].Int()), int(v[1].Int())}]; !r.going) { r.goUntil = g_now + 100; Note("a friend's ride leaves"); }
+}
+
+void LevelFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
+    using namespace LevelCode;
+    ++g_now;
+    if (!g_shared) {
+        const std::string scene = SceneName();
+        LevelGone();
+        g_scene = scene; g_shared = true; g_stageAt = g_now;
+        for (int r = 0; r < int(std::size(kRules)); ++r)
+            if (!kRules[r].scene[0] || scene == kRules[r].scene) if (const int c = ScriptClass(kRules[r].name); c >= 0) g_classes[c] = r;
+    }
+    Json out;
+    bool any = false;
+
+    Json fired = Json::List(), started = Json::List();
+    Things([&](uint32_t o, int r, const Key& key) {
+        const Way way = kRules[r].way;
+        if (way == Way::Ride) { RideFrame(o, key, around, started); return; }
+        if (way != Way::Switch && way != Way::Cart && way != Way::Goblin && way != Way::Riddle) return;
+        const int now = Get(o, 5);
+        const auto [it, fresh] = g_fired.try_emplace(o, now);
+        if (const int before = std::exchange(it->second, now); fresh || before == now || now == 0) return;
+        if ((way == Way::Cart && now != 1000) || (way == Way::Goblin && now != 1001) || (way == Way::Riddle && (now < 201 || now > 206))) return;
+        Json row = List({key.first, key.second, now});
+        if (way == Way::Cart) for (const float f : {GetF(o + kAt) * 100, GetF(o + kAt + 8) * 100, GetF(o + kTurnAt) * 1000, GetF(ScriptVar(o, 14)) * 100}) row.Add(int64_t(std::lround(f)));
+        if (way == Way::Riddle) for (const int v : {int(int16_t(Mem::Read16(kRiddle))), Stage(4), Stage(2)}) row.Add(int64_t(v));
+        fired.Add(std::move(row));
+        Note(Text(key) + " set off (" + std::to_string(now) + ")");
+    });
+    if (!fired.Items().empty()) { out.Set("t", std::move(fired)); any = true; }
+    if (!started.Items().empty()) { out.Set("r", std::move(started)); any = true; }
+
+    if (g_scene == "desert_0") {
+        if (g_was.size() != 2) g_was = {Stage(2), Stage(4)};
+        Json changed = Json::List();
+        for (const int i : {2, 4}) if (int& was = g_was[size_t(i / 2 - 1)]; was != Stage(i)) { changed.Add(List({i, was, Stage(i)})); was = Stage(i); }
+        if (!changed.Items().empty()) { out.Set("v", std::move(changed)); any = true; }
+    }
+
+    // What our players stand on: when it changes, and now and then so that a lost friend does not stand there for ever.
+    int alive = 0;
+    for (int i = 0; i < 4; ++i) if (const uint32_t p = Player(i); p && !Moogle(i) && Stands(p)) ++alive;
+    std::map<Key, std::set<int>> on;
+    for (const auto& [key, who] : g_on) for (const auto& [i, when] : who) if (g_now - when < 4) on[key].insert(i);
+    if (on != g_said || alive != g_alive || (!on.empty() && g_now - g_saidAt > 12) || g_now - g_saidAt > 250) {
+        g_said = on; g_alive = alive; g_saidAt = g_now;
+        Json rows = Json::List();
+        for (const auto& [key, who] : on) for (const int i : who) rows.Add(List({key.first, key.second, i}));
+        out.Set("n", int64_t(alive + 1)).Set("p", std::move(rows)); any = true;
+    }
+
+    size_t company = 0;
+    for (const Traveller& t : around.others) if (t.caravan == around.caravan) company = company * 31 + std::hash<std::string>()(t.id);
+    for (int i = 0; i < 8; ++i) company = company * 1000003 + size_t(uint32_t(Stage(i)));
+    if (g_now - g_stageAt > (company != g_company ? 20 : 100)) {
+        g_company = company; g_stageAt = g_now;
+        Json s = Json::List();
+        for (int i = 0; i < 8; ++i) s.Add(int64_t(Stage(i)));
+        if (g_scene == "desert_0") s.Add(int64_t(int16_t(Mem::Read16(kRiddle))));
+        out.Set("s", std::move(s)); any = true;
+    }
+    if (any) Tell(Json().Set("a", area).Set("lv", std::move(out)));
+
+    std::erase_if(g_friends, [&](const auto& f) { return std::none_of(around.others.begin(), around.others.end(), [&](const Traveller& t) { return t.id == f.first; }); });
+    if (g_now % 25 == 0) for (const auto& [id, f] : g_friends) if (f.told) CatchUp(ctx, f);
+
+    // Our friends stand on things too.
+    Things([&](uint32_t o, int r, const Key& key) {
+        const Way way = kRules[r].way;
+        const bool light = way == Way::Switch && g_scene == "meteo_1";
+        if (way != Way::Push && way != Way::Weight && !light) return;
+        for (const auto& [id, f] : g_friends) {
+            const auto it = f.on.find(key);
+            if (it == f.on.end() || g_now - f.heard > 40) continue;
+            for (const int who : it->second) {
+                const uint32_t body = who == kChaliceMark ? Mem::Read32(kChalice) : Player(0);
+                if (!Valid(body)) continue;
+                if (way == Way::Weight) { if (who != kChaliceMark) Put(o, kRules[r].var, Get(o, kRules[r].var) + 1); continue; }
+                g_passing = true;
+                Call(ctx, 0x8010B1A8, {o, body, 0});
+                g_passing = false;
+            }
+        }
+    });
+}
+
+} // namespace FfccOnline
+
+using namespace FfccOnline;
+
+extern "C" void online_push_8010b1a8(CpuContext* ctx) {
+    using namespace LevelCode;
+    if (g_shared && !g_passing) {
+        const uint32_t self = ctx->gpr[3], other = ctx->gpr[4];
+        if (const int r = Alive(self) ? RuleOf(self) : -1; r >= 0) {
+            int who = -1;
+            for (int i = 0; i < 4; ++i) if (Player(i) == other) who = i;
+            const Key key(r, NumberOf(r, self));
+            const uint32_t cup = Mem::Read32(kChalice);
+            if (other == cup) who = kChaliceMark;
+            // The chalice itself has no feet; on a lift it is there with whoever carries it.
+            if (who >= 0 && kRules[r].way == Way::Ride && who < kChaliceMark && Mem::Read32(other + kCarries) == cup) g_on[key][kChaliceMark] = g_now;
+            if (who >= 0 && !Moogle(who)) g_on[key][who] = g_now;
+            if (who >= 0 && who < kChaliceMark && kRules[r].way == Way::Ride) return;
+        }
+    }
+    func_8010B1A8(ctx);
+}
+REGISTER_NATIVE_FUNCTION_AS(0x8010B1A8, online_push_8010b1a8, "online_push_8010b1a8");
+
+#endif // RECOMP_PROJECT_FFCC

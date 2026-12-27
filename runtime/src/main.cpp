@@ -1,3 +1,5 @@
+#include "hle/ffcc/ffcc_disc_setup.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -1347,6 +1349,12 @@ int RuntimeMain(int argc, char** argv) {
             throw std::invalid_argument("The game runtime does not accept command-line options; use Config.toml through the installed host.");
         }
         RuntimeConfigFile::LogLoadedConfig();
+#if defined(RECOMP_PROJECT_FFCC)
+        if (!FfccDisc::Prepare()) {
+            SetRuntimeExitCode(EXIT_SUCCESS);
+            return EXIT_SUCCESS;
+        }
+#endif
         if (RuntimeConfigFile::DiscordPresenceEnabled()) {
             DiscordPresence::Initialize(RuntimeConfigFile::DiscordClientId(), "Mario Kart Wii");
         }

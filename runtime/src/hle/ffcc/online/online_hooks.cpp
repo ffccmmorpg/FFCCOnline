@@ -378,7 +378,27 @@ using namespace FfccOnline;
 std::string FfccOnlineCardFolder() { return g_travelling ? CardFolder(CurrentJourney().caravan.id) : std::string(); }
 bool FfccOnlineTravelling() { return g_travelling && g_loaded; }
 void FfccOnlineSceneChange(CpuContext* ctx, uint32_t name) { SceneChange(ctx, name); }
-void FfccOnlineDrawNotice(CpuContext* ctx) { PeopleNames(ctx); if (g_travelling && g_loaded) MapDraw(ctx); DrawNotice(ctx); }
+
+// Start stops the whole PC: its players, and the monsters it moves for everybody. With friends around the game goes on.
+static void NoPauseTogether(CpuContext* ctx) {
+    constexpr uint32_t kDebugFlags = 0x80306708u + 4, kMayPause = 0x40, kStep = 0x80244340u + 0x1254, kSound = 0x802F26D4u, kHandhelds = 0x802F49BCu;
+    static bool taken = false;
+    const uint32_t flags = ::Memory::Read32(kDebugFlags);
+    const Scene around = g_travelling && g_loaded ? Around() : Scene();
+    const bool together = std::any_of(around.others.begin(), around.others.end(), [&](const Traveller& t) { return t.caravan == around.caravan; });
+    if (together && (flags & kMayPause)) { ::Memory::Write32(kDebugFlags, flags & ~kMayPause); taken = true; }
+    if (!together && std::exchange(taken, false)) ::Memory::Write32(kDebugFlags, flags | kMayPause);
+    if (!together || ::Memory::Read32(kStep) != 2) return;
+    const auto registers = std::make_unique<CpuContext>(*ctx);         // somebody came while we were pausing
+    ctx->gpr[1] -= 0x400;
+    ::Memory::Write32(kStep, 0);
+    ctx->gpr[3] = kSound; ctx->gpr[4] = 0; InvokeIndirectCpu(0x800C50C8u, ctx);
+    ctx->gpr[3] = kHandhelds; InvokeIndirectCpu(0x800D0B98u, ctx);
+    ctx->gpr[3] = kHandhelds; ctx->gpr[4] = 0; InvokeIndirectCpu(0x800C9184u, ctx);
+    *ctx = *registers;
+    Notice("A friend is here: the game goes on.", 4);
+}
+void FfccOnlineDrawNotice(CpuContext* ctx) { NoPauseTogether(ctx); PeopleNames(ctx); if (g_travelling && g_loaded) MapDraw(ctx); DrawNotice(ctx); }
 
 extern "C" void online_pad_80020494(CpuContext* ctx) { func_80020494(ctx); PadFrame(); }
 REGISTER_NATIVE_FUNCTION_AS(0x80020494, online_pad_80020494, "online_pad_80020494");

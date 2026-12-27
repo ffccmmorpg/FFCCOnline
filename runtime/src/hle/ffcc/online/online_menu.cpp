@@ -120,12 +120,18 @@ std::string Ago(int64_t when) {
 }
 
 // ---- steps between the pages
-void EnterServers() {
-    g.servers = LoadServers();
+bool Bundled(const std::string& address) {
+    for (const SavedServer& s : BundledServers()) if (s.address == address) return true;
+    return false;
+}
+void EnterServers() {           // the ones that come with the game first, then the player's own
+    g.servers = BundledServers();
+    for (const SavedServer& s : LoadServers()) if (!Bundled(s.address)) g.servers.push_back(s);
     for (const SavedServer& s : g.servers) CheckServer(s.address);
     g.nextCheck = Clock::now() + std::chrono::seconds(5);
 }
 void RememberServer(const std::string& address, const std::string& name) {      // the last used one comes first
+    if (Bundled(address)) return;
     std::vector<SavedServer> list = LoadServers();
     std::erase_if(list, [&](const SavedServer& s) { return s.address == address; });
     list.insert(list.begin(), {name, address});
@@ -176,17 +182,19 @@ void InputMode(uint16_t p) {
     else { g.choice = Choice::Local; g.page = Page::Closed; }
 }
 
-void AddServer(const std::string& text, int replace) {
-    OpenField("Server address", text, 48, false, false, [replace](const std::string& typed) {
+void AddServer(const std::string& text) {          // text: the address it replaces, if any
+    OpenField("Server address", text, 48, false, false, [text](const std::string& typed) {
         std::string address;
         for (const char c : typed) if (c != ' ') address += c;
         std::vector<SavedServer> list = LoadServers();
-        if (replace >= 0 && replace < int(list.size())) list.erase(list.begin() + replace);
+        const auto old = std::find_if(list.begin(), list.end(), [&](const SavedServer& s) { return s.address == text; });
+        const size_t at = size_t(old - list.begin());
+        if (old != list.end()) list.erase(old);
         std::erase_if(list, [&](const SavedServer& s) { return s.address == address; });
-        list.insert(replace >= 0 && replace <= int(list.size()) ? list.begin() + replace : list.end(), {"", address});
+        if (!address.empty() && !Bundled(address)) list.insert(list.begin() + std::ptrdiff_t(std::min(at, list.size())), {"", address});
         SaveServers(list);
         EnterServers();
-        g.cursor = replace >= 0 ? replace : int(list.size()) - 1;
+        for (size_t i = 0; i < g.servers.size(); ++i) if (g.servers[i].address == address) g.cursor = int(i);
     });
 }
 void InputServers(uint16_t p) {
@@ -195,18 +203,22 @@ void InputServers(uint16_t p) {
     if (p & kB) { Back(); return; }
     const bool onServer = g.cursor < count;
     if (p & kStart && onServer) {
-        const int at = g.cursor;
-        Ask("Remove this server from the list?\nCaravans on it are not touched.", [at] {
-            if (at < int(g.servers.size())) g.servers.erase(g.servers.begin() + at);
-            SaveServers(g.servers);
+        if (g.servers[size_t(g.cursor)].bundled) { Say("This server comes with the game. It is listed in servers.txt."); return; }
+        Ask("Remove this server from the list?\nCaravans on it are not touched.", [address = g.servers[size_t(g.cursor)].address] {
+            std::vector<SavedServer> list = LoadServers();
+            std::erase_if(list, [&](const SavedServer& s) { return s.address == address; });
+            SaveServers(list);
+            EnterServers();
+            g.cursor = std::min(g.cursor, int(g.servers.size()));
         });
     } else if (p & kA) {
-        if (!onServer) { AddServer("", -1); return; }
+        if (!onServer) { AddServer(""); return; }
         const ServerStatus s = StatusOf(g.servers[g.cursor].address);
         if (s.state == ServerStatus::Different) Say("This server speaks another version. The game or the server needs an update.");
         else if (s.state == ServerStatus::Offline) {
-            const int at = g.cursor;
-            Ask("This server does not answer.\nChange its address?", [at] { AddServer(g.servers[size_t(at)].address, at); });
+            const SavedServer& own = g.servers[size_t(g.cursor)];
+            if (own.bundled) { Say("This server does not answer right now. Please try again later."); return; }
+            Ask("This server does not answer.\nChange its address?", [address = own.address] { AddServer(address); });
         } else EnterCaravans(g.servers[g.cursor]);
     }
 }
@@ -386,7 +398,7 @@ void DrawServers(Painter& p) {
         if (online) p.Text(428, y + 22, std::to_string(st.players) + "/" + std::to_string(st.max) + " players  " + std::to_string(st.delayMs) + " ms", kCream, 0.7f);
     }
     Arrows(p, count + 1);
-    p.Help(g.cursor < count ? "A: Travel there   START: Remove   B: Back" : "A: Type a server's address   B: Back");
+    p.Help(g.cursor < count ? (g.servers[size_t(g.cursor)].bundled ? "A: Travel there   B: Back" : "A: Travel there   START: Remove   B: Back") : "A: Type a server's address   B: Back");
 }
 
 void DrawCaravans(Painter& p, const View& v) {
