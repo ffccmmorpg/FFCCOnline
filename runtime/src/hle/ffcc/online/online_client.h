@@ -87,6 +87,7 @@ struct Actor {                      // one character, as its own PC shows it rig
     int weapon = 0, weaponVariant = 0, shield = 0;
     uint32_t parts = 0xFFFFFFFFu;   // visible mesh parts
     int hp = 0, maxHp = 0;
+    bool menu = false;              // looks through its things: the game waits while everybody does
     std::string name;
 };
 struct Traveller { std::string id, caravan; int64_t time = 0; std::vector<Actor> actors; };

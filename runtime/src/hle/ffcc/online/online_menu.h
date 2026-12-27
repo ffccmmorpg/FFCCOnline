@@ -27,7 +27,6 @@ void TypeKey(int scancode, uint32_t character);
 // The menu's answers to the hooks.
 enum class Choice { None, Local, SetOut };
 Choice TakeChoice();
-bool HandheldsReady();
 std::string TradeName(int trade);          // read from the game's own tables
 
 // The journey that starts with "Set out".

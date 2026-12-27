@@ -58,7 +58,6 @@ void SetMixWorkerEnabled(bool enabled);
 }
 
 #if defined(RECOMP_PROJECT_FFCC)
-namespace FfccGbaScreens { void Draw(); }
 #endif
 
 namespace settings_overlay {
@@ -1461,7 +1460,6 @@ void Draw() noexcept {
     DrawExitPrompt();
     controller_mapping_wizard::Draw();
 #if defined(RECOMP_PROJECT_FFCC)
-    FfccGbaScreens::Draw();   // GBA personal screens for multiplayer (hle/ffcc/ffcc_gba_screens.cpp)
 #endif
     // The wizard captures raw presses; keep them out of the game.
     const bool inputBlocked = controller_mapping_wizard::IsActive() || g_rebind.active;

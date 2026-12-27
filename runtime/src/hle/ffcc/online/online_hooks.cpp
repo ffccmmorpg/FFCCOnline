@@ -3,6 +3,7 @@
 // A caravan's journey uses the game's single-player path. The world's progress comes from the server in place
 // of a memory card; the characters come from this PC and never leave it.
 #include "online_draw.h"
+#include "../ffcc_menus.h"
 #include "online_map.h"
 #include "online_menu.h"
 #include "online_people.h"
@@ -17,26 +18,19 @@
 #include <SDL3/SDL_keyboard.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cstdlib>
 #include <cstring>
 
 #if defined(RECOMP_PROJECT_FFCC)
 
-extern "C" bool FfccGbaPortHasController(uint32_t port);
 extern "C" void func_8006A764(CpuContext* ctx);   // CFlatRuntime2::drawLayer
 extern "C" void func_80020494(CpuContext* ctx);   // CPad::Frame
+extern "C" void func_8009631C(CpuContext* ctx);   // CMenuPcs::draw
 extern "C" void func_800FCFB4(CpuContext* ctx);   // CMenuPcs::CalcLoadMenu
 extern "C" void func_800F7EFC(CpuContext* ctx);   // CMenuPcs::DrawLoadMenu
 extern "C" void func_80100B00(CpuContext* ctx);   // CMenuPcs::CalcDiaryMenu: every page of the world map's menus
 extern "C" void func_8011C9C8(CpuContext* ctx);   // CGPartyObj::CheckGameOver
 extern "C" void func_800C369C(CpuContext* ctx);   // CMemoryCardMan::MakeSaveData
-
-namespace {
-std::atomic<bool> g_noHandhelds{false};
-}
-// aurora's pad code asks this first: with it, port 0 is an ordinary controller whatever the launcher chose.
-extern "C" bool FfccOnlineNoHandhelds() { return g_noHandhelds.load(std::memory_order_relaxed); }
 
 namespace FfccOnline {
 namespace {
@@ -110,7 +104,6 @@ void Notice(const std::string& text, int seconds) { g_notice = text; g_noticeUnt
 void EndJourney() {
     if (!g_travelling) return;
     g_travelling = g_loaded = false;
-    g_noHandhelds = false;
     Disconnect();
     RT_LOG(RT_TAG_OS) << "online: journey ended" << std::endl;
 }
@@ -208,7 +201,6 @@ void PadFrame() {
         if (choice == Choice::SetOut) {
             // Into the game's own "load" path: CalcLoadMenu below brings the caravan's progress.
             const bool together = CurrentJourney().together;
-            g_noHandhelds = !together;
             g_travelling = true;
             g_loaded = false;
             g_following = CurrentJourney().join; g_followed = 0;
@@ -220,12 +212,11 @@ void PadFrame() {
     }
     if (g_frame - g_modeSince < 55 || !(down & (kA | kStart)) || ReadScript(2009) != 1) return;
     if (ReadScript(2010) == 1) { OpenMenu(); SilencePads(); }
-    else g_noHandhelds = true;       // single player uses an ordinary controller, whatever the launcher chose
 }
 
 // ---- the caravan's progress into the game
-void MakeCharacter(CpuContext* ctx, const Character& c) {       // CMenuPcs::SetSingMakeChara
-    const uint32_t work = kCaravanWork;
+void MakeCharacter(CpuContext* ctx, const Character& c, uint32_t slot = 0) {       // CMenuPcs::SetSingMakeChara
+    const uint32_t work = kCaravanWork + slot * 0xC30;
     const int base = c.gender + c.tribe * 2;
     GameCall(ctx, 0x800A29DC, work);                             // LoadInit
     ::Memory::Write32(work + 0x3A4, 1);
@@ -265,7 +256,16 @@ void LoadJourney(CpuContext* ctx) {
     if (!known) {
         MakeCharacter(ctx, j.who);
         g_newcomers = 1;
-        for (uint32_t i = 0; i < 4; ++i) ::Memory::Write32(kPartySlots + i * 4, i ? 0xFFFFFFFFu : 0);
+        // For tests: a caravan of several from the start.
+        static const char* const more = std::getenv("WIICOMPILED_ONLINE_PARTY");
+        const uint32_t party = more ? std::clamp<uint32_t>(uint32_t(std::atoi(more)), 1, 4) : 1;
+        for (uint32_t i = 1; i < party; ++i) {
+            Character c = j.who;
+            c.name = i == 1 ? "Bram" : i == 2 ? "Lys" : "Odo"; c.tribe = int(i - 1); c.gender = int(i & 1); c.look = int(i);
+            MakeCharacter(ctx, c, i);
+            g_newcomers |= 1 << i;
+        }
+        for (uint32_t i = 0; i < 4; ++i) ::Memory::Write32(kPartySlots + i * 4, i < party ? i : 0xFFFFFFFFu);
     }
     RT_LOG(RT_TAG_OS) << "online: caravan loaded (" << (fresh ? "new" : "stored") << " progress, " << (known ? "known" : "new")
                       << " character, party slot " << int32_t(::Memory::Read32(kPartySlots)) << ")" << std::endl;
@@ -360,8 +360,6 @@ void DrawNotice(CpuContext* ctx) {
 
 void ShowNotice(const std::string& text, int seconds) { Notice(text, seconds); }
 
-bool HandheldsReady() { return FfccGbaPortHasController(0); }
-
 std::string TradeName(int trade) {
     std::string out;
     uint32_t text = 0;
@@ -379,28 +377,33 @@ std::string FfccOnlineCardFolder() { return g_travelling ? CardFolder(CurrentJou
 bool FfccOnlineTravelling() { return g_travelling && g_loaded; }
 void FfccOnlineSceneChange(CpuContext* ctx, uint32_t name) { SceneChange(ctx, name); }
 
-// Start stops the whole PC: its players, and the monsters it moves for everybody. With friends around the game goes on.
-static void NoPauseTogether(CpuContext* ctx) {
-    constexpr uint32_t kDebugFlags = 0x80306708u + 4, kMayPause = 0x40, kStep = 0x80244340u + 0x1254, kSound = 0x802F26D4u, kHandhelds = 0x802F49BCu;
-    static bool taken = false;
-    const uint32_t flags = ::Memory::Read32(kDebugFlags);
-    const Scene around = g_travelling && g_loaded ? Around() : Scene();
-    const bool together = std::any_of(around.others.begin(), around.others.end(), [&](const Traveller& t) { return t.caravan == around.caravan; });
-    if (together && (flags & kMayPause)) { ::Memory::Write32(kDebugFlags, flags & ~kMayPause); taken = true; }
-    if (!together && std::exchange(taken, false)) ::Memory::Write32(kDebugFlags, flags | kMayPause);
-    if (!together || ::Memory::Read32(kStep) != 2) return;
-    const auto registers = std::make_unique<CpuContext>(*ctx);         // somebody came while we were pausing
-    ctx->gpr[1] -= 0x400;
-    ::Memory::Write32(kStep, 0);
-    ctx->gpr[3] = kSound; ctx->gpr[4] = 0; InvokeIndirectCpu(0x800C50C8u, ctx);
-    ctx->gpr[3] = kHandhelds; InvokeIndirectCpu(0x800D0B98u, ctx);
-    ctx->gpr[3] = kHandhelds; ctx->gpr[4] = 0; InvokeIndirectCpu(0x800C9184u, ctx);
-    *ctx = *registers;
-    Notice("A friend is here: the game goes on.", 4);
+extern "C" void online_draw_8009631c(CpuContext* ctx) {
+    constexpr uint32_t kStep = 0x80244340u + 0x1254;
+    const uint32_t step = ::Memory::Read32(kStep);
+    if (FfccMenus::Paused()) ::Memory::Write32(kStep, 0);        // the menus say it: no "PAUSE" across the screen
+    func_8009631C(ctx);
+    ::Memory::Write32(kStep, step);
+    PeopleNames(ctx);
+    if (g_travelling && g_loaded) MapDraw(ctx);
+    FfccMenus::Draw(ctx);
+    DrawNotice(ctx);
 }
-void FfccOnlineDrawNotice(CpuContext* ctx) { NoPauseTogether(ctx); PeopleNames(ctx); if (g_travelling && g_loaded) MapDraw(ctx); DrawNotice(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x8009631C, online_draw_8009631c, "online_draw_8009631c");
 
-extern "C" void online_pad_80020494(CpuContext* ctx) { func_80020494(ctx); PadFrame(); }
+extern "C" void online_pad_80020494(CpuContext* ctx) {
+    FfccMenus::RestorePads();
+    func_80020494(ctx);
+    // The game stands still when somebody at every PC here is in a menu.
+    const Scene around = g_travelling && g_loaded ? Around() : Scene();
+    bool alone = true, menus = true;
+    for (const Traveller& t : around.others) {
+        if (t.caravan != around.caravan || t.actors.empty()) continue;
+        alone = false;
+        menus &= std::any_of(t.actors.begin(), t.actors.end(), [](const Actor& a) { return a.menu; });
+    }
+    FfccMenus::Frame(ctx, menus, alone);
+    PadFrame();
+}
 REGISTER_NATIVE_FUNCTION_AS(0x80020494, online_pad_80020494, "online_pad_80020494");
 
 extern "C" void online_layer_8006a764(CpuContext* ctx) {
@@ -410,7 +413,6 @@ extern "C" void online_layer_8006a764(CpuContext* ctx) {
         if (!ModeScreen()) {
             g_modeSince = g_frame;
             EndJourney();                // a journey given up during the opening
-            g_noHandhelds = false;
             RT_LOG(RT_TAG_OS) << "online: mode screen, script state " << ReadScript(2009) << " " << ReadScript(2010) << " " << ReadScript(2011) << std::endl;
         }
         g_modeSeen = g_frame;

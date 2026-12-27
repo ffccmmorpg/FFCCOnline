@@ -177,8 +177,6 @@ void InputMode(uint16_t p) {
     if (p & kB) { Back(); return; }
     if (!(p & (kA | kStart))) return;
     if (g.cursor == 1) { Go(Page::Servers); EnterServers(); }
-    else if (!HandheldsReady())
-        Say("Local play needs a controller for every player, used as a handheld. Set the number of players in Config.toml or start the game with Play Multiplayer.");
     else { g.choice = Choice::Local; g.page = Page::Closed; }
 }
 
@@ -295,9 +293,8 @@ void InputCamp(uint16_t p) {
     if (!CanJoin()) g.cursor = 0;
     else if (p & (kUp | kDown)) { g.cursor = g.cursor ? 0 : 1; g.sound = 1; return; }
     if (p & kB) { Ask("Leave the caravan's camp?", [] { Leave(); }); return; }
-    if (p & (kLeft | kRight) && HandheldsReady()) { g_journey.together = !g_journey.together; g.sound = 1; return; }
+    if (p & (kLeft | kRight)) { g_journey.together = !g_journey.together; g.sound = 1; return; }
     if (!(p & (kA | kStart))) return;
-    if (!HandheldsReady()) g_journey.together = false;
     g_journey.join = CanJoin() && g.cursor == 0;
     WaitFor("Getting the caravan ready...", SetOut(), [](const Result& r) {
         if (r.state != Result::Done) { Say(r.error); return; }
@@ -494,11 +491,9 @@ void DrawCamp(Painter& p, const View& v) {
         p.Text(x + 140, y + 10, m.out ? "travelling" : m.online ? "in camp" : "away", m.online ? kGold : kGrey, 0.6f);
     }
     if (v.members.size() > 8) p.Text(440, 98, "and " + std::to_string(v.members.size() - 8) + " more", kGrey, 0.65f);
-    if (HandheldsReady()) {
-        p.Centered(320, 306, g_journey.together ? "Several players on this PC, one handheld each" : "One player on this PC", kCream, 0.7f);
-        p.Text(76, 306, "<", kGold, 0.8f);
-        p.Text(554, 306, ">", kGold, 0.8f);
-    }
+    p.Centered(320, 306, g_journey.together ? "Several players on this PC, a controller each" : "One player on this PC", kCream, 0.7f);
+    p.Text(76, 306, "<", kGold, 0.8f);
+    p.Text(554, 306, ">", kGold, 0.8f);
     if (!v.caravan.where.empty()) {
         p.Plaque(320, 332, 240, g.cursor == 0, "Join Your Friends");
         p.Plaque(320, 366, 240, g.cursor != 0, "Set Out");
@@ -508,7 +503,7 @@ void DrawCamp(Painter& p, const View& v) {
     }
     p.Plaque(320, 344, 200, true, "Set Out");
     p.Hand(184, 330);
-    p.Help(HandheldsReady() ? "A: Set out   Left/Right: Players on this PC   B: Leave" : "A: Set out   B: Leave the camp");
+    p.Help("A: Set out   Left/Right: Players on this PC   B: Leave");
 }
 
 void DrawDialog(Painter& p) {

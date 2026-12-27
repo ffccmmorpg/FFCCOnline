@@ -1,4 +1,5 @@
 #include "online_people.h"
+#include "../ffcc_menus.h"
 #include "online_map.h"
 #include "online_talk.h"
 
@@ -317,6 +318,7 @@ std::vector<Actor> MyParty() {
             a.maxHp = Mem::Read16(work + 0x1A); a.hp = Mem::Read16(work + 0x1C);
             a.name = ReadText(work + 0x3CA, 7);
         }
+        a.menu = FfccMenus::Open(i);
         const bool shown = (Mem::Read32(object + 0x60) & 1) != 0 && std::isfinite(a.x + a.y + a.z + a.frame);
         if (shown) out.push_back(std::move(a));
     }

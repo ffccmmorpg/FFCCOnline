@@ -1,6 +1,7 @@
 #include "hle_stubs.h"
 #include "hle/project_guest_addresses.h"
 #include "memory.h"
+#include "runtime_config.h"
 #include "runtime_log.h"
 #include "hle/controller_status_contract.h"
 #include "input_bindings.h"
@@ -12,6 +13,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 #include <SDL3/SDL_gamepad.h>
 #include <dolphin/pad.h>
@@ -102,6 +104,13 @@ extern "C" uint32_t PAD__Init_HLE()
 }
 PPC_NATIVE_OVERRIDE(801AF2F0, PAD__Init_HLE, uint32_t, (), ());
 
+#if defined(RECOMP_PROJECT_FFCC)
+extern "C" uint32_t FfccConfigKeyboardPlayers() { return RuntimeConfigFile::KeyboardPlayers(); }
+// Player 1 always counts: the keyboard is there even when nothing else is.
+static bool g_plugged[PAD_CHANMAX] = {true};
+extern "C" bool FfccPadConnected(uint32_t port) { return port == 0 || (port < PAD_CHANMAX && g_plugged[port]); }
+#endif
+
 // PADRead: gathers every GameCube pad source for the frame and writes the statuses to guest memory.
 extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
 {
@@ -124,9 +133,10 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
     // Harness input, injected at the pad level. See scripts/patch_pad_injection.py for why this does
     // not go through the host keyboard.
     {
+        // "<file>" is player 1, "<file>.1" to "<file>.3" the others while those files exist.
         const char* padFile = std::getenv("WIICOMPILED_PAD_FILE");
-        if (padFile != nullptr) {
-            if (std::FILE* f = std::fopen(padFile, "rb")) {
+        for (int port = 0; padFile != nullptr && port < PAD_CHANMAX; ++port) {
+            if (std::FILE* f = std::fopen(port ? (std::string(padFile) + "." + std::to_string(port)).c_str() : padFile, "rb")) {
                 char buf[64] = {};
                 const size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
                 std::fclose(f);
@@ -134,14 +144,17 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
                 unsigned btn = 0;
                 int sx = 0, sy = 0;
                 if (std::sscanf(buf, "%x %d %d", &btn, &sx, &sy) >= 1) {
-                    statuses[0].err = PAD_ERR_NONE;
-                    statuses[0].button |= static_cast<uint16_t>(btn);
-                    if (sx != 0) statuses[0].stickX = static_cast<int8_t>(sx);
-                    if (sy != 0) statuses[0].stickY = static_cast<int8_t>(sy);
+                    statuses[port].err = PAD_ERR_NONE;
+                    statuses[port].button |= static_cast<uint16_t>(btn);
+                    if (sx != 0) statuses[port].stickX = static_cast<int8_t>(sx);
+                    if (sy != 0) statuses[port].stickY = static_cast<int8_t>(sy);
                 }
             }
         }
     }
+#endif
+#if defined(RECOMP_PROJECT_FFCC)
+    for (uint32_t i = 0; i < PAD_CHANMAX; ++i) g_plugged[i] = statuses[i].err != PAD_ERR_NO_CONTROLLER;
 #endif
 #if defined(RECOMP_PROJECT_FFCC) && FFCC_DEBUG_LOGS
     { static uint16_t s_last = 0xFFFF; static unsigned s_n = 0; ++s_n; if (statuses[0].button != s_last || s_n == 1) { s_last = statuses[0].button; RT_LOG(RT_TAG_OS) << "[pad] port0 err=" << int(statuses[0].err) << " buttons=0x" << std::hex << statuses[0].button << std::dec << " stick=" << int(statuses[0].stickX) << "," << int(statuses[0].stickY) << " (read " << s_n << ")" << std::endl; } }

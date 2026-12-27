@@ -35,17 +35,40 @@ namespace {
 // Viewport
 // ============================================================================
 
+#if defined(RECOMP_PROJECT_FFCC)
+// FFCC's personal menus (hle/ffcc/ffcc_menus.cpp) are whole-screen menus drawn into a quarter: only what the GPU is told
+// changes, the game keeps reading back its own numbers. 4 and up: nowhere.
+static int g_quarter = -1;
+static void QuarterViewport(float& l, float& t, float& w, float& h) {
+    if (g_quarter < 0) return;
+    l = l / 2 + (g_quarter & 1 ? 320.0f : 0.0f); t = t / 2 + (g_quarter & 2 ? 224.0f : 0.0f); w /= 2; h /= 2;
+}
+static void QuarterScissor(uint32_t& l, uint32_t& t, uint32_t& w, uint32_t& h) {
+    if (g_quarter < 0) return;
+    if (g_quarter > 3) { l = t = 0; w = h = 1; return; }
+    const uint32_t r = std::min(l + w, 640u), b = std::min(t + h, 448u);
+    l = std::min(l, 640u); t = std::min(t, 448u);
+    w = std::max((r + 1) / 2 - l / 2, 1u); h = std::max((b + 1) / 2 - t / 2, 1u);
+    l = l / 2 + (g_quarter & 1 ? 320u : 0u); t = t / 2 + (g_quarter & 2 ? 224u : 0u);
+}
+#else
+static void QuarterViewport(float&, float&, float&, float&) {}
+static void QuarterScissor(uint32_t&, uint32_t&, uint32_t&, uint32_t&) {}
+#endif
+
 // Viewport and scissor go to aurora in guest EFB coordinates, mapped to the active render target
 // exactly once inside gx::map_logical_viewport/map_logical_scissor. A prior VI origin/scale
 // transform double-transformed menu viewports and broke 640x480 overscan, so it was removed.
 extern "C" void GX__SetViewportJitter_80173378(float l, float t, float w, float h, float nz, float fz, uint32_t f) {
     g_viewportState[0]=l; g_viewportState[1]=t; g_viewportState[2]=w; g_viewportState[3]=h; g_viewportState[4]=nz; g_viewportState[5]=fz;
+    QuarterViewport(l, t, w, h);
     GXSetViewportJitter(l, t, w, h, nz, fz, f);
 }
 PPC_NATIVE_OVERRIDE_VOID(80173378, GX__SetViewportJitter_80173378, (float l, float t, float w, float h, float nz, float fz, uint32_t f), (l, t, w, h, nz, fz, f));
 
 extern "C" void GX__SetViewport_801733b4(float l, float t, float w, float h, float nz, float fz) {
     g_viewportState[0]=l; g_viewportState[1]=t; g_viewportState[2]=w; g_viewportState[3]=h; g_viewportState[4]=nz; g_viewportState[5]=fz;
+    QuarterViewport(l, t, w, h);
     GXSetViewport(l, t, w, h, nz, fz);
 }
 PPC_NATIVE_OVERRIDE_VOID(801733b4, GX__SetViewport_801733b4, (float l, float t, float w, float h, float nz, float fz), (l, t, w, h, nz, fz));
@@ -106,9 +129,18 @@ extern "C" void GX__SetScissor_80173430(uint32_t l, uint32_t t, uint32_t w, uint
     // No viewport replay here: aurora recomputes viewport and scissor together
     // on every scissor change (set_logical_scissor -> apply_logical_render_state),
     // so re-issuing the current viewport would be duplicate work.
+    QuarterScissor(l, t, w, h);
     GXSetScissor(l, t, w, h);
 }
 PPC_NATIVE_OVERRIDE_VOID(80173430, GX__SetScissor_80173430, (uint32_t l, uint32_t t, uint32_t w, uint32_t h), (l, t, w, h));
+
+#if defined(RECOMP_PROJECT_FFCC)
+void FfccSetQuarter(int quarter) {
+    g_quarter = quarter;
+    GX__SetViewport_801733b4(0, 0, 640, 448, 0, 1);
+    GX__SetScissor_80173430(0, 0, 640, 448);
+}
+#endif
 
 // ============================================================================
 // Projection

@@ -231,7 +231,7 @@ Json WriteActor(const Actor& a) {
     j.Add(a.motion);
     for (const float v : {float(a.motionOf), float(a.motionFlags), a.frame * 100, float(a.weapon), float(a.weaponVariant), float(a.shield)})
         j.Add(int64_t(std::llround(v)));
-    j.Add(int64_t(a.parts)); j.Add(a.hp); j.Add(a.maxHp); j.Add(a.name);
+    j.Add(int64_t(a.parts)); j.Add(a.hp); j.Add(a.maxHp); j.Add(a.name); j.Add(int(a.menu));
     return j;
 }
 bool ReadActor(const Json& j, Actor& a) {
@@ -247,6 +247,7 @@ bool ReadActor(const Json& j, Actor& a) {
     a.weapon = int(number(12, 0, 999)); a.weaponVariant = int(number(13, 0, 9)); a.shield = int(number(14, 0, 999));
     a.parts = uint32_t(number(15, 0, 0xFFFFFFFFll)); a.hp = int(number(16, 0, 999)); a.maxHp = int(number(17, 0, 999));
     for (const char c : v[18].Text()) if (a.name.size() < 7 && uint8_t(c) >= 0x20) a.name += c;
+    a.menu = v.size() > 19 && v[19].Int() != 0;
     if (a.motion.size() > 15) return false;
     for (const char c : a.motion) if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;   // part of a file name
     return a.model > 0;
