@@ -37,7 +37,8 @@ Known limits:
 
 - The PAL game renders one frame per two retraces (25 frames per second, as on hardware); the
   handheld screens follow that rate.
-- Pausing shows the client's PAUSE card, as on hardware; the client menus are used during play.
+- Pausing shows the client's PAUSE card, as on hardware; the client menus are used during play. Any player on this PC can
+  pause and go on. With friends of the caravan in the same place the game cannot be paused.
 - Some rendering issues remain (see the journal in the workspace repository, not part of this tree).
 
 ## Requirements
@@ -99,11 +100,26 @@ empty file named `portable.txt` sits next to `WiiCompiled.exe`, in which case ev
 type nul > build-ffcc\portable.txt
 ```
 
+### First start, and moving the game to another PC
+
+Without a disc folder the game looks for a `.iso`/`.gcm` of the PAL disc beside `WiiCompiled.exe`, or asks for one, and
+unpacks it into a `game` folder next to the program. The image is only read and can be moved away afterwards. No Python or
+other tools are needed for this step; compressed images (RVZ, GCZ, CISO) have to be converted to ISO first (Dolphin can).
+
+`python scripts/ffcc/package.py build-ffcc <empty folder>` puts the program, its libraries, `servers.txt` and `portable.txt`
+together, without any disc files, settings or saves. The folder can be copied to another PC before or after the first start:
+settings, characters and saves are in `UserData`, the unpacked disc in `game`. The program itself is translated from the
+code on the disc, so a finished build is not free of the game's own work: whoever wants to stay clear of that builds it from
+their own disc with the steps above.
+
+`servers.txt` beside the program lists the online servers that come with it, one `name = address` per line. The game never
+writes to it. Servers a player adds are kept in `UserData/online/servers.json`.
+
 Then edit `build-ffcc/UserData/Config.toml` (created on first start, or write it yourself):
 
 ```toml
 [paths]
-dvd_root = "<disc folder from the extract step>"
+dvd_root = "<disc folder from the extract step>"   # may be left out: the game folder beside the program
 
 [gba]
 # Players on emulated handheld clients (1-4): ports 1..n. Default 2.
@@ -131,6 +147,7 @@ All optional; the config file covers normal use.
 | `WIICOMPILED_WATCH=0xADDR,...` | Log writes to guest addresses. |
 | `WIICOMPILED_STATS=1`, `FFCC_DEBUG_LOGS=1` | Extra runtime statistics and debug logging. |
 | `WIICOMPILED_AUDIO_DUMP`, `WIICOMPILED_AX_VOLWB` | Audio debugging. |
+| `WIICOMPILED_HOME=<folder>` | Use `<folder>/UserData` and `<folder>/servers.txt` instead of those beside the program (several games at a time). |
 | `WIICOMPILED_PAD_FILE`, `WIICOMPILED_SHOT_DIR`, `WIICOMPILED_NO_POPUP`, `WIICOMPILED_FAIL_FAST` | Automation: scripted pad input, frame captures, no dialogs, fail fast. |
 
 ## Adapting the runtime to another game

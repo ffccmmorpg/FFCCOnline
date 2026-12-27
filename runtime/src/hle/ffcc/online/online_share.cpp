@@ -323,7 +323,7 @@ void FoundByFriend(CpuContext* ctx, const std::string& key) {
     g_artifacts.erase(it);
     const uint32_t player = Player(0);
     if (!player) return;
-    Call(ctx, 0x800A1F08, {Mem::Read32(player + kWorkOf), uint32_t(item), Scratch() + 0x5600});
+    Call(ctx, 0x800A1BE8, {Mem::Read32(player + kWorkOf), uint32_t(item), Scratch() + 0x5600});
     RT_LOG(RT_TAG_OS) << "online: a friend found artifact " << item << std::endl;
 }
 
@@ -495,7 +495,7 @@ void LootFrame(const Scene& around) {
     for (auto it = g_loot.begin(); it != g_loot.end();) {
         Loot& l = it->second;
         if (g_now - l.born < 5) { l.id = Mem::Read16(it->first + kId); ++it; continue; }       // still being made
-        if (!Alive(it->first) || Mem::Read16(it->first + kId) != l.id) { Note("loot " + l.key + " is gone"); it = g_loot.erase(it); } else ++it;
+        if (!Alive(it->first) || Mem::Read16(it->first + kId) != l.id) { Note("loot " + l.key + " is gone: " + std::to_string(l.mode) + "/" + std::to_string(l.item) + (Alive(it->first) ? " id" : " dead") + " after " + std::to_string(g_now - l.born)); it = g_loot.erase(it); } else ++it;
     }
     for (auto it = g_grabs.begin(); it != g_grabs.end();) if (g_now - it->second.when > 500) it = g_grabs.erase(it); else ++it;
     if (g_host != g_me) { g_lootTo = 0; return; }
@@ -910,7 +910,7 @@ void ShareTest(CpuContext* ctx) {
                 RT_LOG(RT_TAG_OS) << "test:   grabs " << first->key << std::endl;
                 Mem::Write32(at + kOwner, p);
                 Call(ctx, 0x80127838, {at, 0xE, 0, 0});
-                if (mode == 2) Call(ctx, 0x800A1B5C, {work, uint32_t(item)}); else Call(ctx, 0x800A1F08, {work, uint32_t(item), slot});
+                if (mode == 2) Call(ctx, 0x800A1B5C, {work, uint32_t(item)}); else Call(ctx, item >= 0x9F && item <= 0xFF ? 0x800A1BE8 : 0x800A1F08, {work, uint32_t(item), slot});
             }
         }
         if (what == "fill" && in >> n && n >= 0 && n < 64) if (const uint32_t o = Mem::Read32(kMonsters + uint32_t(n) * 4); Valid(o) && Alive(o)) {       // 50 gil and two items
