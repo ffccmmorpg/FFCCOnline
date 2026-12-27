@@ -925,6 +925,7 @@ void ShareTest(CpuContext* ctx) {
             for (const uint32_t item : {390u, 391u, 380u}) Call(ctx, 0x800A0628, {work, 1, item, 0, 0, 0, 0, 0});
             Call(ctx, 0x800A0628, {work, 2, 33560579, 1572876, 0, 0, 0, 0}); Call(ctx, 0x800A0628, {work, uint32_t(x), 0, 0, 0, 0, 0, 0});
         }
+        if (what == "goal" && in >> n >> x && n >= 0 && n < 4) if (const uint32_t work = Mem::Read32(0x8021EEC0u + 0xC5C0u + uint32_t(n) * 4); Valid(work)) Mem::Write8(work + 0xBA4, uint8_t(x));
         if (what == "ground") Ground(ctx, file);
         if (what == "map" && in >> n) { MapTest(n); }
         if (what == "face" && in >> x) { PutF(p + kTurnGoal, x); PutF(p + kTurnAt, x); }

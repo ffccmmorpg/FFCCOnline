@@ -384,6 +384,7 @@ extern "C" void online_windowopen_8009b5fc(CpuContext* ctx) {
     const uint32_t window = ctx->gpr[3], text = ctx->gpr[4];
     const int flags = int(ctx->gpr[7]), buttons = int(ctx->gpr[8]), face = int(ctx->gpr[9]), name = int(ctx->gpr[10]);
     if (const uint32_t index = Mem::Read32(window + kIndex); index < uint32_t(kWindowCount)) Closed(g_windows[index]);
+    ctx->gpr[7] &= ~0x2000u;                               // a picture of a handheld beside the text
     func_8009B5FC(ctx);
     Opened(window, text, flags, buttons, face, name);
 }

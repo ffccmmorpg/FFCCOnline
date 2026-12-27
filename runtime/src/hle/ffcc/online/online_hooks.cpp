@@ -128,7 +128,10 @@ void GoTo() {
     if (g_loaded && !now.empty() && now.find("_") != std::string::npos && now.rfind("farewell", 0) != 0) wait = -1;     // a friend took us along
     if (!scene || !g_loaded || g_newcomers || wait < 0 || (now != "farewell_0" && (now != "world" || ++wait < (after ? std::atoi(after) : 50)))) return;
     wait = -1;
-    Travel(scene);
+    if (!std::getenv("WIICOMPILED_ONLINE_GOTO_FRONT")) { Travel(scene); return; }
+    ::Memory::Write32(ScriptVariable(59), 0);                   // by the front door: its opening included
+    ::Memory::Write32(ScriptVariable(60), 0);
+    Load(scene);
 }
 
 // "Join your friends": from the world map straight to their scene, and after them if they have moved on meanwhile.

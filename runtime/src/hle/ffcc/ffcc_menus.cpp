@@ -234,6 +234,23 @@ May MayOpen(uint32_t i) {
     return ready ? May::Yes : May::Refused;
 }
 
+// In a dungeon everybody has a goal of their own that earns extra points; the handheld kept it from the others.
+std::string Goal(uint32_t i) {
+    if (Mem::Read8(kOnePlayer) != 0 || int16_t(Mem::Read16(kGame + 8 + 0x13CC)) >= 0xE) return "";
+    const uint32_t names = Mem::Read32(kGame + 0xCC38 + 0x14D4 + 0x6C + 7 * 12 + 4);
+    if (!Ram(names)) return "";
+    std::string out;
+    for (uint32_t half = 0; half < 2; ++half) {
+        const uint32_t text = Mem::Read32(names + (Mem::Read8(g_players[i].work + 0xBA4) * 2u + half) * 4);
+        if (!Ram(text)) return "";
+        if (half && !out.empty()) out += ": ";
+        const size_t before = out.size();
+        for (uint32_t n = 0; n < 60; ++n) if (const char c = char(Mem::Read8(text + n))) out += c >= 32 ? c : ' '; else break;
+        if (half && out.size() == before) return "";              // none given yet
+    }
+    return out;
+}
+
 uint32_t Pad(uint32_t i) { return kPads + i * kPadSize; }
 void SwallowPress(uint32_t i, uint16_t buttons) {
     for (const uint32_t pad : {Pad(i), Pad(4)}) for (const uint32_t at : {4u, 0x10u}) Mem::Write16(pad + at, uint16_t(Mem::Read16(pad + at) & ~buttons));
@@ -363,11 +380,13 @@ void Draw(CpuContext* ctx) {
         const float x = i & 1 ? 320.f : 0.f, y = i & 2 ? 224.f : 0.f;
         for (const auto& [ex, ey, ew, eh] : {std::array{x, y, 320.f, 2.f}, std::array{x, y + 222, 320.f, 2.f}, std::array{x, y, 2.f, 224.f}, std::array{x + 318, y, 2.f, 224.f}})
             paint.Image(-1, ex, ey, ew, eh, 0, 0, 1, 1, 1, rgb);
-        const std::string label = "P" + std::to_string(i + 1) + "  " + name;
+        const std::string label = "P" + std::to_string(i + 1) + "  " + name, goal = Goal(i);
         paint.Text(-200, -200, " ", kCream, 0.6f);         // the menu leaves its font in another mode; measure in ours
         const float w = paint.Width(label, 0.6f) + 16;
-        paint.Image(-1, x + 160 - w / 2, y + 207, w, 15, 0, 0, 1, 1, 0.85f, rgb);
-        paint.Centered(x + 160, y + 206, label, kCream, 0.6f);
+        const float at = goal.empty() ? x + 160 - w / 2 : x + 2;
+        paint.Image(-1, at, y + 207, w, 15, 0, 0, 1, 1, 0.85f, rgb);
+        paint.Centered(at + w / 2, y + 206, label, kCream, 0.6f);
+        if (!goal.empty()) paint.Text(at + w + 6, y + 207, goal, kGold, std::min(0.55f, 0.55f * (310 - w) / std::max(1.0f, paint.Width(goal, 0.55f))));
     }
     *ctx = *registers;
 }
@@ -402,7 +421,9 @@ uint32_t menus_SetCtrlMode(uint32_t, uint32_t port, uint32_t mode) {
 }
 uint32_t menus_ChgCtrlMode(uint32_t, uint32_t port) {
     if (g_current >= 0 || OnePlayer() || port > 3) return 0;
-    if (FfccMenus::Open(port)) Unwant(port); else Want(port);
+    // Only a level's opening asks for this: it hands everybody the handheld to get ready. Now each opens a menu if they
+    // like, so the game does not stop in the middle of the scene.
+    if (FfccMenus::Open(port)) Unwant(port);
     return 0;
 }
 uint32_t menus_SetOpenMenu(uint32_t, uint32_t port, uint32_t menu) {
@@ -482,5 +503,47 @@ REGISTER_NATIVE_FUNCTION_AS(0x80052100, menus_leaveshop_80052100, "menus_leavesh
 REGISTER_NATIVE_FUNCTION_AS(0x80149E5C, menus_calc_80149E5C, "menus_calc_80149E5C");
 REGISTER_NATIVE_FUNCTION_AS(0x80149534, menus_draw_80149534, "menus_draw_80149534");
 REGISTER_NATIVE_FUNCTION_AS(0x80096800, menus_mode_80096800, "menus_mode_80096800");
+
+// ---- what the game says about handhelds
+extern "C" void func_8009B168(CpuContext* ctx);   // CMes::Set
+extern "C" void func_80098C90(CpuContext* ctx);   // CMes::Draw
+extern "C" void func_80179328(CpuContext* ctx);   // CMenuPcs::CalcOptionMenu
+extern "C" void func_8017698C(CpuContext* ctx);   // CMenuPcs::DrawOptionMenu
+extern "C" void words_set_8009B168(CpuContext* ctx) {
+    static const std::pair<std::string, std::string> other[] = {         // as long as the original: the text carries codes and is measured
+        {"SELECT", "START "}, {"accessing your Game Boy Advance", "accessing your personal mailbox"}, {"to your Game Boy Advance", "to your main menu screen"},
+    };
+    if (const uint32_t text = ctx->gpr[4]; Ram(text)) {
+        std::string words;
+        for (uint32_t i = 0; i < 1500; ++i) if (const char c = char(Mem::Read8(text + i))) words += c; else break;
+        for (const auto& [from, to] : other)
+            for (size_t at = 0; (at = words.find(from, at)) != std::string::npos; at += from.size())
+                for (size_t i = 0; i < to.size(); ++i) Mem::Write8(text + uint32_t(at + i), uint8_t(to[i]));
+    }
+    func_8009B168(ctx);
+}
+extern "C" void words_draw_80098C90(CpuContext* ctx) {                   // pictures of a controller's buttons, not a handheld's
+    const uint8_t one = Mem::Read8(kOnePlayer);
+    Mem::Write8(kOnePlayer, 1);
+    func_80098C90(ctx);
+    Mem::Write8(kOnePlayer, one);
+}
+extern "C" void options_calc_80179328(CpuContext* ctx) {                 // the fifth option was the handhelds' colours
+    constexpr uint32_t row = kMenuPcs + 0x8E;
+    const uint8_t before = Mem::Read8(row);
+    func_80179328(ctx);
+    if (Mem::Read8(row) == 4) Mem::Write8(row, before == 0 ? 3 : 0);
+}
+extern "C" void options_draw_8017698C(CpuContext* ctx) {
+    static const uint32_t nothing = Scratch() + 0x5800;
+    Mem::Write8(nothing, 0);
+    const uint32_t name = 0x80215A48u + (Mem::Read8(kGame + 8 + 6) - 1u) * 80 + 6 * 4;
+    Mem::Write32(name, nothing);
+    func_8017698C(ctx);
+}
+REGISTER_NATIVE_FUNCTION_AS(0x8009B168, words_set_8009B168, "words_set_8009B168");
+REGISTER_NATIVE_FUNCTION_AS(0x80098C90, words_draw_80098C90, "words_draw_80098C90");
+REGISTER_NATIVE_FUNCTION_AS(0x80179328, options_calc_80179328, "options_calc_80179328");
+REGISTER_NATIVE_FUNCTION_AS(0x8017698C, options_draw_8017698C, "options_draw_8017698C");
 
 #endif // RECOMP_PROJECT_FFCC
