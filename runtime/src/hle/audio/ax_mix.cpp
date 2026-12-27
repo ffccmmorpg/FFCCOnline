@@ -1760,19 +1760,27 @@ void InitForAXOut(CpuContext* ctx) {
     Memory::Write32(g_axTaskPtr + 0x2cu, kAxResumeCallback);
     Memory::Write32(g_axTaskPtr + 0x30u, kAxDoneCallback);
     Memory::Write32(g_axTaskPtr + 0x34u, kAxRequestCallback);
+#if !defined(RECOMP_PROJECT_FFCC)   // Mario Kart's DSP vectors
     if (ctx) {
         const uint32_t r13 = ctx->gpr[13];
         Memory::Write32(g_axTaskPtr + 0x10u, Memory::Read16(r13 - 0x73fcu));
         Memory::Write16(g_axTaskPtr + 0x24u, Memory::Read16(r13 - 0x7400u));
         Memory::Write16(g_axTaskPtr + 0x26u, Memory::Read16(r13 - 0x73feu));
     }
+#endif
     Instance().ConfigureFromTask(g_axTaskPtr);
     LinkSingleDspTask(g_axTaskPtr);
+#if defined(RECOMP_PROJECT_FFCC)
+    // Mario Kart's offsets land on the 0.5 that scales every projected map shadow here.
+    Memory::Write32(GuestAddr::AxDspInitFlag, 1);
+    Memory::Write32(GuestAddr::AxDspDoneFlag, 0);
+#else
     if (ctx) {
         const uint32_t r13 = ctx->gpr[13];
         Memory::Write32(r13 - 0x66d8u, 1);
         Memory::Write32(r13 - 0x66dcu, 0);
     }
+#endif
 }
 
 void Stop() {

@@ -27,6 +27,8 @@ inline constexpr uint32_t DspFirstTask          = 0x8032F2D8u;  // __DSP_first_t
 inline constexpr uint32_t DspRunningTask        = 0x8032F2D4u;  // __DSP_last_task
 // --- AX (AXOut.c / DSPCode.c) ---
 inline constexpr uint32_t AxDspTask             = 0x80310860u;  // __AXDSPTask (DSPTaskInfo)
+inline constexpr uint32_t AxDspInitFlag         = 0x8032F254u;  // __AXDSPInitFlag
+inline constexpr uint32_t AxDspDoneFlag         = 0x8032F258u;  // __AXDSPDoneFlag
 inline constexpr uint32_t AxIramMmem            = 0x80219840u;  // axDspSlave (IRAM ucode image)
 inline constexpr uint32_t AxDramMmem            = 0x803108B0u;  // __AXDramImage
 inline constexpr uint32_t AxInitCallback        = 0x801928A4u;  // __AXDSPInitCallback
