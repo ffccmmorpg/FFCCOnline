@@ -21,7 +21,7 @@ continues the one the caravan is at; everybody in the caravan then gets the new 
 Travellers send "at" (their scene and what their characters look like right now) and "tell" (something that just
 happened) without waiting for an answer. Everyone in the same scene gets a "seen" notice about twelve times a second.
 """
-import argparse, asyncio, base64, binascii, hashlib, hmac, json, re, secrets, time
+import argparse, asyncio, base64, binascii, hashlib, hmac, ipaddress, json, math, re, secrets, time
 
 PROTO = 2
 MAX_LINE = 256 * 1024
@@ -30,11 +30,13 @@ MAX_MEMBERS = 64
 MAX_HISTORY = 1000       # stamps of earlier saves in a copy
 HOLD = 600               # seconds a caravan stays here after its last member has gone
 IDLE_SECONDS = 25          # clients ping every 8 s; a silent one must not keep the monsters frozen for its friends
-BUILD = "4"
+BUILD = "5"
 TICK = 0.08
 MAX_AT = 2048             # bytes of one "at"
 HOST_GRACE = 15           # seconds: a leader who comes later than this does not take over an area
 MAX_TELL = 16 * 1024
+MAX_DEPTH = 8             # lists within lists that are passed on; the clients read 16 deep
+GOODBYE = 5               # seconds a closing connection has to take in what is waiting for it
 CROWD = 16                # characters who see each other in one place; more are split into groups
 PER_HOST = 16             # connections from one address, so that nobody can take every place
 NEW_PER_HOST = 60         # caravans one address may open in an hour
@@ -63,6 +65,44 @@ def hexed(value, size, what):
     if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{%d}" % (size * 2), value):
         raise Refused(f"{what} is not valid.")
     return value
+
+
+def finite(digits):
+    value = float(digits)
+    if not math.isfinite(value):
+        raise ValueError("not a number")
+    return value
+
+
+def refuse(word):
+    raise ValueError(word)
+
+
+def read(line):
+    """One message. NaN, Infinity and 1e999 are not JSON to anybody but Python, so they must not be passed on."""
+    return json.loads(line, parse_float=finite, parse_constant=refuse)
+
+
+def passable(value, depth=MAX_DEPTH):
+    """Whether everybody's client can read this; what players tell each other is passed on as it is."""
+    if isinstance(value, (list, dict)):
+        if depth == 0:
+            return False
+        if isinstance(value, dict):
+            return all(passable(v, depth - 1) for v in value.values())
+        return all(passable(v, depth - 1) for v in value)
+    return not isinstance(value, int) or abs(value) < 1 << 53
+
+
+def network(host):
+    """The address that limits count: a whole /64 for IPv6, which one person has to themselves."""
+    try:
+        ip = ipaddress.ip_address(host.split("%")[0])
+    except ValueError:
+        return host
+    if ip.version == 6 and ip.ipv4_mapped:
+        return str(ip.ipv4_mapped)
+    return host if ip.version == 4 or ip.is_loopback else str(ipaddress.ip_network((ip, 64), strict=False))
 
 
 def on_map(area):
@@ -120,7 +160,7 @@ def clean(m):
 class Client:
     def __init__(self, writer):
         self.writer = writer
-        self.host = (writer.get_extra_info("peername") or ("?",))[0]
+        self.host = network((writer.get_extra_info("peername") or ("?",))[0])
         self.caravan = None      # its door, once joined
         self.uid = None
         self.name = None
@@ -134,8 +174,15 @@ class Client:
 
     def send_text(self, line):
         # Positions are worthless once late: skip them for a client that cannot keep up.
-        if not self.writer.is_closing() and self.writer.transport.get_write_buffer_size() < 64 * 1024:
-            self.writer.write(line.encode())
+        if self.writer.is_closing() or self.writer.transport.get_write_buffer_size() >= 64 * 1024:
+            return False
+        self.writer.write(line.encode())
+        return True
+
+    def close(self):
+        """Say goodbye; whoever does not listen any more is cut off, with all that was waiting for them."""
+        self.writer.close()
+        asyncio.get_running_loop().call_later(GOODBYE, self.writer.transport.abort)
 
     def send(self, message):
         if not self.writer.is_closing():
@@ -282,7 +329,7 @@ class Server:
             if other.uid == who["uid"] and other is not client:   # a dropped connection that has not timed out yet
                 other.send({"ev": "bye", "why": "This character joined from somewhere else."})
                 self.leave(other)
-                other.writer.close()
+                other.close()
         self.leave(client)
         if known is None:
             copy["members"].append(known := {})
@@ -346,6 +393,9 @@ class Server:
         area, people = m.get("a"), m.get("p")
         if not isinstance(area, str) or len(area) > 32 or not isinstance(people, list) or len(people) > 4:
             return None
+        if type(m.get("t")) is not int or not passable(m["t"]) or not passable(people):
+            return None
+        people = people[:max(1, CROWD - sum(c.size for c in self.travelling[cid] if c is not client))]
         if not area or area != client.area:
             moved = area.split("/")[0] != client.area.split("/")[0]
             client.area, client.since, client.saw = area, time.monotonic(), ""
@@ -359,7 +409,7 @@ class Server:
     def op_tell(self, client, m):
         """Something that happened, for everybody of the same caravan in the same scene."""
         what = m.get("m")
-        if client.caravan and client.area and isinstance(what, dict) and len(json.dumps(what)) <= MAX_TELL:
+        if client.caravan and client.area and isinstance(what, dict) and passable(what) and len(json.dumps(what)) <= MAX_TELL:
             for c in self.online(client.caravan):
                 if c is not client and c.area == client.area:
                     c.send({"ev": "told", "from": client.id, "m": what})
@@ -430,9 +480,8 @@ class Server:
                 host = hosts[c.caravan]
                 line = '{"ev":"seen","a":%s,"me":"%s","host":"%s","hn":%s,"n":%d,"p":[%s]}\n' % (
                     json.dumps(area), c.id, host.id, json.dumps(host.name), len(here[c.caravan]), others)
-                if line != c.saw:
+                if line != c.saw and c.send_text(line):
                     c.saw = line
-                    c.send_text(line)
 
     async def run(self):
         while True:
@@ -460,7 +509,7 @@ class Server:
                 if not line:
                     break
                 try:
-                    message = json.loads(line)
+                    message = read(line)
                     handler = getattr(self, "op_" + message["op"]) if re.fullmatch("[a-z]+", message["op"]) else None
                 except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
                     break                     # not one of our clients
@@ -474,7 +523,7 @@ class Server:
                 if "n" in message:
                     reply["n"] = message["n"]
                 client.send(reply)
-                await writer.drain()
+                await asyncio.wait_for(writer.drain(), IDLE_SECONDS)
         except (asyncio.TimeoutError, ConnectionError, ValueError, asyncio.LimitOverrunError):
             pass
         except Exception as e:                # one bad request must not take the server down
@@ -482,7 +531,7 @@ class Server:
         finally:
             self.clients.discard(client)
             self.leave(client)
-            writer.close()
+            client.close()
 
 
 def log(line):

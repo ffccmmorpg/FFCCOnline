@@ -24,6 +24,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <io.h>
 #include "runtime_config.h"
 using Socket = SOCKET;
 static constexpr Socket kNoSocket = INVALID_SOCKET;
@@ -81,15 +82,27 @@ std::vector<uint8_t> ReadAll(const fs::path& p) {
 bool WriteAll(const fs::path& p, const void* data, size_t size) {
     fs::path tmp = p;
     tmp += ".new";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        f.write(static_cast<const char*>(data), std::streamsize(size));
-        f.flush();
-        if (!f) return false;
-    }
+#ifdef _WIN32
+    FILE* const f = _wfopen(tmp.c_str(), L"wb");
+#else
+    FILE* const f = std::fopen(tmp.c_str(), "wb");
+#endif
+    if (!f) return false;
+    bool good = std::fwrite(data, 1, size, f) == size && std::fflush(f) == 0;
+#ifdef _WIN32
+    good = good && _commit(_fileno(f)) == 0;                  // really on the disk before it takes the old one's place
+#else
+    good = good && fsync(fileno(f)) == 0;
+#endif
+    good = std::fclose(f) == 0 && good;
     std::error_code ec;
-    fs::rename(tmp, p, ec);
-    return !ec;
+    if (!good) { fs::remove(tmp, ec); return false; }
+    for (int i = 0; i < 6; ++i) {                             // a virus scanner may hold the old one for a moment
+        fs::rename(tmp, p, ec);
+        if (!ec) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return false;
 }
 
 bool ReadJson(const fs::path& p, Json& out) {
@@ -185,8 +198,7 @@ public:
                 const std::string line = m_in.substr(0, nl);
                 m_in.erase(0, nl + 1);
                 if (Json::Parse(line, out) && out.IsObject()) return 1;
-                Close();
-                return -1;
+                continue;                                    // not for us; the next one may be
             }
             if (!Open() || m_in.size() > 4u * 1024 * 1024) { Close(); return -1; }
             const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now()).count();
@@ -226,19 +238,22 @@ std::vector<Member> ReadMembers(const Json& j) {
 }
 
 // ---- the caravans on this PC. A copy is what the server calls one: name, crest, password key, members and progress.
-constexpr size_t kMaxHistory = 1000;          // as the server's MAX_HISTORY
+constexpr size_t kMaxHistory = 1000, kMaxSave = 64 * 1024, kMaxMembers = 64;          // as the server's
 fs::path CopyFile(const std::string& id) { return Folder() / "caravans" / (id + ".json"); }
 fs::path UnsentFile(const std::string& id) { return Folder() / "caravans" / (id + ".unsent"); }
 bool GoodId(const std::string& id) { return id.size() == 32 && SafeId(id); }
 bool GoodStamp(const std::string& s) { return s.size() == 16 && SafeId(s); }
 
-bool ReadCopy(const std::string& id, Json& copy) {
-    // Progress that never reached the server is still the newest there is.
-    Json unsent;
-    std::error_code ec;
-    if (!GoodId(id)) return false;
-    if (ReadJson(UnsentFile(id), unsent) && unsent["id"].Text() == id) fs::rename(UnsentFile(id), CopyFile(id), ec);
-    return ReadJson(CopyFile(id), copy) && copy["id"].Text() == id && !copy["name"].Text().empty();
+// Whether this is a caravan at all. Nothing that a server sends reaches a file, or a file's name, without this.
+bool GoodCopy(const Json& c) {
+    const std::string stamp = c["stamp"].Text(), key = c["key"].Text(), salt = c["salt"].Text(), name = c["name"].Text();
+    const std::vector<Json>& history = c["history"].Items();
+    if (!GoodId(c["id"].Text()) || name.empty() || name.size() > 14 || history.size() > kMaxHistory || c["members"].Items().size() > kMaxMembers) return false;
+    if ((!key.empty() && (key.size() != 64 || !SafeId(key))) || (!salt.empty() && (salt.size() != 32 || !SafeId(salt)))) return false;
+    if (std::any_of(history.begin(), history.end(), [](const Json& h) { return !h.Text().empty() && !GoodStamp(h.Text()); })) return false;
+    std::vector<uint8_t> data;
+    if (c["data"].Text().size() > kMaxSave * 4 / 3 + 4 || !FromBase64(c["data"].Text(), data)) return false;
+    return stamp.empty() ? data.empty() : GoodStamp(stamp) && !data.empty();
 }
 Caravan FromCopy(const Json& copy) {
     Caravan c;
@@ -255,17 +270,53 @@ bool Follows(const Json& later, const Json& earlier) {
     const std::vector<Json>& h = later["history"].Items();
     return std::any_of(h.begin(), h.end(), [&](const Json& s) { return s.Text() == at; });
 }
-void PutAway(const Json& copy) {
-    if (copy["stamp"].Text().empty()) return;
-    WriteJson(Folder() / "caravans" / "backup" / (copy["id"].Text() + "-" + copy["stamp"].Text() + ".json"), copy);
+bool PutAway(const Json& copy) {
+    if (copy["stamp"].Text().empty()) return true;                       // nothing played yet
+    if (!GoodId(copy["id"].Text())) return false;
+    if (!GoodCopy(copy)) return WriteJson(Folder() / "caravans" / "backup" / (copy["id"].Text() + "-damaged.json"), copy);
+    return WriteJson(Folder() / "caravans" / "backup" / (copy["id"].Text() + "-" + copy["stamp"].Text() + ".json"), copy);
+}
+// Besides, the version that each day began with, for the last week of playing: whatever a server or a friend's PC sends,
+// it cannot take more than a day.
+void KeepDay(const Json& old) {
+    if (old["stamp"].Text().empty() || !GoodCopy(old)) return;
+    const std::time_t now = std::time(nullptr);
+    char day[16] = "";
+    if (const std::tm* const t = std::localtime(&now)) std::strftime(day, sizeof(day), "%Y%m%d", t);
+    const std::string begins = old["id"].Text() + "-day-";
+    const fs::path folder = Folder() / "caravans" / "backup", file = folder / (begins + day + ".json");
+    std::error_code ec;
+    if (fs::exists(file, ec) || !WriteJson(file, old)) return;
+    std::vector<fs::path> days;
+    for (const auto& e : fs::directory_iterator(folder, ec)) {
+        const fs::path name = e.path().filename();
+        if (name.native().size() == begins.size() + 13 && std::equal(begins.begin(), begins.end(), name.native().begin())) days.push_back(e.path());
+    }
+    std::sort(days.begin(), days.end());
+    for (size_t i = 0; i + 7 < days.size(); ++i) fs::remove(days[i], ec);
+}
+bool ReadCopy(const std::string& id, Json& copy) {
+    if (!GoodId(id)) return false;
+    Json unsent;
+    const bool known = ReadJson(CopyFile(id), copy) && copy["id"].Text() == id && !copy["name"].Text().empty();
+    if (!ReadJson(UnsentFile(id), unsent) || unsent["id"].Text() != id || !GoodCopy(unsent)) return known;
+    // Progress that never reached the server is still the newest there is, unless the caravan has gone on from it.
+    std::error_code ec;
+    if (known && copy["stamp"].Text() != unsent["stamp"].Text() && Follows(copy, unsent)) { fs::remove(UnsentFile(id), ec); return true; }
+    if (known && !Follows(unsent, copy) && !PutAway(copy)) { copy = unsent; return true; }
+    if (WriteJson(CopyFile(id), unsent)) fs::remove(UnsentFile(id), ec);
+    copy = unsent;
+    return true;
 }
 // The newest version of a caravan becomes this PC's; what it does not continue is not thrown away.
 bool Keep(Json& copy) {
     Json old;
     const std::string id = copy["id"].Text();
-    if (!GoodId(id)) return false;
+    if (!GoodCopy(copy)) return false;
     if (ReadJson(CopyFile(id), old)) {
-        if (!Follows(copy, old)) PutAway(old);
+        const bool other = old["stamp"].Text() != copy["stamp"].Text();
+        if (!Follows(copy, old) || (!other && old["data"].Text() != copy["data"].Text())) { if (!PutAway(old)) return false; }
+        else if (other) KeepDay(old);
         if (copy["prizes"].IsNull() && !old["prizes"].IsNull()) copy.Set("prizes", old["prizes"].Int());        // an older server leaves it out
     }
     return WriteJson(CopyFile(id), copy);
@@ -310,10 +361,14 @@ struct Session {
     std::thread thread;
     bool stop = false;
 
-    // Only the session thread touches these.
+    // Only the session thread touches these. It changes caravanId and held, and the caravan's files, under `files`: the
+    // game thread stores progress itself (StoreProgress). Never take `lock` first and then `files`.
+    std::mutex files;
     Line line;
     std::string address, caravanId, door;
     Json held;                        // this PC's version of the joined caravan
+    Json pending;                     // under `files`: stored, but not with the server yet
+    bool pendingAway = false;         // some of that was played while cut off
     Json theirs;                      // the version that is open on the server, while the player chooses
     Character who;
     bool out = false;                 // this player is travelling with the caravan
@@ -323,6 +378,11 @@ struct Session {
     std::deque<Json> tells;           // under the lock
     std::vector<Told> told;           // under the lock
     Clock::time_point lastPing{}, retryAt{};
+    Clock::time_point heard{};        // under the lock: when the server last said something
+
+    void Hold(Json copy) { std::lock_guard g(files); held = std::move(copy); }
+    bool KeepHeld() { std::lock_guard g(files); return Keep(held); }
+    void Heard() { std::lock_guard g(lock); heard = Clock::now(); }
 
     ~Session() { { std::lock_guard g(lock); stop = true; } wake.notify_all(); if (thread.joinable()) thread.join(); }
 
@@ -334,12 +394,14 @@ struct Session {
     }
 
     void Notice(const Json& m) {
+        if (m["ev"].Text() == "progress") {
+            if (caravanId.empty() || m["copy"]["id"].Text() != caravanId || !GoodCopy(m["copy"])) return;
+            theirs = m["copy"];
+            if (out) { Hold(theirs); if (!KeepHeld()) Trouble("The caravan's new progress could not be saved to this PC!"); }      // everybody who travels has the newest version
+            return;
+        }
         std::lock_guard g(lock);
         if (m["ev"].Text() == "members") { view.members = ReadMembers(m["members"]); view.caravan = ReadCaravan(m["caravan"]); view.caravan.id = caravanId; }
-        if (m["ev"].Text() == "progress" && !caravanId.empty() && m["copy"]["id"].Text() == caravanId) {
-            theirs = m["copy"];
-            if (out) { held = theirs; Keep(held); }      // everybody who travels has the newest version
-        }
         if (m["ev"].Text() == "seen") {
             scene.area = m["a"].Text(); scene.me = m["me"].Text(); scene.host = m["host"].Text(); scene.caravan = door;
             scene.hostName = m["hn"].Text(); scene.friends = int(m["n"].Int(1));
@@ -353,8 +415,10 @@ struct Session {
             ++scene.serial;
         }
         if (m["ev"].Text() == "told" && told.size() < 1000) told.push_back({m["from"].Text(), std::make_shared<const Json>(m["m"])});
-        if (m["ev"].Text() == "bye") { view.joined = false; view.trouble = m["why"].Text(); caravanId.clear(); }
+        // Not back in by itself: that would throw the other one out. What is played from here on stays on this PC.
+        if (m["ev"].Text() == "bye") { view.joined = false; view.trouble = m["why"].Text().substr(0, 100); out = false; view.away = false; }
     }
+    void Trouble(const std::string& what) { std::lock_guard g(lock); view.trouble = what; }
 
     // Send a request and wait for its answer; notices that arrive in between are handled on the way.
     bool Ask(const Json& request, Json& reply) {
@@ -365,6 +429,7 @@ struct Session {
                 const int got = line.Receive(reply, 250);
                 if (got < 0) break;
                 if (got == 0) continue;
+                Heard();
                 if (reply["ev"].Text().empty()) return true;
                 Notice(reply);
             }
@@ -376,7 +441,7 @@ struct Session {
         return false;
     }
 
-    void Lost() { std::lock_guard g(lock); view.connected = false; tells.clear(); told.clear(); scene.others.clear(); ++scene.serial; }
+    void Lost() { std::lock_guard g(lock); view.connected = false; tells.clear(); told.clear(); { const uint64_t n = scene.serial; scene = Scene(); scene.serial = n + 1; } view.away = out; }
 
     // Bring this PC's version along (if there is one) and enter. Afterwards `theirs` is the version that is open.
     bool Join(const Character& c, const std::string& password, Result& r) {
@@ -403,8 +468,9 @@ struct Session {
         if (!reply["joined"].True()) { r.state = Result::NeedPassword; return false; }
         theirs = reply["copy"];
         const std::string id = theirs["id"].Text();
-        if (!GoodId(id) || DoorOf(id) != door || (member && id != caravanId)) { r.error = "The caravan is damaged."; line.Close(); Lost(); return false; }
-        caravanId = id; who = c;
+        if (!GoodCopy(theirs) || DoorOf(id) != door || (member && id != caravanId)) { r.error = "The caravan is damaged."; line.Close(); Lost(); return false; }
+        { std::lock_guard f(files); caravanId = id; }
+        who = c;
         std::lock_guard g(lock);
         view.joined = true;
         view.trouble.clear();
@@ -414,7 +480,7 @@ struct Session {
         return true;
     }
 
-    void Forget() { caravanId.clear(); door.clear(); held = theirs = Json(); }
+    void Forget() { std::lock_guard f(files); caravanId.clear(); door.clear(); held = theirs = pending = Json(); pendingAway = false; }
     bool OthersOut() { std::lock_guard g(lock); return view.caravan.party > 0; }
 
     // This PC's version instead of the one that is open, for everybody in the camp.
@@ -429,24 +495,36 @@ struct Session {
     // Send stored progress. Returns false when it must be tried again later.
     bool SendUnsent() {
         Json mine;
-        if (caravanId.empty() || !ReadJson(UnsentFile(caravanId), mine)) return true;
+        bool away = false;
+        { std::lock_guard f(files); mine = pending; away = pendingAway; }
+        if (caravanId.empty() || !mine.IsObject()) return true;
         Json reply;
         if (!Ask(Json().Set("op", "save").Set("stamp", mine["stamp"]).Set("history", mine["history"]).Set("year", mine["year"])
                        .Set("played", mine["played"]).Set("data", mine["data"]), reply)) return false;
-        std::error_code ec;
-        if (reply["ok"].True() && !reply["kept"].True()) {
-            // Somebody else leads: the world is theirs to store. This player's characters are saved here already.
-            fs::remove(UnsentFile(caravanId), ec);
-        } else {
+        bool safe = true, last = true;
+        const bool theirsNow = reply["ok"].True() && !reply["kept"].True();
+        {
+            std::lock_guard f(files);
+            // Somebody else leads: the world is theirs to store. This player's characters are saved here already, and what
+            // was played while cut off is put away.
+            if (theirsNow) safe = !away || PutAway(mine);
             // Taken in; or the caravan went on elsewhere, and the player chooses between the versions next time.
-            held = mine;
-            Keep(held);
-            fs::remove(UnsentFile(caravanId), ec);
+            else { held = mine; safe = Keep(held); }
+            last = pending["stamp"].Text() == mine["stamp"].Text();            // else the game has stored again meanwhile
+            if (last) {
+                std::error_code ec;
+                if (safe) fs::remove(UnsentFile(caravanId), ec);                // never the only copy
+                pending = Json(); pendingAway = false;
+            }
+        }
+        if (!theirsNow) {
             RT_LOG(RT_TAG_OS) << "online: caravan progress " << (reply["ok"].True() ? "stored" : "refused: " + reply["error"].Text()) << std::endl;
         }
         std::lock_guard g(lock);
-        view.unsent = 0;
-        if (!reply["ok"].True()) view.trouble = reply["error"].Text();
+        if (last) view.unsent = 0;
+        if (!safe) view.trouble = "The caravan's progress could not be saved to this PC!";
+        else if (!reply["ok"].True()) view.trouble = reply["error"].Text();
+        else if (theirsNow && away) view.trouble = "What you saved while cut off is put away in caravans/backup.";
         else if (reply["kept"].True()) { view.leader.clear(); ++view.stored; }
         else view.leader = reply["leader"].Text();
         return true;
@@ -457,7 +535,7 @@ struct Session {
     bool ComeBack() {
         Result r;
         if (!line.Dial(address) || !Join(who, "", r)) return false;
-        if (OthersOut()) { if (Follows(theirs, held)) { held = theirs; Keep(held); } }
+        if (OthersOut()) { if (Follows(theirs, held)) { Hold(theirs); KeepHeld(); } }
         else if (Follows(held, theirs) && held["stamp"].Text() != theirs["stamp"].Text() && !Replace(r)) return false;
         return SendUnsent();
     }
@@ -466,22 +544,22 @@ struct Session {
         Json m;
         if (line.Open()) {
             int got = 0;
-            while ((got = line.Receive(m, 0)) > 0) Notice(m);
+            for (int i = 0; i < 100 && (got = line.Receive(m, 0)) > 0; ++i) { Heard(); Notice(m); }
             Json at;
             std::deque<Json> send;
             { std::lock_guard g(lock); if (std::exchange(myselfNew, false)) at = myself; send.swap(tells); }
             for (const Json& t : send) if (got >= 0 && !line.Send(Json().Set("op", "tell").Set("m", t))) got = -1;     // first: they belong to where we still are
             if (got >= 0 && at.IsObject() && !line.Send(at)) got = -1;
             if (got < 0) Lost();
-            else if (Clock::now() - lastPing > std::chrono::seconds(8)) Ask(Json().Set("op", "ping"), m);
+            else if (Clock::now() - lastPing > std::chrono::seconds(out ? 3 : 8)) Ask(Json().Set("op", "ping"), m);
         } else if (out && !address.empty() && Clock::now() > retryAt) {
             // Dropped in the middle of a journey: get back in quietly, then send what is waiting.
             retryAt = Clock::now() + std::chrono::seconds(10);
             if (ComeBack()) {
-                { std::lock_guard g(lock); view.connected = true; }
+                { std::lock_guard g(lock); view.connected = true; view.away = false; heard = Clock::now(); }
                 Ask(Json().Set("op", "setout"), m);
                 RT_LOG(RT_TAG_OS) << "online: connected again" << std::endl;
-            }
+            } else line.Close();                             // refused, perhaps for now only: try again
         }
     }
 
@@ -590,6 +668,7 @@ void DeleteCharacter(const std::string& uid) {
 std::vector<Caravan> LoadCaravans() {
     std::vector<Caravan> out;
     std::error_code ec;
+    std::lock_guard f(Current().files);
     for (const auto& e : fs::directory_iterator(Folder() / "caravans", ec)) {
         Json copy;
         const std::string id = e.path().stem().string();
@@ -605,8 +684,8 @@ bool DeleteCaravan(const std::string& id) {
     fs::rename(CopyFile(id), Folder() / "caravans" / (id + ".deleted"), ec);
     return !ec;
 }
-std::string CardFolder(const std::string& caravanId) {
-    return SafeId(caravanId) ? (Folder() / ("card-" + caravanId)).string() : std::string();
+fs::path CardFolder(const std::string& caravanId) {
+    return SafeId(caravanId) ? Folder() / ("card-" + caravanId) : fs::path();
 }
 
 // ---------------------------------------------------------------- server status
@@ -638,7 +717,13 @@ void CheckServer(const std::string& address) {
 ServerStatus StatusOf(const std::string& address) { std::lock_guard g(g_statusLock); return g_status[address].status; }
 
 // ---------------------------------------------------------------- requests
-View Look() { Session& s = Current(); std::lock_guard g(s.lock); return s.view; }
+View Look() {
+    Session& s = Current();
+    std::lock_guard g(s.lock);
+    View v = s.view;
+    if (v.connected) v.silentMs = int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - s.heard).count());
+    return v;
+}
 Result Poll(const Pending& p) { Session& s = Current(); std::lock_guard g(s.lock); return p ? *p : Result{Result::Failed}; }
 
 static void List(Session& s, Result& r) {
@@ -661,6 +746,7 @@ Pending Connect(const std::string& address) {
         List(s, r);
         std::lock_guard g(s.lock);
         s.view.connected = r.state == Result::Done;
+        s.heard = Clock::now();
     });
 }
 void Disconnect() {
@@ -693,11 +779,14 @@ Pending JoinCaravan(const Caravan& caravan, const Character& who, const std::str
         s.door = caravan.door;
         std::string id = caravan.id;              // a member may also come in through the list of open caravans
         if (id.empty()) for (const Caravan& own : LoadCaravans()) if (own.door == caravan.door) id = own.id;
-        if (!id.empty() && !ReadCopy(id, s.held)) { s.held = Json(); if (!caravan.id.empty()) { r.error = "The caravan on this PC is damaged."; return; } }
-        else s.caravanId = id;
+        {
+            std::lock_guard f(s.files);
+            if (!id.empty() && !ReadCopy(id, s.held)) { s.held = Json(); if (!caravan.id.empty()) { r.error = "The caravan on this PC is damaged."; return; } }
+            else s.caravanId = id;
+        }
         if (!s.Join(who, password, r)) return;
         const bool here = !s.held["id"].Text().empty();
-        if (!here || Follows(s.theirs, s.held)) { s.held = s.theirs; r.state = Result::Done; return; }
+        if (!here || Follows(s.theirs, s.held)) { s.Hold(s.theirs); r.state = Result::Done; return; }
         const bool out = s.OthersOut();
         if (!out && Follows(s.held, s.theirs)) { if (s.Replace(r)) r.state = Result::Done; return; }       // simply newer
         r.mine = FromCopy(s.held); r.theirs = FromCopy(s.theirs); r.mayReplace = !out;
@@ -706,8 +795,8 @@ Pending JoinCaravan(const Caravan& caravan, const Character& who, const std::str
 }
 Pending ChooseVersion(bool mine) {
     return Start([mine](Session& s, Result& r) {
-        if (mine) { const Json other = s.theirs; if (!s.Replace(r)) return; PutAway(other); }
-        else s.held = s.theirs;                   // Keep puts the old one away when they set out
+        if (mine) { const Json other = s.theirs; if (!PutAway(other)) { r.error = "The other version could not be put away."; return; } if (!s.Replace(r)) return; }
+        else s.Hold(s.theirs);                   // Keep puts the old one away when they set out
         r.state = Result::Done;
     });
 }
@@ -717,10 +806,9 @@ Pending SetOut() {
         s.Ask(Json().Set("op", "setout"), reply);
         if (!reply["ok"].True()) { r.error = reply["error"].Text(); return; }
         const Json& copy = reply["copy"];
-        if (copy["id"].Text() != s.caravanId || (!copy["stamp"].Text().empty() && !GoodStamp(copy["stamp"].Text())) ||
-            !FromBase64(copy["data"].Text(), r.data)) { r.error = "The caravan's progress is damaged."; return; }
-        s.held = copy;
-        if (!Keep(s.held)) { r.error = "The caravan could not be saved to this PC."; return; }
+        if (copy["id"].Text() != s.caravanId || !GoodCopy(copy) || !FromBase64(copy["data"].Text(), r.data)) { r.error = "The caravan's progress is damaged."; return; }
+        s.Hold(copy);
+        if (!s.KeepHeld()) { r.error = "The caravan could not be saved to this PC."; return; }
         s.out = true;
         r.mine = FromCopy(s.held);
         r.state = Result::Done;
@@ -754,28 +842,36 @@ void LeaveCaravan() {
         if (!s.caravanId.empty()) s.Ask(Json().Set("op", "leave"), reply);
         s.out = false; s.Forget();
         std::lock_guard g(s.lock);
-        s.view.joined = false; s.view.members.clear();
+        s.view.joined = s.view.away = false; s.view.members.clear();
     });
 }
-void StoreProgress(const std::vector<uint8_t>& data, int year) {
-    { Session& s = Current(); std::lock_guard g(s.lock); s.view.unsent = 1; }
-    Current().Post([data, year] {
-        Session& s = Current();
-        if (s.caravanId.empty()) return;
-        Json last, next;
-        if (!ReadJson(UnsentFile(s.caravanId), last)) last = s.held;       // several saves without a connection
-        next = s.held;
-        Json history = Json::List();
-        const std::vector<Json>& before = last["history"].Items();
-        for (size_t i = before.size() >= kMaxHistory ? before.size() - kMaxHistory + 1 : 0; i < before.size(); ++i) history.Add(before[i]);
-        history.Add(last["stamp"]);
-        next.Set("stamp", RandomHex(8)).Set("history", history).Set("year", year).Set("played", int64_t(std::time(nullptr))).Set("data", ToBase64(data));
-        if (!WriteJson(UnsentFile(s.caravanId), next)) {
-            std::lock_guard g(s.lock);
-            s.view.trouble = "The caravan's progress could not be saved to this PC!";
+bool StoreProgress(const std::vector<uint8_t>& data, int year) {
+    Session& s = Current();
+    bool connected;
+    { std::lock_guard g(s.lock); connected = s.view.connected; }
+    bool written = false, any = false;
+    {
+        // Here and now: once the player has been told, the window may be closed.
+        std::lock_guard f(s.files);
+        if (any = !s.caravanId.empty(); any) {
+            const Json last = s.pending.IsObject() ? s.pending : s.held;            // several saves without a connection
+            Json next = s.held, history = Json::List();
+            const std::vector<Json>& before = last["history"].Items();
+            for (size_t i = before.size() >= kMaxHistory ? before.size() - kMaxHistory + 1 : 0; i < before.size(); ++i) history.Add(before[i]);
+            history.Add(last["stamp"]);
+            next.Set("stamp", RandomHex(8)).Set("history", history).Set("year", year).Set("played", int64_t(std::time(nullptr))).Set("data", ToBase64(data));
+            written = WriteJson(UnsentFile(s.caravanId), next);
+            s.pending = next;                                                       // sent all the same if the disk is full
+            s.pendingAway |= !connected;
         }
-        s.SendUnsent();      // offline: Idle() connects again and sends it
-    });
+    }
+    {
+        std::lock_guard g(s.lock);
+        if (written) s.view.unsent = 1;
+        else s.view.trouble = "The caravan's progress could not be saved to this PC!";
+    }
+    if (any) s.Post([] { Current().SendUnsent(); });      // offline: Idle() connects again and sends it
+    return written;
 }
 
 } // namespace FfccOnline

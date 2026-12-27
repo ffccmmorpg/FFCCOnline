@@ -105,6 +105,11 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
         self.assertIn("moved on", (await a.ask("save", **saved(mine, 9)))["error"])         # does not follow from "theirs"
         self.assertTrue((await a.ask("save", **saved(saved(theirs, 10), 11)))["kept"])      # two saves later: fine
 
+    async def travel(self, p, n, name, copy):
+        cid = await self.open(p, copy)
+        self.assertTrue((await p.ask("join", id=cid, member=who(n, name)))["joined"])
+        self.assertTrue((await p.ask("setout"))["ok"])
+
     async def together(self):
         a, b = await self.peer(), await self.peer()
         cid = await self.open(a, caravan(1))
@@ -321,6 +326,69 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
             p.w.write(junk)
             self.assertEqual(await asyncio.wait_for(p.r.read(), 5), b"")
         self.assertTrue((await a.ask("status"))["ok"])
+
+
+    async def test_nobody_passes_on_what_the_others_cannot_read(self):
+        run = asyncio.create_task(self.s.run())
+        self.addCleanup(run.cancel)
+        b = await self.peer()
+        await self.travel(b, 2, "Tom", caravan(8))
+        b.tell("at", a="river_0/1", t=1, p=[[1, 2, 3]])
+        for bad in ('{"op":"at","a":"river_0/1","t":1,"p":[[1e999]]}', '{"op":"at","a":"river_0/1","t":NaN,"p":[[1]]}',
+                    '{"op":"at","a":"river_0/1","t":1,"p":' + "[" * 40 + "]" * 40 + "}", '{"op":"at","a":"river_0/1","t":1,"p":[[1' + "0" * 400 + "]]}"):
+            c = await self.peer()
+            await self.travel(c, 3, "Rolf", caravan(9))
+            c.w.write(bad.encode() + b"\n")
+            await asyncio.sleep(0.25)
+            c.close()
+            await asyncio.sleep(0.05)
+        await b.ask("ping")
+        for m in b.events:
+            text = json.dumps(m)
+            self.assertNotIn("Infinity", text); self.assertNotIn("NaN", text); self.assertNotIn("[[[[[[[[", text); self.assertNotIn("0" * 50, text)
+        self.assertTrue((await b.ask("ping"))["ok"])
+        c = await self.peer()                          # and what is fine still arrives
+        await self.travel(c, 3, "Rolf", caravan(9))
+        c.tell("at", a="river_0/1", t=5, p=[[1, "run", 3]])
+        await asyncio.sleep(0.3); await b.ask("ping")
+        self.assertIn([1, "run", 3], [q for m in b.events if m["ev"] == "seen" for o in m["p"] for q in o["p"]])
+
+    async def test_whoever_stops_reading_is_cut_off(self):
+        idle, bye = cs.IDLE_SECONDS, cs.GOODBYE
+        cs.IDLE_SECONDS, cs.GOODBYE = 0.6, 0.3
+        try:
+            a = await self.peer()
+            await self.travel(a, 1, "Mira", caravan(7, name="Tipa"))
+            client = next(iter(self.s.clients))
+            a.w.transport.pause_reading()
+            for _ in range(400):
+                if client.writer.is_closing(): break
+                client.writer.write(b"x" * 20000)
+            a.w.write(b'{"op":"ping"}\n')
+            await asyncio.sleep(1.6)
+            self.assertNotIn(client, self.s.clients)
+            self.assertEqual(client.writer.transport.get_write_buffer_size(), 0)
+        finally:
+            cs.IDLE_SECONDS, cs.GOODBYE = idle, bye
+
+    async def test_a_caravan_cannot_grow_past_the_limit_on_the_way(self):
+        crowd = cs.CROWD
+        cs.CROWD = 4
+        try:
+            a, b = await self.peer(), await self.peer()
+            await self.travel(a, 1, "Mira", caravan(7)); await self.travel(b, 2, "Tom", caravan(7))
+            for p in (a, b):
+                p.tell("at", a="river_0/1", t=1, p=[[1], [2], [3], [4]])
+            await a.ask("ping"); await b.ask("ping")
+            self.assertLessEqual(sum(c.size for c in self.s.clients), 5)
+        finally:
+            cs.CROWD = crowd
+
+    def test_limits_count_a_whole_ipv6_network(self):
+        self.assertEqual(cs.network("2001:db8:1:2::5"), cs.network("2001:db8:1:2:ffff::1"))
+        self.assertNotEqual(cs.network("2001:db8:1:2::5"), cs.network("2001:db8:1:3::5"))
+        self.assertEqual(cs.network("::ffff:10.0.0.1"), "10.0.0.1")
+        self.assertIn(cs.network("::1"), cs.HERE)
 
 
 if __name__ == "__main__":

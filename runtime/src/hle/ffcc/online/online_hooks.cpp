@@ -3,6 +3,7 @@
 // A caravan's journey uses the game's single-player path. The world's progress comes from the caravan's copy in place
 // of a memory card; the characters come from this PC and never leave it.
 #include "online_draw.h"
+#include "../ffcc_controls.h"
 #include "../ffcc_menus.h"
 #include "online_map.h"
 #include "online_menu.h"
@@ -100,11 +101,13 @@ uint16_t Held() {
 
 bool Opening() { return !g_loaded && SceneName() == "ff44_1"; }
 
+bool g_following = false;
 void Notice(const std::string& text, int seconds) { g_notice = text; g_noticeUntil = g_frame + seconds * 25; }
 
 void EndJourney() {
     if (!g_travelling) return;
-    g_travelling = g_loaded = false;
+    g_travelling = g_loaded = g_following = false;
+    TalkJoin(false);
     Disconnect();
     RT_LOG(RT_TAG_OS) << "online: journey ended" << std::endl;
 }
@@ -136,7 +139,6 @@ void GoTo() {
 }
 
 // "Join your friends": from the world map straight to their scene, and after them if they have moved on meanwhile.
-bool g_following = false;
 int g_followed = 0, g_followedAt = 0, g_mapSince = 0;
 void FollowFriends() {
     if (std::string scene; g_loaded && !g_newcomers && TakeTravel(scene)) { g_following = false; Load(scene); return; }
@@ -151,7 +153,7 @@ void FollowFriends() {
     }
     g_mapSince = 0;
     if (!g_followed) return;
-    if (!TalkJoining() || g_frame - g_followedAt > 2500) { g_following = false; return; }
+    if (!TalkJoining() || g_frame - g_followedAt > 2500) { g_following = false; TalkJoin(false); return; }
     if (!where.empty() && where != now && g_followed < 4 && g_frame - g_followedAt > 250) { ++g_followed; g_followedAt = g_frame; Travel(where); }
 }
 
@@ -369,14 +371,28 @@ void KeepProgress(CpuContext* ctx) {
     for (uint32_t i = 0; i < 8; ++i) std::memset(data.data() + kSaveChars + i * kCharSize + kCharItems, 0xFF, kCharItemsSize);
     j.progress = data;
     const int year = int(::Memory::Read32(kGameWork + 8));
-    StoreProgress(data, std::clamp(year, 1, 9999));
+    if (!StoreProgress(data, std::clamp(year, 1, 9999))) Notice("The caravan's progress could not be saved to this PC!", 10);
     if (!kept) Notice("Your character could not be saved to this PC!", 8);
     RT_LOG(RT_TAG_OS) << "online: progress handed over, year " << year << std::endl;
 }
 
+// What is wrong with the connection, for as long as it is; short hiccups are nobody's business.
+std::string LineTrouble(const View& v) {
+    static int since = 0;
+    static bool told = false;
+    std::string out;
+    if (!v.connected) out = v.away ? "Connection lost. Trying to get back to your friends..." : "No connection to the server. Your progress is saved on this PC.";
+    else if (!v.joined) out = "You have left the caravan online. Your progress is saved on this PC.";
+    else if (v.silentMs > 6000) out = "Connection problem: no answer for " + std::to_string(v.silentMs / 1000) + " seconds";
+    if (out.empty()) { since = 0; if (std::exchange(told, false)) Notice("Connected again.", 4); return out; }
+    if (!since) since = g_frame;
+    if (v.connected || g_frame - since > 40) told = true; else out.clear();
+    return out;
+}
+
 void DrawNotice(CpuContext* ctx) {
     static bool opening = false;
-    if (Opening() != opening) { opening = !opening; if (opening) Notice("START: Skip the opening", 6); }
+    if (Opening() != opening) { opening = !opening; if (opening) Notice(FfccControls::Hint("START: Skip the opening"), 6); }
     if (!g_travelling || (!g_loaded && !opening)) return;
     static bool waiting = false;
     static int stored = 0;
@@ -391,11 +407,17 @@ void DrawNotice(CpuContext* ctx) {
     stored = v.stored;
     if (!v.trouble.empty() && v.trouble != g_lastNotice) { g_lastNotice = v.trouble; Notice(v.trouble, 10); }
     const float dark = std::max(ShareFade(), MapFade());
-    if (g_frame > g_noticeUntil && dark <= 0) return;
+    const std::string line = LineTrouble(v);
+    if (g_frame > g_noticeUntil && dark <= 0 && line.empty()) return;
     Painter p(ctx);
     if (dark > 0) p.Shade(0, 0, 640, 448, dark);
-    if (g_frame > g_noticeUntil) return;
     p.Text(-200, -200, " ", kCream, 0.7f);     // the game leaves its font in another mode; measure in ours
+    if (!line.empty()) {
+        const float w = p.Width(line, 0.7f) + 32;
+        p.Shade(320 - w / 2, 46, w, 28, 0.8f);
+        p.Centered(320, 51, line, kGold, 0.7f);
+    }
+    if (g_frame > g_noticeUntil) return;
     const float w = p.Width(g_notice, 0.7f) + 32;
     p.Shade(320 - w / 2, 14, w, 28, 0.7f);
     p.Centered(320, 19, g_notice, kCream, 0.7f);
@@ -418,7 +440,7 @@ std::string TradeName(int trade) {
 using namespace FfccOnline;
 
 // Saves made on a journey stay apart from the player's own memory card.
-std::string FfccOnlineCardFolder() { return g_travelling ? CardFolder(CurrentJourney().caravan.id) : std::string(); }
+std::filesystem::path FfccOnlineCardFolder() { return g_travelling ? CardFolder(CurrentJourney().caravan.id) : std::filesystem::path(); }
 bool FfccSoloOnTitle() { return ModeScreen() && ReadScript(2010) == 0; }
 bool FfccOnlineTravelling() { return g_travelling && g_loaded; }
 void FfccOnlineSceneChange(CpuContext* ctx, uint32_t name) { SceneChange(ctx, name); }
@@ -436,6 +458,7 @@ extern "C" void online_draw_8009631c(CpuContext* ctx) {
     FfccMenus::Draw(ctx);
     if (CreatingLocal()) DrawMenu(ctx);
     DrawNotice(ctx);
+    FfccControls::Draw(ctx, ModeScreen() && !MenuOpen());
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8009631C, online_draw_8009631c, "online_draw_8009631c");
 

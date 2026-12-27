@@ -4,6 +4,7 @@
 #include "online_json.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,7 +26,7 @@ void SaveServers(const std::vector<SavedServer>& servers);
 std::vector<Character> LoadCharacters();    // the last used one first
 bool SaveCharacter(const Character& c);
 void DeleteCharacter(const std::string& uid);
-std::string CardFolder(const std::string& caravanId);
+std::filesystem::path CardFolder(const std::string& caravanId);      // a path: folders may have names in any script
 
 // ---- is a server there?
 struct ServerStatus {
@@ -64,6 +65,8 @@ struct View {
     int stored = 0;                 // how often the server has taken progress in
     std::string trouble;            // why progress was refused
     std::string leader;             // somebody else keeps the world's progress; empty: this player does
+    int silentMs = 0;               // connected, but nothing has come from the server for this long
+    bool away = false;              // out with the caravan, and trying to get back to the server
 };
 View Look();
 
@@ -86,8 +89,8 @@ Pending JoinCaravan(const Caravan& caravan, const Character& who, const std::str
 Pending ChooseVersion(bool mine);           // after TwoVersions; the other one is put away in caravans/backup
 Pending SetOut();
 void LeaveCaravan();
-// Progress is written to disk first and sent as soon as the connection allows.
-void StoreProgress(const std::vector<uint8_t>& data, int year);
+// Progress is on this PC's disk when this returns (false: it could not be written), and sent as soon as the connection allows.
+bool StoreProgress(const std::vector<uint8_t>& data, int year);
 
 // ---- who else is in this scene
 struct Actor {                      // one character, as its own PC shows it right now

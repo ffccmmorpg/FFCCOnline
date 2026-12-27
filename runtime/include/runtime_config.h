@@ -301,7 +301,11 @@ inline void EnsureConfigFile() {
         return;
     }
     output << "# WiiCompiled user configuration\n"
+#if defined(RECOMP_PROJECT_FFCC)
+              "# The files of the disc are found in the game folder next to the program; paths.dvd_root names another place.\n\n"
+#else
               "# Set paths.dvd_root to an extracted Mario Kart Wii DATA directory.\n\n"
+#endif
               "[video]\n"
               "widescreen = true\n"
               "resolution_multiplier = 1.0\n"
@@ -335,15 +339,26 @@ inline void EnsureConfigFile() {
               "enabled = true\n\n"
               "[discord]\n"
               "# Rich Presence talks only to a locally-running Discord client.\n"
+#if !defined(RECOMP_PROJECT_FFCC)
               "# Retro Rewind supplies its official app ID automatically. Set this\n"
               "# to WiiCompiled's Discord application ID for basic base-game presence.\n"
+#endif
+#if defined(RECOMP_PROJECT_FFCC)
+              "# Off unless you give it a Discord application of your own.\n"
+              "enabled = false\n"
+#else
               "enabled = true\n"
+#endif
               "# client_id = \"123456789012345678\"\n\n"
               "[paths]\n"
+#if defined(RECOMP_PROJECT_FFCC)
+              "# dvd_root = \"D:\\\\CrystalChronicles\"\n";
+#else
               "# dvd_root = \"D:\\\\MarioKartWii\\\\DATA\"\n"
               "# nand_root = \"D:\\\\WiiNand\"\n"
               "# retro_rewind_root = \"D:\\\\RetroRewind\\\\RetroRewind6\"\n"
               "# overlay_roots = [\"D:\\\\RetroRewind\"]\n";
+#endif
 }
 
 template <typename T>
@@ -989,7 +1004,7 @@ inline std::filesystem::path ResolvedDvdRoot() {
 #if defined(RECOMP_PROJECT_FFCC)
     // Without a usable setting: the "game" folder next to the program, so that a copied install keeps working.
     std::error_code ec;
-    if (configured.empty() || !std::filesystem::is_directory(ResolveRelativeToConfig(configured), ec)) {
+    if (configured.empty() || !std::filesystem::exists(ResolveRelativeToConfig(configured) / "sys" / "fst.bin", ec)) {
         if (const auto program = ExecutableDirectory(); program && std::filesystem::is_directory(*program / "game", ec)) return *program / "game";
     }
 #endif
@@ -1002,7 +1017,9 @@ inline std::string RetroRewindRoot(std::string fallback = "") {
 }
 
 #if defined(RECOMP_PROJECT_FFCC)
-inline bool DiscordPresenceEnabled(bool fallback = false) {    // the presence texts are Mario Kart's
+// WiiCompiled's own Discord application would announce Mario Kart: only with one of the player's own.
+inline bool DiscordPresenceEnabled(bool fallback = false) {
+    if (!Get().discordClientId) return false;
 #else
 inline bool DiscordPresenceEnabled(bool fallback = true) {
 #endif

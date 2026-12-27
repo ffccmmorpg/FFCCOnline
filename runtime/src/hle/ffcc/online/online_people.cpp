@@ -555,7 +555,7 @@ REGISTER_NATIVE_FUNCTION_AS(0x80079938, online_chara_80079938, "online_chara_800
 
 // Both throw every model away: ours have to go first.
 void FfccOnlineSceneChange(CpuContext* ctx, uint32_t name);
-extern "C" void online_scene_800216e4(CpuContext* ctx) { FfccSmooth::Reset(); const CpuContext saved = *ctx; PeopleGone(ctx); FfccOnlineSceneChange(ctx, saved.gpr[4]); *ctx = saved; func_800216E4(ctx); }
+extern "C" void online_scene_800216e4(CpuContext* ctx) { FfccSmooth::Reset(); const CpuContext saved = *ctx; FfccMenus::CloseAll(ctx); *ctx = saved; PeopleGone(ctx); FfccOnlineSceneChange(ctx, saved.gpr[4]); *ctx = saved; func_800216E4(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800216E4, online_scene_800216e4, "online_scene_800216e4");
 extern "C" void online_map_800215cc(CpuContext* ctx) { FfccSmooth::Reset(); const CpuContext saved = *ctx; PeopleGone(ctx); *ctx = saved; func_800215CC(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800215CC, online_map_800215cc, "online_map_800215cc");

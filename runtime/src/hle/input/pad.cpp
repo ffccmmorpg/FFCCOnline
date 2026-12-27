@@ -1,3 +1,4 @@
+#include "../ffcc/ffcc_controls.h"
 #include "../ffcc/ffcc_smooth.h"
 #include "hle_stubs.h"
 #include "hle/project_guest_addresses.h"
@@ -130,6 +131,9 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
 
     FillTriggersHeldByButtons(statuses);
     InputBindings::Apply(statuses);
+#if defined(RECOMP_PROJECT_FFCC)
+    FfccControls::Watch();
+#endif
 #if defined(RECOMP_PROJECT_FFCC)
     // Harness input, injected at the pad level. See scripts/patch_pad_injection.py for why this does
     // not go through the host keyboard.

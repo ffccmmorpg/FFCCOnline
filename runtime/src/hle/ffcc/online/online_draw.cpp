@@ -1,4 +1,5 @@
 #include "online_draw.h"
+#include "../ffcc_controls.h"
 
 #include "abi_bridge.h"
 #include "hle_stubs.h"
@@ -147,7 +148,8 @@ void Painter::Plaque(float cx, float cy, float w, bool lit, const std::string& t
 void Painter::Help(const std::string& text) {
     Shade(0, 384, 640, 40, 1);
     Image(kArtHelpBar, 0, 384, 640, 40, 0, 0);
-    Centered(320, 392, text, kCream, 0.85f);
+    const std::string words = FfccControls::Hint(text);
+    Centered(320, 392, words, kCream, std::min(0.85f, 0.85f * 600 / std::max(1.0f, Width(words, 0.85f))));
 }
 
 void Painter::Face(int tribe, int gender, int look, float x, float y, float size, float alpha) {

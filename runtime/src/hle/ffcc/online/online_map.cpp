@@ -45,6 +45,7 @@ struct Driver { bool known = false, idle = false; int node = 0, before = 0; bool
 int g_now = 0, g_entered = 0, g_lost = 0, g_toldAt = -1000, g_fadeAt = 0, g_goAt = 0, g_hostSince = 0;
 int64_t g_serial = 0, g_heard = 0;
 std::string g_area, g_previous, g_me, g_host, g_hostNow, g_crown, g_crownName, g_next;
+bool g_again = false;                                 // the scene we are in is loaded once more
 bool g_world = false, g_company = false, g_hadCompany = false, g_met = false, g_ride = false, g_wasIdle = false;
 int g_idleNode = 0, g_still = 0, g_pressing = 0, g_roundAt = -1000;
 uint32_t g_rounds = 0;
@@ -195,9 +196,10 @@ void MapHear(CpuContext*, const Told& told, const Scene& around) {
 void MapFrame(CpuContext* ctx, const Scene& around, const std::string& area, bool world) {
     using namespace MapCode;
     ++g_now;
-    if (area != g_area) {
-        if (!g_area.empty()) g_previous = g_met ? g_area : std::string();
-        g_met = false;
+    if (area != g_area || std::exchange(g_again, false)) {
+        if (!g_area.empty() && area != g_area) { g_previous = g_met ? g_area : std::string(); g_met = false; }
+        if (area == g_area) Note("the same scene again");
+        g_again = false;
         g_area = area; g_world = world; g_entered = g_now;
         g_hops.clear(); g_driver = Driver(); g_lost = g_goAt = g_pressing = g_fadeAt = 0; g_still = 0;
         g_wasIdle = g_ride = g_company = false; g_seenBy = g_storySaid = 0; g_toldAt = -1000;
@@ -234,6 +236,7 @@ bool TakeTravel(std::string& scene) {
 void MapLeaving(const std::string& next) {
     using namespace MapCode;
     g_goAt = 0;
+    g_again = !g_area.empty() && g_area.substr(0, g_area.find('/')) == next;
     if (!g_company || (g_world && g_host != g_me) || (next != "world" && OwnScene(next)) || (g_world && next == "world")) return;
     Json v = Json::List();
     v.Add(next);

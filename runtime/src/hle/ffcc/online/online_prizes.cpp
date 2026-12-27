@@ -43,7 +43,7 @@ constexpr uint32_t kTakenMask = 8, kMissingMask = 9, kItemsAt = 0xA, kPeople = 0
 constexpr uint32_t kReady = 0xB, kTurn = 0xE, kDelay = 0x1A, kPhase = 0x1C, kPointer = 0x26;               // BonusMenuState
 constexpr uint32_t kPads = 0x80244140u + 4, kPadSize = 0x54, kDown = 4, kRepeat = 0x10;
 constexpr int kNoWindow = 3, kChoosing = 4, kCheckMark = 0x23, kPrizes = 8;
-constexpr int kPatience = 40 * 25, kGoneAfter = 10 * 25;       // frames: a turn without a touch; a friend out of reach
+constexpr int kPatience = 40 * 25, kGoneAfter = 10 * 25, kNoSign = 75 * 25, kNoRing = 45 * 25;       // frames: a turn without a touch; a friend out of reach
 
 struct Card { int slot = 0, total = 0, artifact = 0, food = 0; std::string name; std::vector<int> found; };
 struct Side {                                    // one PC of the caravan
@@ -51,6 +51,7 @@ struct Side {                                    // one PC of the caravan
     std::map<int, int> picks;                    // player -> prize, -1: none
     int late = 0, pointer = -1, seen = 0;        // late: how often it let the others go first
     bool ring = false;
+    bool passed = false;                         // did nothing for so long that the others here go first
 };
 struct Turn { std::string pc; int slot = 0; std::string name; };
 struct Plan {
@@ -73,6 +74,8 @@ bool g_ring = false, g_together = false, g_over = false, g_drawing = false, g_ne
 struct Place { float x, y, alpha; int number; };
 std::vector<Place> g_places;                     // too high for the game's picture
 std::string g_line;                              // whose turn it is
+std::string g_sign;                              // the last sign of life of whoever we wait for
+int g_signAt = 0;
 
 uint32_t Call(CpuContext* ctx, uint32_t target, std::initializer_list<uint32_t> args) {
     int r = 3;
@@ -191,7 +194,8 @@ const Turn* Next(bool& mine, const Turn** after) {
         if (!here) {
             const auto it = g_friends.find(t.pc);
             if (it == g_friends.end() || it->second.picks.count(t.slot) || !InReach(it->second)) continue;
-            left.emplace_back(it->second.late, &t);
+            if (!it->second.ring && g_frames > kNoRing) continue;  // their choice never opened
+            left.emplace_back(it->second.late + (it->second.passed ? 100000 : 0), &t);
         } else left.emplace_back(g_mine.late, &t);
     }
     std::stable_sort(left.begin(), left.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
@@ -221,6 +225,7 @@ void Choose(CpuContext* ctx) {
     const uint32_t person = started ? Person(summary, turn) : Person(summary, 0);
     const bool quiet = started && Short(window + 10) == kNoWindow && Short(state + kDelay) == 0;       // nothing being decided
     bool mine = true;
+    uint32_t answered = 0;
     const Turn* after = nullptr;
     const Turn* const next = inTurn ? Next(mine, &after) : nullptr;
     if (!quiet && started) mine = true;                             // what has begun is finished
@@ -234,8 +239,10 @@ void Choose(CpuContext* ctx) {
         }
         if (inTurn) {
             const uint32_t pad = kPads + slot * kPadSize;
-            g_idle = !mine || !quiet || Mem::Read16(pad + kDown) || Mem::Read16(pad + kRepeat) ? 0 : g_idle + 1;
-            if (mine && after && g_idle > kPatience) {              // somebody has walked away: the others need not wait
+            const bool asked = Short(window + 10) == 1;                 // "Cancel item selection?"
+            g_idle = !mine || (!quiet && !asked) || Mem::Read16(pad + kDown) || Mem::Read16(pad + kRepeat) ? 0 : g_idle + 1;
+            if (asked && g_idle > kPatience) { Mem::Write16(pad + kDown, 0x200); answered = pad + kDown; }     // no: then the others' turn comes
+            if (quiet && mine && after && g_idle > kPatience) {              // somebody has walked away: the others need not wait
                 g_idle = 0;
                 g_mine.late = g_friends[after->pc].late + 1;
                 for (const auto& [pc, side] : g_friends) if (InReach(side)) g_mine.late = std::max(g_mine.late, side.late + 1);
@@ -246,6 +253,10 @@ void Choose(CpuContext* ctx) {
     }
     if (inTurn && next) {
         if (!mine) {
+            Side& their = g_friends[next->pc];
+            const std::string sign = next->pc + std::to_string(next->slot) + "," + std::to_string(their.pointer) + "," + std::to_string(their.late);
+            if (sign != g_sign) { g_sign = sign; g_signAt = g_frames; }
+            if (g_frames - g_signAt > kNoSign) { their.passed = true; g_sign.clear(); }
             g_line = next->name + " is choosing";
             if (const int at = g_friends[next->pc].pointer; at >= 0 && started && Short(state + kPointer) != at) Mem::Write16(state + kPointer, uint16_t(at));
         } else if (turn < count) g_line = next->name + ", choose your prize!";
@@ -258,6 +269,7 @@ void Choose(CpuContext* ctx) {
         Mem::Write16(at, 0);
     }
     func_8013473C(ctx);
+    if (answered) Mem::Write16(answered, 0);
     if (!mine) for (uint32_t i = 0; i < 5; ++i) for (uint32_t k = 0; k < 2; ++k) Mem::Write16(kPads + i * kPadSize + (k ? kRepeat : kDown), pads[i][k]);
 
     if (started && person && Short(state + kTurn) > turn && !g_mine.picks.count(int(Mem::Read32(person + kSlot)))) {
@@ -281,7 +293,8 @@ void Begin(CpuContext* ctx) {                                      // in the mid
     g_frames = g_idle = 0;
     g_together = g_plan.known && std::any_of(around.others.begin(), around.others.end(), [&](const Traveller& t) { return Friend(t, around); });
     if (!g_together) { g_plan = Plan(); g_plan.rule = CurrentJourney().caravan.prizes; }
-    for (auto& [pc, side] : g_friends) side.seen = 0;
+    for (auto& [pc, side] : g_friends) { side.seen = 0; side.passed = false; }
+    g_sign.clear();
     RT_LOG(RT_TAG_OS) << "online: the choice begins, " << (g_plan.rule == kShared ? "shared prizes" : "one prize each") << (g_together ? ", together" : ", alone") << std::endl;
     if (!g_together) { func_8001440C(ctx); return; }
     const uint32_t boss = Scratch() + 0x5900;

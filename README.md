@@ -34,8 +34,8 @@ dvd_root = "<disc folder from the extract step>"
 ```
 
 Start `build-ffcc\WiiCompiled.exe`. Each port takes its gamepad in connection order; ports without
-one use the keyboard (defaults: port 1 WASD/X/Z/Space/Enter, port 3 WASD/J/K/U/I, port 4 arrows and
-numpad 1/2/3/0). Remap anything with **F10 > Controller settings**. In play, Start or Y opens a player's
+one use the keyboard. Press **F1** in the game to see the controls of every player; the hints on screen
+follow the device you last used. Remap anything with **F10 > Controller settings**. In play, Start or Y opens a player's
 own menu; at a dungeon start everybody presses A when they are ready.
 
 The full guide, environment variables and troubleshooting: [`docs/ffcc.md`](docs/ffcc.md).
@@ -98,8 +98,7 @@ Bug reports and pull requests are welcome; include the runtime log.
   and open an issue.
 - **First start is slow.** The shader pipeline cache is built on first launch (about 15 to 20 seconds
   before the title appears); later starts are quick.
-- **Keyboard port 2.** Port 2 has no default keyboard set (it is expected to have a gamepad); assign
-  one in the F10 settings bar if you need it.
+- **Keyboard for player 2.** Set `keyboard = 2` under `[players]` to give player 2 the number pad.
 - **PAL only.** Other regions are untested and need their own addresses.
 - **Addressed dialogue choices.** A question addressed to a player by name ("BBB, how do you reply?")
   is answered only by that player's controller and nothing tells the others; the game has always

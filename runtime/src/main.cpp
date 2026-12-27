@@ -1356,7 +1356,11 @@ int RuntimeMain(int argc, char** argv) {
         }
 #endif
         if (RuntimeConfigFile::DiscordPresenceEnabled()) {
+#if defined(RECOMP_PROJECT_FFCC)
+            DiscordPresence::Initialize(RuntimeConfigFile::DiscordClientId(), "Final Fantasy Crystal Chronicles");
+#else
             DiscordPresence::Initialize(RuntimeConfigFile::DiscordClientId(), "Mario Kart Wii");
+#endif
         }
         SystemBridge::Initialize();
         TranslatedFunctionRegistry::Finalize();

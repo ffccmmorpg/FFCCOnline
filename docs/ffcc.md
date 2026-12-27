@@ -159,14 +159,13 @@ pick the port, and press the key you want for each button. Bindings are saved in
 
 Defaults when nothing has been remapped:
 
-| Port | Move | A | B | Select | Start | L / R |
+| Port | Move | A / B | X / Y | Start | Z | L / R |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 (no gamepad) | WASD, arrows = stick | X | Z | Space | Enter | Q / E |
-| 3 (no gamepad) | WASD | J | K | U | I | Q / E |
-| 4 (no gamepad) | arrow keys | numpad 1 | numpad 2 | numpad 3 | numpad 0 | numpad 7 / 9 |
+| 1 (no gamepad) | arrows = stick, WASD = cross | X / Z | C / V | Enter | Space | Q / E |
+| 2 (`keyboard = 2` under `[players]`) | numpad 8 / 5 / 4 / 6 | numpad 1 / 2 | numpad 9 / 3 | numpad 0 | - | numpad 7 / minus |
 
-Port 2 has no keyboard default (it is expected to have a gamepad); give it one in the F10 bar if you
-need it. The menus use the d-pad or the left stick, A, B and L/R.
+IJKL is player 1's C-stick. Ports 3 and 4 have no keys. **F1** shows every player's controls in the game, and the
+hints on screen follow the device each player last used. The menus use the d-pad or the left stick, A, B and L/R.
 
 **Menus.** Start or Y opens a player's own menu and Start, or B on its first page, closes it. Player 1 has the top left
 quarter of the screen, player 2 the top right, player 3 the bottom left and player 4 the bottom right; the strip at the

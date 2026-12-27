@@ -8,10 +8,12 @@
 #include <string>
 #include <vector>
 #include <fstream>
+#include <chrono>
+#include <thread>
 #include <cstring>
 #include <algorithm>
 
-std::string FfccOnlineCardFolder();   // online_hooks.cpp: empty outside an online journey
+std::filesystem::path FfccOnlineCardFolder();   // online_hooks.cpp: empty outside an online journey
 
 namespace fs = std::filesystem;
 
@@ -19,6 +21,7 @@ namespace {
     constexpr int32_t CARD_RESULT_READY = 0;
     constexpr int32_t CARD_RESULT_NOCARD = -3;
     constexpr int32_t CARD_RESULT_NOFILE = -4;
+    constexpr int32_t CARD_RESULT_IOERROR = -5;
     constexpr int32_t CARD_RESULT_EXIST = -7;
     constexpr int32_t CARD_RESULT_INSSPACE = -9;
     constexpr int32_t CARD_RESULT_LIMIT = -11;
@@ -39,12 +42,31 @@ namespace {
     }
 
     fs::path GetMemcardDir() {
-        const std::string online = FfccOnlineCardFolder();
-        fs::path p = online.empty() ? RuntimeConfigFile::ApplicationDataDirectory() / "memcard_a" : fs::path(online);
+        const fs::path online = FfccOnlineCardFolder();
+        fs::path p = online.empty() ? RuntimeConfigFile::ApplicationDataDirectory() / "memcard_a" : online;
         if (!fs::exists(p)) {
             fs::create_directories(p);
         }
         return p;
+    }
+
+    // All of it or nothing: a full disk or a crash leaves the save as it was, and the game says that it could not save.
+    bool PutFile(const fs::path& path, const void* data, size_t size) {
+        fs::path fresh = path;
+        fresh += ".new";
+        std::error_code ec;
+        {
+            std::ofstream f(fresh, std::ios::binary | std::ios::trunc);
+            f.write(static_cast<const char*>(data), std::streamsize(size));
+            f.close();
+            if (!f) { fs::remove(fresh, ec); return false; }
+        }
+        for (int i = 0; i < 6; ++i) {                          // a virus scanner may hold the old one for a moment
+            fs::rename(fresh, path, ec);
+            if (!ec) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return false;
     }
 
     std::string MakeSafeName(const char* name32) {
@@ -179,9 +201,10 @@ namespace {
         uint32_t allocSize = neededBlocks * 8192;
         std::vector<uint8_t> zeros(allocSize, 0);
         
-        std::ofstream binF(binPath, std::ios::binary);
-        binF.write(reinterpret_cast<const char*>(zeros.data()), allocSize);
-        binF.close();
+        if (!PutFile(binPath, zeros.data(), allocSize)) {
+            SetResult(chan, CARD_RESULT_IOERROR);
+            return CARD_RESULT_IOERROR;
+        }
         
         uint8_t statData[0x6C];
         std::memset(statData, 0, sizeof(statData));
@@ -194,9 +217,10 @@ namespace {
         for(int i=0; i<4; ++i) statData[0x28 + i] = Memory::Read8(0x80000000 + i);
         for(int i=0; i<2; ++i) statData[0x2C + i] = Memory::Read8(0x80000004 + i);
         
-        std::ofstream statF(statPath, std::ios::binary);
-        statF.write(reinterpret_cast<const char*>(statData), 0x6C);
-        statF.close();
+        if (!PutFile(statPath, statData, 0x6C)) {
+            SetResult(chan, CARD_RESULT_IOERROR);
+            return CARD_RESULT_IOERROR;
+        }
         
         return OpenByName(chan, safeName, fileInfoPtr);
     }
@@ -252,29 +276,24 @@ namespace {
         }
         
         fs::path binPath = GetMemcardDir() / (files[fileNo].safeName + ".bin");
-        std::fstream binF(binPath, std::ios::binary | std::ios::in | std::ios::out);
+        std::ifstream binF(binPath, std::ios::binary);
+        std::vector<char> all((std::istreambuf_iterator<char>(binF)), std::istreambuf_iterator<char>());
+        binF.close();
         if (!binF) {
             SetResult(chan, CARD_RESULT_NOFILE);
             return CARD_RESULT_NOFILE;
         }
         
-        binF.seekp(0, std::ios::end);
-        uint32_t actualSize = binF.tellp();
-        if (offset + length > actualSize) {
+        if (uint64_t(offset) + length > all.size()) {
             SetResult(chan, CARD_RESULT_LIMIT);
             return CARD_RESULT_LIMIT;
         }
         
-        binF.seekp(offset, std::ios::beg);
-        uint8_t* guestPtr = Memory::GetPointer(bufPtr, length);
-        if (guestPtr) {
-            binF.write(reinterpret_cast<const char*>(guestPtr), length);
-        } else {
-            std::vector<uint8_t> tmp(length);
-            for(uint32_t i=0; i<length; ++i) tmp[i] = Memory::Read8(bufPtr + i);
-            binF.write(reinterpret_cast<const char*>(tmp.data()), length);
+        for (uint32_t i = 0; i < length; ++i) all[offset + i] = char(Memory::Read8(bufPtr + i));
+        if (!PutFile(binPath, all.data(), all.size())) {
+            SetResult(chan, CARD_RESULT_IOERROR);
+            return CARD_RESULT_IOERROR;
         }
-        binF.flush();
         
         SetResult(chan, CARD_RESULT_READY);
         return CARD_RESULT_READY;
@@ -325,8 +344,10 @@ namespace {
         for (int i = 0; i < 0x6C; ++i) {
             statData[i] = Memory::Read8(statPtr + i);
         }
-        std::ofstream statF(statPath, std::ios::binary);
-        statF.write(reinterpret_cast<const char*>(statData), 0x6C);
+        if (!PutFile(statPath, statData, 0x6C)) {
+            SetResult(chan, CARD_RESULT_IOERROR);
+            return CARD_RESULT_IOERROR;
+        }
         
         SetResult(chan, CARD_RESULT_READY);
         return CARD_RESULT_READY;

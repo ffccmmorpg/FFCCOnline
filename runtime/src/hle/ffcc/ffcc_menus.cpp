@@ -35,7 +35,7 @@ constexpr uint32_t kPads = 0x80244140u + 4, kPadSize = 0x54, kDebugFlags = 0x803
 constexpr uint32_t kOnePlayer = kGame + 8, kMenuFlag = kGame + 8 + 0x13D3, kGamePaused = kGame + 8 + 0x13D4;
 constexpr uint32_t kPartyObjects = kGame + 0xC5B0, kPartyWork = kGame + 0xC5C0;
 constexpr uint32_t kTempStage = kGraphic + 8, kTempBuffer = kGraphic + 0x71E8, kStep = kSystem + 0x1254;
-constexpr uint32_t kMode = kMenuPcs + 0x740, kTab = kMenuPcs + 0x864, kPhase = kMenuPcs + 0x866, kFade = kMenuPcs + 0x850, kReady = kMenuPcs + 0x85A;
+constexpr uint32_t kMode = kMenuPcs + 0x740, kTab = kMenuPcs + 0x864, kPhase = kMenuPcs + 0x866, kFade = kMenuPcs + 0x850, kReady = kMenuPcs + 0x85A, kShopMenu = kMenuPcs + 0x878;
 constexpr uint32_t kHasShop = 0x8032EEC0u, kForcedTab = 0x8032EEC4u;
 constexpr uint32_t kRequest = 0xBE0;                       // CCaravanWork: 1 shop, 2 smith
 constexpr uint32_t kCreateMenu = 0x8014A7CCu, kPauseAllSe = 0x800C50C8u;
@@ -217,6 +217,17 @@ void Leave(CpuContext* ctx, uint32_t i) {
     if (g_players[i].state == State::Wanted) { g_players[i].state = State::Closed; return; }
     if (g_players[i].state == State::Closed) return;
     const uint32_t work = g_players[i].work;
+    {
+        // Out of a shop before its keeper has been answered: what the shop does when it is left (CShopMenu::Destroy).
+        const bool present = Mem::Read32(kPartyWork + i * 4) == work && Ram(Mem::Read32(kPartyObjects + i * 4));
+        const AsFirst swapped(ctx, i);
+        if (const uint32_t shop = Mem::Read32(kShopMenu); Ram(shop) && Mem::Read8(kReady)) {
+            GameCall(ctx, 0x80052100, 0x80273934, Mem::Read32(shop + 0x18));                       // ReleasePdt
+            if (present) { ctx->gpr[8] = 0; GameCall(ctx, 0x800A05B8, work, 0, 0, 0, 0); }     // CallShop: closed
+            GameCall(ctx, 0x8001FC24, shop);                                                       // operator delete
+            Mem::Write32(kShopMenu, 0);
+        }
+    }
     const uint8_t request = Mem::Read8(work + kRequest);
     Mem::Write8(work + kRequest, 0);
     DrawOne(ctx, i, true);
@@ -228,6 +239,7 @@ void Leave(CpuContext* ctx, uint32_t i) {
 enum class May { No, Refused, Yes };
 May MayOpen(uint32_t i) {
     const uint32_t object = Mem::Read32(kPartyObjects + i * 4);
+    if (i && Mem::Read8(kOnePlayer)) return May::No;                        // the moogle has the second place
     if (Mem::Read32(kMode) != 0 || !Ram(object) || !Ram(Mem::Read32(kPartyWork + i * 4)) || !(Mem::Read8(object + 0x6B8) & 8)) return May::No;
     const uint32_t work = Mem::Read32(object + 0x58);
     const bool ready = (Mem::Read8(object + 0x9A) & 0x80) && ((Mem::Read8(object + 0x9B) & 0x80) || (Mem::Read16(object + 0x6F4) & 6)) &&
@@ -235,13 +247,15 @@ May MayOpen(uint32_t i) {
     return ready ? May::Yes : May::Refused;
 }
 
-// A player on their own may join ("fuse") spells in the command list; the original keeps that for one player, because several
-// combine theirs by casting together. With somebody else around, on this PC or another, joined spells come apart.
+// Whoever is the only one here may join ("fuse") spells in the command list; the original keeps that for one player, because
+// several combine theirs by casting together. With somebody else around, on this PC or another, joined spells come apart.
 bool g_mayJoin[4] = {true, true, true, true};
 void JoinedSpells(CpuContext* ctx, bool alone) {
     constexpr uint32_t kJoined = 0x214, kSlots = 0xBAA, kDoing = 0x520;       // CCaravanWork (0: not joined, -1: goes with the one before)
-    const bool may = alone && Mem::Read8(kOnePlayer) != 0;
     if (Mem::Read32(kMode) != 0) return;
+    int here = 0;
+    for (uint32_t i = 0; i < 4; ++i) here += Ram(Mem::Read32(kPartyObjects + i * 4)) && Ram(Mem::Read32(kPartyWork + i * 4));
+    const bool may = alone && (here == 1 || Mem::Read8(kOnePlayer) != 0);
     for (uint32_t i = 0; i < 4; ++i) {
         const uint32_t object = Mem::Read32(kPartyObjects + i * 4), work = Mem::Read32(kPartyWork + i * 4);
         if (!Ram(object) || !Ram(work) || g_players[i].state != State::Closed) continue;      // an open menu keeps to one rule
@@ -386,7 +400,8 @@ void Frame(CpuContext* ctx, bool friendsInMenus, bool alone) {
         SwallowPress(i, pressed);
     }
     JoinedSpells(ctx, alone);
-    if (!alone) for (uint32_t i = 0; i < 4; ++i) if (!Open(i)) SwallowPress(i, kStart);     // Start stops this PC only: not with friends around
+    // Start stops this PC only: not with friends around, but what stands still already can go on. Nor does it end a menu's pause.
+    if (!stopped && (!alone || g_paused)) for (uint32_t i = 0; i < 4; ++i) if (!Open(i)) SwallowPress(i, kStart);
     MaskPads();
     for (uint32_t i = 0; i < 4; ++i) {
         Player& p = g_players[i];
@@ -567,6 +582,29 @@ extern "C" void menus_joins_8014c6bc(CpuContext* ctx) {
     ctx->gpr[3] = 0;
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8014C6BC, menus_joins_8014c6bc, "menus_joins_8014c6bc");
+
+// The game reads joined spells in the command list only while one player plays; several could not have any. Now a player who
+// is alone here can, so these four look in every mode.
+extern "C" void func_8009F2A4(CpuContext* ctx);   // CCaravanWork::GetNextCmdListIdx
+extern "C" void func_8009F458(CpuContext* ctx);   // GetCmdListItem
+extern "C" void func_8009F730(CpuContext* ctx);   // GetMagicCharge
+extern "C" void func_8009F890(CpuContext* ctx);   // IsSelectedCmdList
+namespace {
+void WithJoined(CpuContext* ctx, void (*original)(CpuContext*)) {
+    const uint8_t one = Mem::Read8(kOnePlayer);
+    if (!one) Mem::Write8(kOnePlayer, 1);
+    original(ctx);
+    if (!one) Mem::Write8(kOnePlayer, 0);
+}
+}
+extern "C" void joined_next_8009f2a4(CpuContext* ctx) { WithJoined(ctx, func_8009F2A4); }
+extern "C" void joined_item_8009f458(CpuContext* ctx) { WithJoined(ctx, func_8009F458); }
+extern "C" void joined_charge_8009f730(CpuContext* ctx) { WithJoined(ctx, func_8009F730); }
+extern "C" void joined_selected_8009f890(CpuContext* ctx) { WithJoined(ctx, func_8009F890); }
+REGISTER_NATIVE_FUNCTION_AS(0x8009F2A4, joined_next_8009f2a4, "joined_next_8009f2a4");
+REGISTER_NATIVE_FUNCTION_AS(0x8009F458, joined_item_8009f458, "joined_item_8009f458");
+REGISTER_NATIVE_FUNCTION_AS(0x8009F730, joined_charge_8009f730, "joined_charge_8009f730");
+REGISTER_NATIVE_FUNCTION_AS(0x8009F890, joined_selected_8009f890, "joined_selected_8009f890");
 
 // ---- what the game says about handhelds
 extern "C" void func_8009B168(CpuContext* ctx);   // CMes::Set

@@ -170,9 +170,9 @@ struct ProgressWindow {
 fs::path Beside(const fs::path& folder) {       // a disc image of the right game next to the program
     std::error_code ec;
     for (const auto& e : fs::directory_iterator(folder, ec)) {
-        std::string kind = e.path().extension().string();
-        for (char& c : kind) c = char(std::tolower(static_cast<unsigned char>(c)));
-        if ((kind == ".iso" || kind == ".gcm") && IdOf(e.path()) == kGameId) return e.path();
+        std::wstring kind = e.path().extension().wstring();             // names may be in any script
+        for (wchar_t& c : kind) if (c >= L'A' && c <= L'Z') c = wchar_t(c + 32);
+        if ((kind == L".iso" || kind == L".gcm") && IdOf(e.path()) == kGameId) return e.path();
     }
     return {};
 }
@@ -184,6 +184,12 @@ bool Prepare() {
     const auto program = RuntimeConfigFile::ExecutableDirectory();
     if (!program) return true;
     const bool quiet = std::getenv("WIICOMPILED_NO_POPUP") != nullptr;
+    {
+        std::error_code ec;
+        if (const fs::path old = *program / "game"; fs::exists(old, ec) && !fs::remove(old, ec))         // an empty one may go
+            throw std::runtime_error("The \"game\" folder next to this program is not complete: files of the disc are missing in it.\n\n"
+                                     "Please delete or rename that folder, then start again to unpack your disc image once more.");
+    }
     fs::path iso = Beside(*program);
 #if defined(_WIN32)
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);

@@ -12,5 +12,9 @@ namespace FfccOnline {
 
 void MonstersFrame(CpuContext* ctx, const Scene& around, const std::string& area);
 void MonstersGone();
+// What a monster is called on every PC. A level holds more monsters for several local players, so their numbers differ
+// from PC to PC; where they stood at first does not.
+int64_t MonsterName(int slot);
+int MonsterSlot(int64_t name);      // -1: there is none here
 
 } // namespace FfccOnline
