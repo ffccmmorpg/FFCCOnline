@@ -35,6 +35,7 @@ constexpr int kStage = 51, kPlayers = 463;      // the scripts' variables: the l
 constexpr uint32_t kRiddle = kEventWork + 40 * 2;                // how far desert_0's riddle is solved
 constexpr int kChaliceMark = 4;
 constexpr int kDiary = 99, kDiaryRows = 256;                     // what the last dungeon's questions are about
+constexpr uint32_t kMap = 0x80245764u;                              // g_MapMng
 constexpr uint32_t kShown = kFlat + 0x12A0;                      // bit 0 clear: a scene plays
 
 float GetF(uint32_t a) { const uint32_t v = Mem::Read32(a); float f; std::memcpy(&f, &v, 4); return f; }
@@ -87,6 +88,8 @@ constexpr Bits kSwitchBits[] = {
     {"desert_1", 5, 2, 12, 14100}, {"meteo_0", 6, 0, 11, 31000}, {"ruin_0", 5, 0, 1, 2500},
     {"ruin_1", 5, 1, 1, 2510}, {"meteo_1", 5, 0, 10, 31100},
 };
+// Plates that remember who was on them, one by one: two friends may each do their part.
+constexpr Bits kSingleBits[] = {{"city_1", 5, 3, 2, 0}, {"city_1", 5, 17, 12, 0}};
 // Talking to Mio starts one of these.
 constexpr int kMioScenes[] = {203, 207, 215, 216, 235, 240, 246, 250, 261, 277};
 // Which tribe the sign in the giants' house stands for.
@@ -94,7 +97,7 @@ constexpr int kSignTribe[4] = {0, 3, 1, 2};
 
 using Key = std::pair<int, int>;                                 // which rule, and the thing's number
 struct Friend { std::map<Key, std::set<int>> on; int heard = -1000, alive = 1; bool told = false; int stage[8] = {}, extra = 0; };
-struct Ride { bool going = false; int goUntil = -1000; };
+struct Ride { bool going = false; int goUntil = -1000, apart = 0; };
 
 int g_now = 0;
 std::string g_scene;
@@ -216,6 +219,25 @@ void Fire(CpuContext* ctx, uint32_t o, const Key& key, const std::vector<Json>& 
     g_fired[o] = Get(o, 5);
 }
 
+// A lift that has been standing on another floor than the host's is set there, without a ride: that would take our players along.
+void LevelLifts(CpuContext* ctx, const Friend& host) {
+    Things([&](uint32_t o, int r, const Key& key) {
+        if (kRules[r].way != Way::Ride || kRules[r].var != 18 || key.second < 1 || key.second > 7) return;
+        Ride& ride = g_rides[key];
+        if (ride.going || g_now < ride.goUntil || (Stage(key.second) != 0) == (host.stage[key.second] != 0)) { ride.apart = 0; return; }
+        if (ride.apart == 0) ride.apart = g_now;
+        if (g_now - ride.apart < 125) return;                    // no longer the ride itself
+        Note("catches up, " + Text(key));
+        ride.apart = 0;
+        SetStage(key.second, host.stage[key.second]);
+        const uint32_t n = uint32_t(key.second), at = host.stage[n] != 0 ? 180 : 0, part = 11 + (n - 1) * 7;      // as initelevater does
+        for (uint32_t i = 0; i < 5; ++i) Call(ctx, 0x8002F710, {kMap, part + i, at, at, 0});                         // CMapMng::SetMapAnimID
+        Call(ctx, 0x8002F6D4, {kMap, Call(ctx, 0x8002F9EC, {kMap, part + 5}), at, at, 0});                           // SetMapObjMime, GetMapObjIdx
+        Call(ctx, 0x8002FD9C, {kMap, 12 + n, at ? 44u : 47u});                                                       // SetIdGrpMask
+        Call(ctx, 0x8002FD9C, {kMap, 23 + n, at ? 47u : 44u});
+    });
+}
+
 // The lasting state of everybody who was here before us, again and again until this level has caught up.
 void CatchUp(CpuContext* ctx, const Friend& f) {
     for (const Latch& l : kLatches)
@@ -259,6 +281,7 @@ void CatchUp(CpuContext* ctx, const Friend& f) {
     });
     if (g_scene == "river_0") for (const int i : {3, 4}) if (f.stage[i] >= 3 && Stage(i) < 3) SetStage(i, 3);
     if (g_scene == "magic_0" && f.stage[0] && !Stage(0) && !Mem::Read32(ScriptGlobal(2042))) { Mem::Write32(ScriptGlobal(2040), 2); Mem::Write32(ScriptGlobal(2041), 1); }
+    for (const Bits& b : kSingleBits) if (SameStage(g_scene, b.scene)) SetStage(b.index, Stage(b.index) | (f.stage[b.index] & (((1 << b.count) - 1) << b.bit)));
     for (const Bits& b : kSwitchBits) {
         if (g_scene != b.scene) {
             if (SameStage(g_scene, b.scene)) SetStage(b.index, Stage(b.index) | (f.stage[b.index] & (((1 << b.count) - 1) << b.bit)));
@@ -465,7 +488,7 @@ void LevelFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     if (any) Tell(Json().Set("a", area).Set("lv", std::move(out)));
 
     std::erase_if(g_friends, [&](const auto& f) { return std::none_of(around.others.begin(), around.others.end(), [&](const Traveller& t) { return t.id == f.first; }); });
-    if (g_now % 25 == 0) for (const auto& [id, f] : g_friends) if (f.told) CatchUp(ctx, f);
+    if (g_now % 25 == 0) for (const auto& [id, f] : g_friends) if (f.told) { CatchUp(ctx, f); if (id == around.host && g_scene == "cave_0") LevelLifts(ctx, f); }
 
     // Our friends stand on things too.
     Things([&](uint32_t o, int r, const Key& key) {
