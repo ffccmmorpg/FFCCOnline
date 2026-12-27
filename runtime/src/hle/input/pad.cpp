@@ -1,3 +1,4 @@
+#include "../ffcc/ffcc_smooth.h"
 #include "hle_stubs.h"
 #include "hle/project_guest_addresses.h"
 #include "memory.h"
@@ -134,7 +135,16 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
     // not go through the host keyboard.
     {
         // "<file>" is player 1, "<file>.1" to "<file>.3" the others while those files exist.
-        const char* padFile = std::getenv("WIICOMPILED_PAD_FILE");
+        // WIICOMPILED_PAD_TAPE=<game frame>:<hex buttons>:<x>:<y>[,...]: player 1 by game frame, the same in every run.
+        static const char* const tape = std::getenv("WIICOMPILED_PAD_TAPE");
+        for (const char* t = tape; t != nullptr && *t != 0;) {
+            unsigned from = 0, btn = 0; int sx = 0, sy = 0, used = 0;
+            if (std::sscanf(t, "%u:%x:%d:%d%n", &from, &btn, &sx, &sy, &used) < 4 || from > FfccSmooth::Tick()) break;
+            statuses[0].err = PAD_ERR_NONE; statuses[0].button = static_cast<uint16_t>(btn);
+            statuses[0].stickX = static_cast<int8_t>(sx); statuses[0].stickY = static_cast<int8_t>(sy);
+            t += used + (t[used] == ',');
+        }
+        const char* padFile = tape ? nullptr : std::getenv("WIICOMPILED_PAD_FILE");
         for (int port = 0; padFile != nullptr && port < PAD_CHANMAX; ++port) {
             if (std::FILE* f = std::fopen(port ? (std::string(padFile) + "." + std::to_string(port)).c_str() : padFile, "rb")) {
                 char buf[64] = {};

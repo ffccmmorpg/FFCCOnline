@@ -46,6 +46,7 @@ struct RuntimeUserConfig {
     std::optional<bool> textureReplacements;
     std::optional<bool> textureDumps;
     std::optional<bool> showFps;
+    std::optional<bool> dynamicFramerate;
     std::optional<uint32_t> disabledPostProcessingPaths;
     std::optional<float> audioVolume;
     std::optional<float> audioMusicVolume;
@@ -464,6 +465,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.skipUnreadyPipelines = FindConfigValue<bool>(document, "video", "skip_unready_pipelines");
     config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
     config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
+    config.dynamicFramerate = FindConfigValue<bool>(document, "video", "dynamic_framerate");
     config.textureReplacements = FindConfigValue<bool>(document, "video", "texture_replacements");
     config.textureDumps = FindConfigValue<bool>(document, "video", "texture_dumps");
     if (auto value = FindConfigUint(document, "video", "disabled_post_processing_paths");
@@ -679,6 +681,11 @@ inline bool SetSkipUnreadyPipelines(bool value) {
 inline bool SetDisableCopyFilter(bool value) {
     Mutable().disableCopyFilter = value;
     return WriteSetting("video", "disable_copy_filter", value ? "true" : "false");
+}
+
+inline bool SetDynamicFramerate(bool value) {
+    Mutable().dynamicFramerate = value;
+    return WriteSetting("video", "dynamic_framerate", value ? "true" : "false");
 }
 
 inline bool SetShowFps(bool value) {
@@ -916,6 +923,10 @@ inline bool SkipUnreadyPipelines(bool fallback = true) {
 
 inline bool DisableCopyFilter(bool fallback = true) {
     return Get().disableCopyFilter.value_or(fallback);
+}
+
+inline bool DynamicFramerate(bool fallback = true) {
+    return Get().dynamicFramerate.value_or(fallback);
 }
 
 inline bool ShowFps(bool fallback = true) {

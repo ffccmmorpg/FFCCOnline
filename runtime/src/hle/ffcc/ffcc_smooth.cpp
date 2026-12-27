@@ -1,0 +1,362 @@
+// Smooth motion: more pictures than game frames, while the game itself keeps its 25 frames a second.
+//
+// Rules, scripts, enemies and hits count frames, so they stay exactly as they are. Once a game frame has been worked
+// out, its movement is played out over the 40 ms it lasts: before each picture in between, everything that moves is
+// taken to where it is at that moment, the game's own drawing functions run, and memory is put back as it was. The last
+// picture of a game frame is the original one, shown when the original showed it, and the game never notices the others.
+#include "ffcc_smooth.h"
+#include "ffcc_menus.h"
+#include "ffcc_stats.h"
+#include "online/online_people.h"
+#include "hle_stubs.h"
+#include "abi_bridge.h"
+#include "gx_guest_write.h"
+#include "memory.h"
+#include "runtime_config.h"
+#include "runtime_log.h"
+#include "settings_overlay.h"
+#include "../audio/ax_dsp.h"
+
+#include <aurora/aurora.h>
+#include <dolphin/gx.h>
+
+#include <SDL3/SDL.h>
+#include <aurora/gfx.h>
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+#if defined(RECOMP_PROJECT_FFCC)
+
+extern "C" int32_t OS__DisableInterrupts_801a65ac();
+extern "C" int32_t OS__RestoreInterrupts_801a65d4(int32_t level);
+void VI_HLE_PresentAt(uint64_t nanos);
+void VI_HLE_ProcessRetracesDeferred(int maxToProcess);
+std::chrono::steady_clock::time_point VI_HLE_LastRetrace();
+void EnsureAuroraFrameActive();
+
+extern "C" void SelectThread_801a9c08(CpuContext* ctx);
+extern "C" void func_80047528(CpuContext* ctx);   // CGraphicPcs::drawFlip
+extern "C" void func_80102FB4(CpuContext* ctx);   // _InitGxFunc
+extern "C" void func_80071B64(CpuContext* ctx);   // CChara::CModel::calcMatrix
+extern "C" void func_80071078(CpuContext* ctx);   // CChara::CModel::dynamics
+extern "C" void func_800722F4(CpuContext* ctx);   // CChara::CModel::CalcSkin
+extern "C" void func_8002FDB0(CpuContext* ctx);   // CMapMng::SetViewMtx
+extern "C" void func_8002E1C0(CpuContext* ctx);   // COctTree::SetDrawFlag
+extern "C" void func_80028FD8(CpuContext* ctx);   // CMapObj::SetDrawFlag
+
+namespace SmoothImpl {      // named: the FFCC sources are compiled as one
+using Clock = std::chrono::steady_clock;
+constexpr uint32_t kRam = 0x80000000u, kRamSize = 0x01800000u;
+constexpr uint32_t kSystem = 0x80244340u, kGraphic = 0x80230E48u, kGamePaused = 0x8021EEC0u + 0x8 + 0x13D4;
+constexpr double kTick = 0.040;
+
+bool g_drawing = false, g_known = false;
+int g_picture = 0;
+bool g_enabled = RuntimeConfigFile::DynamicFramerate();
+uint32_t g_tick = 0;                                  // game frames so far
+// The menus and friends of the port live in memory the GameCube does not have; only what they use of it is kept.
+constexpr uint32_t kHigh = 0x91000000u, kHighSize = 0x06000000u, kChunk = 0x20000u;
+struct Snapshot {
+    uint8_t* p = nullptr;
+    uint8_t& operator[](size_t i) const { return p[i]; }
+};
+Snapshot g_now, g_before;                             // memory after this game frame's work, and after the one before
+size_t At(uint32_t a) { return a < kHigh ? a - kRam : a - kHigh + kRamSize; }
+std::vector<uint32_t> g_chunks;                       // where the pieces are that are kept
+uint32_t g_kept[kHighSize / kChunk] = {};             // the last game frame each piece of the high memory was kept in
+bool InHigh(uint32_t a, uint32_t size) {
+    if (a < kHigh || a >= kHigh + kHighSize - size) return false;
+    return g_kept[(a - kHigh) / kChunk] == g_tick && g_kept[(a + size - 1 - kHigh) / kChunk] == g_tick;
+}
+
+uint32_t R32(uint32_t a) { return ::Memory::Read32(a); }
+
+int FixedPictures() {                                 // WIICOMPILED_SMOOTH=<n>: always n pictures per game frame; 1: off
+    static const int n = [] { const char* e = std::getenv("WIICOMPILED_SMOOTH"); return e ? std::atoi(e) : 0; }();
+    return n;
+}
+
+// Several threads: comparing all of the game's memory twice per picture is most of the cost on one.
+class Helpers {
+public:
+    Helpers() { for (int i = 1; i < kThreads; ++i) std::thread([this] { Work(); }).detach(); }
+    template <class F> void Run(uint32_t parts, F&& f) {
+        job_ = [&f](uint32_t part) { f(part); };
+        parts_ = parts; next_ = 0; left_ = kThreads - 1;
+        round_.fetch_add(1); round_.notify_all();
+        Take();
+        for (int now = left_; now != 0; now = left_) left_.wait(now);
+    }
+private:
+    static constexpr int kThreads = 7;
+    void Take() { for (uint32_t part = next_++; part < parts_; part = next_++) job_(part); }
+    void Work() {
+        for (uint32_t seen = 0;;) {
+            round_.wait(seen); seen = round_;
+            Take();
+            if (--left_ == 0) left_.notify_all();
+        }
+    }
+    std::function<void(uint32_t)> job_;
+    std::atomic<uint32_t> round_{0}, next_{0};
+    std::atomic<int> left_{0};
+    uint32_t parts_ = 0;
+};
+Helpers& Help() { static Helpers* const h = new Helpers; return *h; }
+
+// Makes one side the same as the other, memory or the snapshot, and calls changed(address, size) for every piece that was not.
+template <class F> size_t Copy(bool toMemory, F&& changed) {
+    constexpr size_t kPage = 4096, kLine = 64;
+    static std::vector<std::vector<uint32_t>> found;
+    if (found.size() < g_chunks.size()) found.resize(g_chunks.size());
+    Help().Run(uint32_t(g_chunks.size()), [&](uint32_t part) {
+        found[part].clear();
+        const uint32_t at = g_chunks[part];
+        uint8_t* const live = ::Memory::GetPointer(at, kChunk); uint8_t* const kept = &g_now[At(at)];
+        uint8_t* const to = toMemory ? live : kept; const uint8_t* const from = toMemory ? kept : live;
+        for (size_t p = 0; p < kChunk; p += kPage) {
+            if (std::memcmp(to + p, from + p, kPage) == 0) continue;
+            for (size_t l = p; l < p + kPage; l += kLine) {
+                if (std::memcmp(to + l, from + l, kLine) == 0) continue;
+                std::memcpy(to + l, from + l, kLine);
+                found[part].push_back(at + uint32_t(l));
+            }
+        }
+    });
+    size_t lines = 0;
+    for (size_t part = 0; part < g_chunks.size(); ++part) for (const uint32_t at : found[part]) { changed(at, kLine); ++lines; }
+    return lines;
+}
+
+// Once per game frame: what to keep.
+void ChooseChunks() {
+    g_chunks.clear();
+    for (uint32_t at = 0; at < kRamSize; at += kChunk) g_chunks.push_back(kRam + at);
+    FfccSmooth::Regions used;
+    FfccMenus::Memory(used);
+    FfccOnline::PeopleMemory(used);
+    std::vector<uint32_t> fresh;
+    for (const auto& [from, size] : used) {
+        if (size == 0 || from < kHigh || from + size > kHigh + kHighSize) continue;
+        for (uint32_t c = (from - kHigh) / kChunk; c <= (from + size - 1 - kHigh) / kChunk; ++c) {
+            if (g_kept[c] == g_tick) continue;
+            if (g_kept[c] + 1 != g_tick) fresh.push_back(c);
+            g_kept[c] = g_tick;
+            g_chunks.push_back(kHigh + c * kChunk);
+        }
+    }
+    // Not kept a game frame ago: as if nothing in it had moved.
+    for (const uint32_t c : fresh) std::memcpy(&g_before[At(kHigh + c * kChunk)], ::Memory::GetPointer(kHigh + c * kChunk, kChunk), kChunk);
+}
+
+double Since(Clock::time_point& t) { const auto n = Clock::now(); const double d = std::chrono::duration<double, std::milli>(n - t).count(); t = n; return d; }
+void CallDrawing(CpuContext* ctx) {
+    const uint32_t sentinel = kSystem + 8;
+    const bool paused = ::Memory::Read8(kGamePaused) != 0, still = R32(kSystem + 0x1254) != 0;
+    for (uint32_t order = R32(sentinel + 0x14); order != sentinel && order != 0; order = R32(order + 0x14)) {
+        const uint32_t priority = R32(order), entry = R32(order + 0x20);
+        if (priority < 0x28 || priority > 0x4B) continue;
+        const uint32_t flags = R32(entry + 0x10);              // as in CSystem::ExecScenegraph
+        if (paused ? !(flags & 0x18) : (flags & 0x10) || (still && !(flags & 5))) continue;
+        uint32_t self = R32(order + 0x18) + R32(entry), target = R32(entry + 8);
+        if (const int32_t slot = int32_t(R32(entry + 4)); slot >= 0) target = R32(R32(self + target) + uint32_t(slot));
+        ctx->gpr[3] = self;
+        InvokeIndirectCpu(target, ctx);
+    }
+}
+} // namespace SmoothImpl
+
+#include "ffcc_smooth_state.inl"
+
+namespace FfccSmooth {
+using namespace SmoothImpl;
+bool Drawing() { return g_drawing; }
+int Picture() { return g_picture; }
+float Part() { return g_part; }
+std::pair<uint32_t, uint32_t> StageUsed(uint32_t stage) {
+    const uint32_t start = R32(stage + 8), end = R32(stage + 0xC);
+    uint32_t used = start + 0x80;
+    int guard = 0;
+    for (uint32_t b = R32(R32(stage + 0x110) + 8); b > start && b < end && ::Memory::Read16(b) == 0x4B41 && ++guard < 100000;) {
+        const uint32_t next = R32(b + 8);
+        if (::Memory::Read8(b + 2) & 4) used = std::max(used, std::min(next, end));
+        b = next;
+    }
+    return {start, used - start};
+}
+uint32_t Tick() { return g_tick; }
+void Reset() { g_known = false; g_poses.clear(); }
+bool Enabled() { return FixedPictures() ? FixedPictures() > 1 : g_enabled; }
+void SetEnabled(bool on) { g_enabled = on; g_known = false; }
+}
+
+namespace SmoothImpl {
+struct Times { double keep = 0, move = 0, draw = 0, show = 0, back = 0; int n = 0; size_t pages = 0; } g_times;
+
+void DrawBetween(CpuContext* ctx, double part, Clock::time_point showAt, bool check = false) {
+    Clock::time_point t = Clock::now();
+    const int32_t interrupts = OS__DisableInterrupts_801a65ac();
+    AxDspHle::JoinMixWorker();
+    Copy(false, [](uint32_t, size_t) {});
+    const auto menus = FfccMenus::Keep();
+    const auto registers = std::make_unique<CpuContext>(*ctx);
+    g_times.keep += Since(t);
+    g_drawing = true;
+    MoveEverything(ctx, float(part));
+    g_times.move += Since(t);
+    if (check) CheckArrival(); else {
+    CallDrawing(ctx);
+    GXSetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+    EnsureAuroraFrameActive();
+    GXDrawDone();
+    g_times.draw += Since(t);
+    GXCopyDisp(::Memory::GetPointer(R32(kGraphic + 0x71E4)), GX_TRUE);
+    aurora_wait_for_frame_worker();
+    settings_overlay::Draw();
+    VI_HLE_PresentAt(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(showAt.time_since_epoch()).count()));
+    aurora_wait_for_frame_worker();
+    }
+    g_times.show += Since(t);
+    g_times.pages += Copy(true, [](uint32_t at, size_t size) { GxGuestWrite::NotifyWrite(at, uint32_t(size)); });
+    FfccMenus::PutBack(menus);
+    *ctx = *registers;
+    g_drawing = false;
+    func_80102FB4(ctx);
+    *ctx = *registers;
+    OS__RestoreInterrupts_801a65d4(interrupts);
+    g_times.back += Since(t);
+    if (++g_times.n % 200 == 0 && FfccStats::Enabled()) {
+        RT_LOGF(RT_TAG_GX, "smooth: keep %.2f move %.2f draw %.2f show %.2f back %.2f ms, %zu lines\n", g_times.keep / 200, g_times.move / 200, g_times.draw / 200,
+                g_times.show / 200, g_times.back / 200, g_times.pages / 200);
+        g_times = Times();
+    }
+}
+
+// ---- when to show what
+double g_refresh = 0;                                 // of the screen the window is on
+Clock::time_point g_next{};                           // the next picture of our own is for this moment
+Clock::time_point g_left{};                           // when the game went on
+bool g_instead = false;                               // our pictures were shown and the game's own is not needed
+int g_dropped = 0;
+double g_ours = 6, g_games = 8;                       // ms: one picture of ours; the game's own work in a game frame
+
+double ScreenRefresh() {
+    static uint32_t checked = 0;
+    if (g_refresh == 0 || g_tick - checked > 50) {
+        checked = g_tick;
+        g_refresh = 60;
+        int n = 0;
+        if (SDL_Window** const windows = SDL_GetWindows(&n)) {
+            const SDL_DisplayID display = n > 0 ? SDL_GetDisplayForWindow(windows[0]) : 0;
+            if (const SDL_DisplayMode* const mode = display ? SDL_GetCurrentDisplayMode(display) : nullptr; mode && mode->refresh_rate > 1) g_refresh = mode->refresh_rate;
+            SDL_free(windows);
+        }
+    }
+    return std::min(g_refresh, 240.0);
+}
+
+void Between(CpuContext* ctx, double part, Clock::time_point showAt) {
+    auto t = Clock::now();
+    ++g_picture;
+    DrawBetween(ctx, part, showAt);
+    // Sound and timers fall due meanwhile
+    const CpuContext registers = *ctx;
+    VI_HLE_ProcessRetracesDeferred(1);
+    // The music is played by a thread that wants its turn after every block of sound, as it gets while the game waits.
+    for (int i = 0; i < 16; ++i) {
+        OS_HLE_ProcessAlarmsDeferred(8);
+        const bool more = Audio_HLE_PollOneBlock();
+        const int32_t interrupts = OS__DisableInterrupts_801a65ac();
+        ctx->gpr[3] = 0;
+        SelectThread_801a9c08(ctx);
+        OS__RestoreInterrupts_801a65d4(interrupts);
+        *ctx = registers;
+        if (!more) break;
+    }
+    g_ours += (std::min(Since(t), 25.0) - g_ours) * 0.05;
+}
+
+void BeforeFlip() {
+    if (g_left != Clock::time_point{}) { auto t = g_left; const double ms = Since(t); g_games += (std::min(ms, 60.0) - g_games) * 0.1; }
+    if (g_instead) aurora_skip_next_presentation();
+    g_instead = false;
+}
+void AfterFlip(CpuContext* ctx) {
+    // WIICOMPILED_SMOOTH_FLIP=<n>: as if somebody switched the setting every n game frames.
+    static const char* const flip = std::getenv("WIICOMPILED_SMOOTH_FLIP");
+    static const uint32_t every = flip ? uint32_t(std::max(1, std::atoi(flip))) : 0;
+    if (every && g_tick % every == 0) FfccSmooth::SetEnabled(!FfccSmooth::Enabled());
+    g_left = {};
+    if (!FfccSmooth::Enabled() || R32(kGraphic + 0xC) == 0 || R32(kSystem + 0x1254) == 1) { g_known = false; return; }
+    if (!g_now.p) for (Snapshot* const s : {&g_now, &g_before}) s->p = static_cast<uint8_t*>(std::calloc(size_t(kRamSize) + kHighSize, 1));
+    const auto before = Clock::now();
+    std::swap(g_now, g_before);
+    ChooseChunks();
+    Copy(false, [](uint32_t, size_t) {});
+    if (!g_known) { g_known = true; g_next = {}; return; }
+    LookAtCamera();
+    const auto start = VI_HLE_LastRetrace();
+    const auto after = [](double ms) { return std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(ms)); };
+    constexpr double kTickMs = kTick * 1000, kShown = 6.5;             // the game's own pictures appear this long after the retrace
+    g_picture = 0;
+    if (const int n = FixedPictures(); n > 1) for (int i = 1; i < n; ++i) Between(ctx, double(i) / n, start + after(kTickMs * i / n + kShown));
+    else {
+        // As many as the screen shows, or an even part of that if there is no time for all of them.
+        // One slow frame (a load, a new effect) does not count; the averages do.
+        static double late = 0;                                        // ms after the retrace until our turn
+        late += (std::min(std::chrono::duration<double, std::milli>(before - start).count(), 20.0) - late) * 0.1;
+        const double refresh = ScreenRefresh(), room = kTickMs - 2 - g_games - late;
+        static int g_share = 1;
+        static uint32_t slower = 0;                                    // when it last had to go down: not up again for five seconds
+        const auto cost = [&](int share) { return refresh / share / 25 * g_ours; };
+        if (cost(g_share) > room && refresh / g_share > 30 && g_tick - slower > 10) { ++g_share; slower = g_tick; }
+        else if (g_share > 1 && g_tick - slower > 125 && cost(g_share - 1) < room * 0.93) --g_share;
+        const double rate = refresh / g_share, each = rate / 25;
+        const int whole = int(std::lround(each));
+        // A heavy moment: leave pictures out, so that the game itself is never late.
+        const auto time = [&] { return std::chrono::duration<double, std::milli>(Clock::now() - start).count() + g_ours + g_games < kTickMs - 1.5; };
+        if (whole >= 1 && std::fabs(each - whole) < 0.02 * each) {      // the game's own pictures fit in
+            for (int i = 1; i < whole && time(); ++i) Between(ctx, double(i) / whole, start + after(kTickMs * i / whole + kShown));
+        } else if (rate > 26) {
+            const auto step = after(1000 / rate);
+            const auto end = start + after(kTickMs);
+            if (g_next <= start || g_next > start + 2 * step) g_next = start + step;
+            for (g_instead = true; g_next <= end; g_next += step) {
+                if (g_instead && time()) Between(ctx, std::chrono::duration<double, std::milli>(g_next - start).count() / kTickMs, g_next + after(kShown));
+                else { g_instead = false; ++g_dropped; }
+            }
+        }
+        static uint32_t told = 0;
+        if (FfccStats::Enabled() && g_tick - told >= 125) {
+            told = g_tick;
+            AuroraPresentTiming shown{};
+            aurora_get_present_timing(&shown);
+            if (g_chunks.size() > kRamSize / kChunk) RT_LOGF(RT_TAG_GX, "smooth: menus and friends use %zu KB\n", (g_chunks.size() - kRamSize / kChunk) * kChunk / 1024);
+            RT_LOGF(RT_TAG_GX, "smooth: screen %.1f Hz, showing %.1f a second (measured %.1f, uneven by %.2f ms, slow ones %.1f ms); %.1f ms each, the game itself %.1f, starts at %.1f, left out %d\n", refresh, rate, shown.framesPerSecond, shown.jitterMs, shown.p95FrameTimeMs, g_ours, g_games, late, g_dropped);
+        }
+    }
+    static const bool check = std::getenv("WIICOMPILED_SMOOTH_CHECK") != nullptr;
+    if (check) DrawBetween(ctx, 1, start, true);
+    g_picture = 0;
+    g_left = Clock::now();
+}
+} // namespace SmoothImpl
+
+extern "C" void smooth_flip_80047528(CpuContext* ctx) { SmoothImpl::BeforeFlip(); func_80047528(ctx); SmoothImpl::AfterFlip(ctx); ++SmoothImpl::g_tick; }
+REGISTER_NATIVE_FUNCTION_AS(0x80047528, smooth_flip_80047528, "smooth_flip_80047528");
+
+extern "C" void smooth_pose_80071b64(CpuContext* ctx) { if (!SmoothImpl::g_drawing) SmoothImpl::NotePose(ctx->gpr[3]); func_80071B64(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x80071B64, smooth_pose_80071b64, "smooth_pose_80071b64");
+extern "C" void smooth_swing_80071078(CpuContext* ctx) { if (!SmoothImpl::Swing(ctx)) func_80071078(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x80071078, smooth_swing_80071078, "smooth_swing_80071078");
+
+#endif

@@ -1,3 +1,4 @@
+#include "../ffcc_smooth.h"
 #include "online_people.h"
 #include "../ffcc_menus.h"
 #include "online_map.h"
@@ -125,6 +126,8 @@ struct Person {
     float stoodX = 0, stoodZ = 0;
     int still = 0;                                // frames without a step
     float headX = 0, headY = 0, headDepth = 0;
+    float headWasX = 0, headWasY = 0;             // a game frame ago
+    bool wasVisible = false;
     bool visible = false, broken = false;
 };
 std::map<std::string, std::unique_ptr<Person>> g_people;
@@ -263,6 +266,7 @@ void Pose(CpuContext* ctx, Person& p, const Actor& a, const Lens& lens, uint32_t
     Call(ctx, kSetMatrix, {model, Scratch() + kMatrixAt});
     Mem::Write32(model + 0x98, a.parts);
 
+    p.headWasX = p.headX; p.headWasY = p.headY; p.wasVisible = p.visible;
     float x = 0, y = 0, depth = 1e6f;
     p.visible = Project(lens, a.x, a.y + 10, a.z, x, y, depth) && x > -120 && x < 760 && y > -140 && y < 620 && depth < 1500;
     if (!Project(lens, a.x, a.y + 28 * a.scale, a.z, p.headX, p.headY, p.headDepth)) p.visible = false;
@@ -434,6 +438,7 @@ static void Spread(const Scene& around, const std::vector<Actor>& mine) {
     }
 }
 
+extern uint32_t g_poseBlocks;
 void PeopleFrame(CpuContext* ctx, bool travelling) {
     ++g_time;
     const std::string scene = travelling ? SceneName() : std::string();
@@ -499,6 +504,7 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
         if (!busy) busy = Dress(ctx, p, a);
         poses.Room();
         if (p.body) Pose(ctx, p, a, lens, flags, shade, p.caravan != around.caravan && !IsTown(scene));
+        g_poseBlocks = poses.block;
         ++it;
     }
     *ctx = *registers;
@@ -507,6 +513,13 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
 void PeopleWaiting() {
     if (g_area.empty() || g_area.rfind("world/", 0) == 0) return;
     if (++g_time % 2 == 0) if (const std::vector<Actor> mine = MyParty(); !mine.empty()) ShowMyself(g_area, g_time, mine);
+}
+
+uint32_t g_poseBlocks = 0;             // used this game frame
+void PeopleMemory(FfccSmooth::Regions& used) {
+    if (g_people.empty() || !g_stage) return;
+    used.push_back(FfccSmooth::StageUsed(g_stage));
+    for (uint32_t half = 0; half < 2; ++half) used.emplace_back(kPoseMemory + half * kPoseBlocks * kPoseSize, (g_poseBlocks + 1) * kPoseSize);
 }
 
 void PeopleNames(CpuContext* ctx) {
@@ -523,8 +536,10 @@ void PeopleNames(CpuContext* ctx) {
     const std::string mine = Around().caravan;
     for (const Person* p : order) {
         const float far = std::clamp((500 - p->headDepth) / 150, 0.0f, 1.0f);
-        painter.Centered(p->headX, p->headY - 16, p->samples.back().actor.name, p->caravan == mine ? kGold : kCream, 0.6f, far * 0.95f);
-        if (p == host) painter.Crown(p->headX - 9, p->headY - 30, 18, far);
+        const bool walks = FfccSmooth::Drawing() && p->wasVisible && std::hypot(p->headX - p->headWasX, p->headY - p->headWasY) < 60;
+        const float back = walks ? 1 - FfccSmooth::Part() : 0, headX = p->headX - (p->headX - p->headWasX) * back, headY = p->headY - (p->headY - p->headWasY) * back;
+        painter.Centered(headX, headY - 16, p->samples.back().actor.name, p->caravan == mine ? kGold : kCream, 0.6f, far * 0.95f);
+        if (p == host) painter.Crown(headX - 9, headY - 30, 18, far);
     }
 }
 
@@ -539,9 +554,9 @@ REGISTER_NATIVE_FUNCTION_AS(0x80079938, online_chara_80079938, "online_chara_800
 
 // Both throw every model away: ours have to go first.
 void FfccOnlineSceneChange(CpuContext* ctx, uint32_t name);
-extern "C" void online_scene_800216e4(CpuContext* ctx) { const CpuContext saved = *ctx; PeopleGone(ctx); FfccOnlineSceneChange(ctx, saved.gpr[4]); *ctx = saved; func_800216E4(ctx); }
+extern "C" void online_scene_800216e4(CpuContext* ctx) { FfccSmooth::Reset(); const CpuContext saved = *ctx; PeopleGone(ctx); FfccOnlineSceneChange(ctx, saved.gpr[4]); *ctx = saved; func_800216E4(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800216E4, online_scene_800216e4, "online_scene_800216e4");
-extern "C" void online_map_800215cc(CpuContext* ctx) { const CpuContext saved = *ctx; PeopleGone(ctx); *ctx = saved; func_800215CC(ctx); }
+extern "C" void online_map_800215cc(CpuContext* ctx) { FfccSmooth::Reset(); const CpuContext saved = *ctx; PeopleGone(ctx); *ctx = saved; func_800215CC(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800215CC, online_map_800215cc, "online_map_800215cc");
 
 #endif // RECOMP_PROJECT_FFCC

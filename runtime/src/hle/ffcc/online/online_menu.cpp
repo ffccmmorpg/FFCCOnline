@@ -1,4 +1,5 @@
 // The online menus: Local / Online -> servers -> this PC's caravans (or the open ones) -> characters -> the caravan's camp.
+#include "../ffcc_smooth.h"
 #include "online_menu.h"
 #include "online_draw.h"
 
@@ -715,7 +716,7 @@ void MenuInput(uint16_t pressed) {
 }
 
 void DrawMenu(CpuContext* ctx) {
-    if (g.sound) PlaySound(ctx, std::exchange(g.sound, 0));
+    if (g.sound && !FfccSmooth::Drawing()) PlaySound(ctx, std::exchange(g.sound, 0));
     if (!MenuOpen()) return;
     Painter p(ctx);
     const View v = g.page >= Page::Caravans ? Look() : View();

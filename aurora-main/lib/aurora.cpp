@@ -56,6 +56,8 @@ AuroraConfig g_config;
 uint32_t g_sdlCustomEventsStart;
 char g_gameName[4];
 std::atomic<AuroraFrameWorkerWaitCallback> g_frameWorkerWaitCallback{nullptr};
+// The frame being sealed is finished but not shown: pictures at other moments were shown in its place.
+std::atomic<bool> g_skipPresentation{false};
 // Presentation schedule for the frame being sealed, set by the producer. Jobs carry absolute
 // deadlines derived from it, so the presenter cannot drift. Zero means present when ready.
 std::atomic<uint64_t> g_presentScheduleBaseNanos{0};
@@ -1116,8 +1118,10 @@ void enqueue_presentations(std::vector<PresentationJob>&& jobs) {
   ensure_presenter_started();
   // Scale the bound with the group being handed over: a 240 Hz frame enqueues four jobs at once,
   // and a bound sized for two groups blocked the frame worker on a draining one.
+  // Pictures drawn between game frames (runtime hle/ffcc/ffcc_smooth.cpp) come one by one, up to a dozen ahead.
+  constexpr size_t kDrawnAhead = 24;
   const size_t maximumQueuedJobs =
-      (std::max)(static_cast<size_t>(2 * (gx::MaxInterpolatedFrames + 1)), 3 * jobs.size());
+      (std::max)({static_cast<size_t>(2 * (gx::MaxInterpolatedFrames + 1)), 3 * jobs.size(), kDrawnAhead});
   std::unique_lock lock(g_presenter.mutex);
   if (g_presenter.stop) {
     return;
@@ -1345,6 +1349,7 @@ struct SealedFrameContext {
   uint32_t logicalFrame = 0;
   bool interpolationActive = false;
   bool replayInterpolatedFrames = false;
+  bool skipPresentation = false;
 };
 
 // Phase 1: everything that touches producer-shared renderer state. Needs g_rendererGpuMutex and
@@ -1366,6 +1371,7 @@ void seal_frame_locked(gfx::SealedFrame& sealedFrame, SealedFrameContext& ctx) {
   ctx.interpolatedFrameCount = gx::interpolated_frame_count();
   ctx.interpolationActive = ctx.interpolatedFrameCount != 0;
   ctx.replayInterpolatedFrames = ctx.interpolationActive && gx::frame_interpolation_replay_safe();
+  ctx.skipPresentation = g_skipPresentation.exchange(false, std::memory_order_acq_rel);
   ctx.scheduleBaseNanos = g_presentScheduleBaseNanos.load(std::memory_order_acquire);
   ctx.scheduleIntervalNanos = g_presentScheduleIntervalNanos.load(std::memory_order_acquire);
   const auto windowSize = window::get_window_size();
@@ -1477,6 +1483,9 @@ std::vector<PresentationJob> encode_sealed_frame(gfx::SealedFrame& sealedFrame, 
       .interpolated = false,
   });
   submitEncodedSlot(encoder);
+  if (ctx.skipPresentation) {
+    presentationJobs.clear();
+  }
 
   // A group that finished encoding past its anchor slides forward by whole display periods, never
   // per slot. The cursor keeps two groups off one anchor, which bursts then holds for a period.
@@ -1818,6 +1827,7 @@ void aurora_set_present_schedule(uint64_t baseNanos, uint64_t intervalNanos) {
   aurora::g_presentScheduleBaseNanos.store(baseNanos, std::memory_order_release);
   aurora::g_presentScheduleIntervalNanos.store(intervalNanos, std::memory_order_release);
 }
+void aurora_skip_next_presentation() { aurora::g_skipPresentation.store(true, std::memory_order_release); }
 void aurora_report_producer_paced(bool paced) {
 #ifdef AURORA_ENABLE_GX
   aurora::gx::report_producer_paced(paced);

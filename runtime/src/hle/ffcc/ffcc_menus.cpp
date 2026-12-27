@@ -209,7 +209,7 @@ void DrawOne(CpuContext* ctx, uint32_t i, bool end) {
             closed = Mem::Read8(kMenuFlag) == 0;
         }
     }
-    if (closed) Closed(i);
+    if (closed && !FfccSmooth::Drawing()) Closed(i);
 }
 
 void Leave(CpuContext* ctx, uint32_t i) {
@@ -389,6 +389,27 @@ void Draw(CpuContext* ctx) {
         if (!goal.empty()) paint.Text(at + w + 6, y + 207, goal, kGold, std::min(0.55f, 0.55f * (310 - w) / std::max(1.0f, paint.Width(goal, 0.55f))));
     }
     *ctx = *registers;
+}
+
+void Memory(FfccSmooth::Regions& used) {
+    for (uint32_t i = 0; i < 4; ++i) if (g_players[i].state == State::Open || g_players[i].state == State::Leaving) {
+        used.push_back(FfccSmooth::StageUsed(WorkStage(i)));
+        used.emplace_back(kPoses + i * 2 * kPosesSize, 2 * kPosesSize);
+    }
+}
+void PictureLists(std::vector<uint32_t>& lists) {
+    size_t n = 0;
+    for (const Range& r : kOwn) { if (kMenuPcs + 0x84C >= r.at && kMenuPcs + 0x84C < r.at + r.size) { n += (kMenuPcs + 0x84C - r.at) / 4; break; } n += r.size / 4; }
+    for (const Player& p : g_players) if (p.state == State::Open) { lists.push_back(p.own[n]); lists.push_back(p.own[n + 1]); }      // 0x84C and 0x850
+}
+std::shared_ptr<void> Keep() {
+    if (!AnyOpen()) return nullptr;
+    const auto kept = std::make_shared<std::array<Player, 4>>();
+    std::copy(std::begin(g_players), std::end(g_players), kept->begin());
+    return kept;
+}
+void PutBack(const std::shared_ptr<void>& kept) {
+    if (kept) { const auto& from = *std::static_pointer_cast<std::array<Player, 4>>(kept); std::copy(from.begin(), from.end(), std::begin(g_players)); }
 }
 
 void CloseAll(CpuContext* ctx) {

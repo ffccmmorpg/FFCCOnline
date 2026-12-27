@@ -30,6 +30,7 @@ constexpr uint32_t kAIDmaCallbackAddr = GuestAddr::AIDmaCallback;
 // Max completed 3 ms DMA blocks delivered per tick. Draining several at once catches up
 // backlog from a long frame without letting a large stall spiral into an unbounded loop.
 constexpr int kMaxBlocksPerTick = 4;
+int g_blocksPerTick = kMaxBlocksPerTick;
 
 struct AIDmaState {
     std::mutex mutex;
@@ -476,7 +477,7 @@ void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
             g_ai.bytesLeft = g_ai.length;
         }
 
-        if (++blocksCompleted >= kMaxBlocksPerTick) {
+        if (++blocksCompleted >= g_blocksPerTick) {
             break;
         }
     }
@@ -527,6 +528,17 @@ void Audio_HLE_Poll(CpuContext* ctx)
     MusicAttenuation::TickGuest();  // Mario Kart music ducking: reads Mario Kart sound-player globals
 #endif
     Audio_HLE_Tick(ctx, static_cast<uint32_t>(ConsumeAudioPollDeltaMicros()));
+}
+
+// One block at most; true while another one is due. For a caller that lets the guest's sound thread run after each.
+bool Audio_HLE_PollOneBlock()
+{
+    g_blocksPerTick = 1;
+    Audio_HLE_PollDeferred();
+    g_blocksPerTick = kMaxBlocksPerTick;
+    std::lock_guard<std::mutex> lock(g_ai.mutex);
+    const double rate = static_cast<double>(g_ai.sampleRate) * kAudioChannels * kBytesPerSample;
+    return g_ai.enabled && g_ai.length != 0 && rate > 0 && g_ai.accumulatorSeconds >= g_ai.length / rate;
 }
 
 void Audio_HLE_PollDeferred()

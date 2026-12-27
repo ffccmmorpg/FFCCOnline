@@ -83,6 +83,14 @@ kept in `Config.toml` (`resolution_multiplier`). 2x suits a 1080p screen, 4x a 4
 effects that reuse the picture follow it. The pictures the game blurs with stay small on purpose, so that a soft background or
 a glow is as soft as it was meant to be.
 
+### Smooth motion
+
+The game works out 25 frames a second and counts everything in them: rules, enemies, scripts, hits. It still does. In between,
+the port draws as many extra pictures as the screen shows (up to 240 Hz): each has characters posed and the camera, effects,
+hair, scenery and menus placed for its own moment, and then the game's memory is put back as it was, so fights, saves and
+online play come out the same. If there is no time for all of them it draws every second or third. F10 > Graphics > "Smooth
+motion" (`dynamic_framerate` under `[video]`) turns it off for the original 25; it can be switched during play.
+
 ### First start, and moving the game to another PC
 
 Without a disc folder the game looks for a `.iso`/`.gcm` of the PAL disc beside `WiiCompiled.exe`, or asks for one, and

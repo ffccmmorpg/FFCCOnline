@@ -537,6 +537,8 @@ void PaceToRetraceBoundary(Clock::time_point deadline) {
 // Single owner of the Aurora frame presentation sequence: seals the active frame, optionally paces the
 // producer to the VI retrace boundary, and pre-warms the next frame. Paced from GXCopyDisp; unpaced for
 // the retrace-context black/boot present path in AdvanceRetrace.
+static void FinishPresent(bool presentedXfb);
+
 void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
     if (s_presentSequenceActive.exchange(true, std::memory_order_acq_rel)) {
         return;
@@ -619,6 +621,32 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
     FfccSoundMode::ForceStereoPlayMode();
     FfccCheats::Tick();
 #endif
+    FinishPresent(presentedXfb);
+}
+
+#if defined(RECOMP_PROJECT_FFCC)
+// A picture between two game frames (hle/ffcc/ffcc_smooth.cpp): shown at a moment of its own, outside the retrace
+// bookkeeping, so the guest's clock does not see it.
+void VI_HLE_PresentAt(uint64_t nanos) {
+    if (s_presentSequenceActive.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    // Aurora shows a frame 6.5 ms after the boundary before its anchor.
+    constexpr uint64_t kInterval = 20'000'000, kOffset = 6'500'000;
+    aurora_set_present_schedule(nanos + kInterval - kOffset, kInterval);
+    aurora_end_frame();
+    settings_overlay::AdvancePresentedFrame();
+    FinishPresent(false);
+    s_presentSequenceActive.store(false, std::memory_order_release);
+}
+
+std::chrono::steady_clock::time_point VI_HLE_LastRetrace() {
+    std::lock_guard<std::mutex> lock(g_viMutex);
+    return g_vi.lastRetrace;
+}
+#endif
+
+static void FinishPresent(bool presentedXfb) {
     g_auroraFrameActive.store(false, std::memory_order_release);
     g_auroraFrameHadWork.store(false, std::memory_order_release);
     if (presentedXfb) {

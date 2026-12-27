@@ -11,6 +11,7 @@
 //   WIICOMPILED_RECORD=<first>,<last>[,<step>] - with WIICOMPILED_SHOT_DIR set, capture consecutive scene
 //       frames as n<number>.png, to see flicker.
 #include "hle_stubs.h"
+#include "ffcc_smooth.h"
 #include "abi_bridge.h"
 #include "runtime_log.h"
 #include "memory.h"
@@ -58,6 +59,13 @@ void Record() {
         return e != nullptr && step > 0 ? std::getenv("WIICOMPILED_SHOT_DIR") : nullptr;
     }();
     if (dir == nullptr) return;
+    if (FfccSmooth::Drawing()) {                         // n<frame>_<k>.png: on the way to that frame
+        if (frame >= first && frame <= last && (frame - first) % step == 0) {
+            const std::string path = std::string(dir) + "/n" + std::to_string(frame) + "_" + std::to_string(FfccSmooth::Picture()) + ".png";
+            aurora_request_frame_capture(aurora::gfx::current_frame() + 1u, path.c_str());
+        }
+        return;
+    }
     if (const uint32_t n = frame++; n >= first && n <= last && (n - first) % step == 0) {
         const std::string path = std::string(dir) + "/n" + std::to_string(n) + ".png";
         aurora_request_frame_capture(aurora::gfx::current_frame() + 1u, path.c_str());
@@ -108,7 +116,7 @@ extern "C" void create_start_script_80015610(CpuContext* ctx) {
 REGISTER_NATIVE_FUNCTION_AS(0x80015610, create_start_script_80015610, "create_start_script_80015610");
 
 extern "C" void func_800148F4(CpuContext* ctx);   // CGame::Draw
-extern "C" void draw_pokes_800148f4(CpuContext* ctx) { ApplyPokes(); Record(); func_800148F4(ctx); }
+extern "C" void draw_pokes_800148f4(CpuContext* ctx) { if (!FfccSmooth::Drawing()) ApplyPokes(); Record(); func_800148F4(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800148F4, draw_pokes_800148f4, "draw_pokes_800148f4");
 
 // Registered one by one: the translator finds overrides by scanning for literal addresses.

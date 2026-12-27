@@ -631,6 +631,32 @@ gfx::TextureHandle resolve_static_texture(const GXTexObj_& obj) {
   return handle;
 }
 
+// The caches above go by where the bytes are. FFCC draws its text with one font and writes each colour's palette to
+// the same place in turn, so every word rebuilt the font's texture. This one goes by what the bytes are.
+struct PaletteContentKey {
+  u64 textureDigest = 0;
+  u64 tlutDigest = 0;
+  u32 width = 0;
+  u32 height = 0;
+  u32 mips = 0;
+  u32 format = 0;
+  u32 tlutFormat = 0;
+  u32 tlutEntries = 0;
+
+  bool operator==(const PaletteContentKey& rhs) const = default;
+  template <typename H>
+  friend H AbslHashValue(H h, const PaletteContentKey& key) {
+    return H::combine(std::move(h), key.textureDigest, key.tlutDigest, key.width, key.height, key.mips, key.format,
+                      key.tlutFormat, key.tlutEntries);
+  }
+};
+struct PaletteContentEntry {
+  gfx::TextureHandle handle;
+  u64 usedRevision = 0;
+};
+constexpr size_t kPaletteContentLimit = 128;
+static absl::flat_hash_map<PaletteContentKey, PaletteContentEntry> s_paletteContentCache;
+
 gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GXTlutObj_& tlut) {
   ZoneScoped;
 
@@ -671,6 +697,20 @@ gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GX
     const u32 dataSize = GXGetTexBufferSize(static_cast<u16>(obj.width()), static_cast<u16>(obj.height()),
                                             obj.format(), obj.has_mips(),
                                             obj.has_mips() ? static_cast<u8>(obj.mip_count() - 1) : 0);
+    const PaletteContentKey contentKey{
+        .textureDigest = digest_source_bytes(obj.data, dataSize),
+        .tlutDigest = digest_source_bytes(tlut.data, static_cast<size_t>(tlut.numEntries) * 2),
+        .width = obj.width(),
+        .height = obj.height(),
+        .mips = obj.mip_count(),
+        .format = obj.format(),
+        .tlutFormat = static_cast<u32>(tlut.format),
+        .tlutEntries = tlut.numEntries,
+    };
+    if (const auto it = s_paletteContentCache.find(contentKey); it != s_paletteContentCache.end()) {
+      it->second.usedRevision = s_staticTextureCacheValidationRevision;
+      handle = it->second.handle;
+    } else {
     auto converted = gfx::convert_texture_palette(
         obj.format(), obj.width(), obj.height(), obj.mip_count(), {static_cast<const u8*>(obj.data), dataSize},
         tlut.format, tlut.numEntries, {static_cast<const u8*>(tlut.data), static_cast<size_t>(tlut.numEntries) * 2});
@@ -681,6 +721,16 @@ gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GX
         gfx::new_static_texture_2d(obj.width(), obj.height(), obj.mip_count(), GX_TF_RGBA8_PC,
                                    {converted.data.data(), converted.data.size()}, false, "GX Static Palette Texture");
     handle->hasArbitraryMips = converted.hasArbitraryMips;
+      if (s_paletteContentCache.size() >= kPaletteContentLimit) {
+        absl::erase_if(s_paletteContentCache, [](const auto& item) {
+          return s_staticTextureCacheValidationRevision - item.second.usedRevision > kPaletteContentLimit;
+        });
+        if (s_paletteContentCache.size() >= kPaletteContentLimit) {
+          s_paletteContentCache.clear();
+        }
+      }
+      s_paletteContentCache[contentKey] = {handle, s_staticTextureCacheValidationRevision};
+    }
   }
   if (!obj.no_cache() && !tlut.no_cache()) {
     store_cached_texture(obj, handle, tlut.tlutObjId, tlut.tlutDataVersion);
@@ -1104,6 +1154,7 @@ void invalidate_static_texture_cache() noexcept {
     s_tlutObjectCaches.clear();
     s_staticTextureSourceCache.clear();
     s_staticPaletteTextureSourceCache.clear();
+    s_paletteContentCache.clear();
     s_texObjSourceKeys.clear();
     s_texObjPaletteSourceKeys.clear();
     s_texObjSourceKeyMemo.reset();
@@ -2065,6 +2116,7 @@ void shutdown() noexcept {
   s_tlutObjectCaches.clear();
   s_staticTextureSourceCache.clear();
   s_staticPaletteTextureSourceCache.clear();
+  s_paletteContentCache.clear();
   s_texObjSourceKeys.clear();
   s_texObjPaletteSourceKeys.clear();
   s_texObjSourceKeyMemo.reset();
