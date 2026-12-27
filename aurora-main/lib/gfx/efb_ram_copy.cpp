@@ -106,6 +106,7 @@ void ensure_native_texture(PendingCopy& pending, TextureHandle* cache = nullptr)
       0.0f, 0.0f, 1.0f, 1.0f,  // offset, scale
       0.0f, 64.0f, 0.0f, 0.0f, // copy filter, inactive
       0.0f, 1.0f, 0.0f, 1.0f,  // opaque alpha, row stride, vertical clamp range
+      0.0f, 0.0f, 1.0f, 1.0f,  // inside: left, top, right, bottom
   };
   pending.nativeBlitUniform = push_uniform(nativeBlitUniform);
 }

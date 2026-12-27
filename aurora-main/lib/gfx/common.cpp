@@ -585,6 +585,15 @@ void resolve_pass(TextureHandle texture, ClipRect rect, bool clearColor, bool cl
       clampBottom ? uniformSourceRect.y() + uniformSourceRect.w() : srcH;
   const float clampTopUv = (clampTopPixels + 0.5f) / srcH;
   const float clampBottomUv = (clampBottomPixels - 0.5f) / srcH;
+  // A rectangle can end inside a pixel when the picture is not a whole multiple of the game's size. Linear
+  // sampling must not reach past the last whole pixel, or a shrunk picture gets an edge of what lies beside it.
+  const auto innerEdges = [](float start, float size, float srcSize) {
+    const float first = std::ceil(start - 0.01f) + 0.5f;
+    const float last = std::floor(start + size + 0.01f) - 0.5f;
+    return std::pair{std::min(first, std::max(last, 0.5f)) / srcSize, std::max(last, first) / srcSize};
+  };
+  const auto [innerLeft, innerRight] = innerEdges(uniformSourceRect.x(), uniformSourceRect.z(), srcW);
+  const auto [innerTop, innerBottom] = innerEdges(uniformSourceRect.y(), uniformSourceRect.w(), srcH);
   // Push UV transform uniform for tex_copy_conv (crop region in UV space)
   const std::array resolveUniform{
       uniformSourceRect.x() / srcW,
@@ -599,6 +608,10 @@ void resolve_pass(TextureHandle texture, ClipRect rect, bool clearColor, bool cl
       std::max(copyFilterRowStride, 1.0f),
       clampTopUv,
       clampBottomUv,
+      innerLeft,
+      innerTop,
+      innerRight,
+      innerBottom,
   };
   prevPass.resolveUniformRange = push_uniform(resolveUniform);
   const bool clearFullTarget = rect.x <= 0 && rect.y <= 0 &&

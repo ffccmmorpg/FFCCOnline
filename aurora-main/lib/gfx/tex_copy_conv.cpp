@@ -27,6 +27,7 @@ struct UVTransform {
     scale: vec2f,
     copy_filter: vec4f,
     flags: vec4f,
+    inside: vec4f,
 };
 @group(0) @binding(2) var<uniform> uv_xf: UVTransform;
 
@@ -70,11 +71,13 @@ fn apply_opaque_alpha(c: vec4f) -> vec4f {
 }
 
 fn clamp_copy_uv(uv: vec2f) -> vec2f {
-    return vec2f(uv.x, clamp(uv.y, uv_xf.flags.z, uv_xf.flags.w));
+    return vec2f(clamp(uv.x, uv_xf.inside.x, uv_xf.inside.z), clamp(uv.y, uv_xf.flags.z, uv_xf.flags.w));
 }
 
 fn sample_copy(uv: vec2f) -> vec4f {
-    let current = textureSample(src, src_samp, clamp_copy_uv(uv));
+    // The copied pixel itself stays within the rectangle; the rows above and below it need not.
+    let current = textureSample(src, src_samp,
+        clamp_copy_uv(vec2f(uv.x, clamp(uv.y, uv_xf.inside.y, uv_xf.inside.w))));
     if (uv_xf.copy_filter.w == 0.0) {
         return apply_opaque_alpha(current);
     }

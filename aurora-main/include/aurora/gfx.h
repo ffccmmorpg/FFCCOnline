@@ -80,6 +80,9 @@ uint32_t aurora_get_queued_pipeline_count();
 
 // Controls whether display copies bypass the Wii's vertical copy filter.
 void aurora_set_disable_copy_filter(bool disabled);
+// While on, texture copies come out at the size they have at 1x. For copies a game shrinks in order to blur:
+// a small picture that grows with the internal resolution would lose the softness it is made for.
+void aurora_set_unscaled_copies(bool enabled);
 bool aurora_get_disable_copy_filter();
 
 // Guest-RAM write tracking. `generation` changes whenever guest RAM covering a host range was

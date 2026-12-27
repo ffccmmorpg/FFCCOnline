@@ -140,6 +140,8 @@ std::array<u32, 3> combined_copy_filter_coefficients(const std::array<u8, 7>& vf
   };
 }
 
+bool g_unscaledCopies = false;
+
 aurora::Vec2<uint32_t> scale_copy_dst(u32 logicalWidth, u32 logicalHeight) {
   if (g_gxState.viewportPolicy == AURORA_VIEWPORT_NATIVE) {
     return {logicalWidth, logicalHeight};
@@ -151,8 +153,13 @@ aurora::Vec2<uint32_t> scale_copy_dst(u32 logicalWidth, u32 logicalHeight) {
     return {logicalWidth, logicalHeight};
   }
 
-  const float scaleX = static_cast<float>(targetWidth) / static_cast<float>(logicalFbWidth);
-  const float scaleY = static_cast<float>(targetHeight) / static_cast<float>(logicalFbHeight);
+  float scaleX = static_cast<float>(targetWidth) / static_cast<float>(logicalFbWidth);
+  float scaleY = static_cast<float>(targetHeight) / static_cast<float>(logicalFbHeight);
+  if (g_unscaledCopies && scaleY > 1.0f) {
+    // A wide picture has more columns than the game knows of at 1x as well.
+    scaleX /= scaleY;
+    scaleY = 1.0f;
+  }
   const auto scaledWidth = std::max<u32>(static_cast<u32>(std::lround(static_cast<float>(logicalWidth) * scaleX)), 1);
   const auto scaledHeight = std::max<u32>(static_cast<u32>(std::lround(static_cast<float>(logicalHeight) * scaleY)), 1);
   return {scaledWidth, scaledHeight};
@@ -303,6 +310,8 @@ GXRenderModeObj GXMpal480IntDf = {
     {6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6},
     {8, 8, 10, 12, 10, 8, 8},
 };
+
+void aurora_set_unscaled_copies(bool enabled) { g_unscaledCopies = enabled; }
 
 void GXAdjustForOverscan(GXRenderModeObj* rmin, GXRenderModeObj* rmout, u16 hor, u16 ver) {
   *rmout = *rmin;

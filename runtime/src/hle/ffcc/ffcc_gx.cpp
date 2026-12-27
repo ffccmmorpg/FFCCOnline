@@ -211,3 +211,41 @@ extern "C" void GX__SetVAT_ffcc() {}
 extern "C" void GX__SetVCD_ffcc() {}
 PPC_NATIVE_OVERRIDE_VOID(801a1838, GX__SetVAT_ffcc, (), ());
 PPC_NATIVE_OVERRIDE_VOID(801a0fb8, GX__SetVCD_ffcc, (), ());
+
+// The game blurs with small pictures: the screen shrunk to half its size or less, and the outline of a glowing
+// character drawn small, both stretched over the screen again. They keep their 1x size at every resolution, or the
+// blurred distance, the motion blur and the glows would be sharper than they were made to be.
+extern "C" void aurora_set_unscaled_copies(bool enabled);
+extern "C" void func_80016968(CpuContext* ctx);     // CGraphic::CreateSmallBackTexture
+extern "C" void func_800DE29C(CpuContext* ctx);     // BlurChara_AfterDrawModelCallback
+extern "C" void func_80017980(CpuContext* ctx);     // CGraphic::GetBackBufferRect2(dst, ...)
+
+namespace {
+enum class Blurring { No, SmallPicture, Glow } g_blurring = Blurring::No;
+int g_blurCopies = 0;               // since it began
+uint32_t g_blurSaved = 0;           // where the glow keeps the part of the screen it draws over
+
+void WhileBlurring(CpuContext* ctx, Blurring kind, void (*original)(CpuContext*)) {
+    const Blurring before = g_blurring;
+    g_blurring = kind;
+    g_blurCopies = 0;
+    original(ctx);
+    g_blurring = before;
+}
+}  // namespace
+
+extern "C" void small_back_texture_80016968(CpuContext* ctx) { WhileBlurring(ctx, Blurring::SmallPicture, func_80016968); }
+extern "C" void blur_chara_800de29c(CpuContext* ctx) { WhileBlurring(ctx, Blurring::Glow, func_800DE29C); }
+extern "C" void back_buffer_rect_80017980(CpuContext* ctx) {
+    ++g_blurCopies;
+    if (g_blurCopies == 1) g_blurSaved = ctx->gpr[4];
+    // Four copies hold the quarters of the screen at full size, the fifth is the small picture.
+    const bool small = (g_blurring == Blurring::SmallPicture && g_blurCopies == 5) ||
+                       (g_blurring == Blurring::Glow && g_blurCopies > 1 && ctx->gpr[4] != g_blurSaved);
+    if (small) aurora_set_unscaled_copies(true);
+    func_80017980(ctx);
+    if (small) aurora_set_unscaled_copies(false);
+}
+REGISTER_NATIVE_FUNCTION_AS(0x80016968, small_back_texture_80016968, "small_back_texture_80016968");
+REGISTER_NATIVE_FUNCTION_AS(0x800DE29C, blur_chara_800de29c, "blur_chara_800de29c");
+REGISTER_NATIVE_FUNCTION_AS(0x80017980, back_buffer_rect_80017980, "back_buffer_rect_80017980");

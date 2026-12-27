@@ -76,6 +76,13 @@ empty file named `portable.txt` sits next to `WiiCompiled.exe`, in which case ev
 type nul > build-ffcc\portable.txt
 ```
 
+### Resolution
+
+F10 > Resolution draws the game at 2x, 4x or another multiple of the original's detail; it can change during play and is
+kept in `Config.toml` (`resolution_multiplier`). 2x suits a 1080p screen, 4x a 4K one. Shadows, reflections, heat haze and other
+effects that reuse the picture follow it. The pictures the game blurs with stay small on purpose, so that a soft background or
+a glow is as soft as it was meant to be.
+
 ### First start, and moving the game to another PC
 
 Without a disc folder the game looks for a `.iso`/`.gcm` of the PAL disc beside `WiiCompiled.exe`, or asks for one, and
@@ -90,6 +97,9 @@ their own disc with the steps above.
 
 `servers.txt` beside the program lists the online servers that come with it, one `name = address` per line. The game never
 writes to it. Servers a player adds are kept in `UserData/online/servers.json`.
+
+Caravans are kept in `UserData/online/caravans` on every member's PC, characters in `UserData/online/characters`. A server only
+lists the caravans that are being played and connects their players; see [the server's guide](../server/README.md).
 
 Then edit `build-ffcc/UserData/Config.toml` (created on first start, or write it yourself):
 
