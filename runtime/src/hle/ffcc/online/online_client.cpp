@@ -213,7 +213,7 @@ Caravan ReadCaravan(const Json& j) {
     Caravan c;
     c.door = j["id"].Text(); c.name = j["name"].Text(); c.out = j["out"].Text(); c.where = j["where"].Text();
     if (c.where.size() > 15 || c.where.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos) c.where.clear();
-    c.crest = int(j["crest"].Int()) & 3; c.online = int(j["online"].Int()); c.members = int(j["members"].Int());
+    c.crest = int(j["crest"].Int()) & 3; c.prizes = int(j["prizes"].Int()) & 1; c.online = int(j["online"].Int()); c.members = int(j["members"].Int());
     c.party = int(j["party"].Int()); c.year = int(j["year"].Int(1)); c.played = j["played"].Int(); c.locked = j["locked"].True();
     return c;
 }
@@ -243,6 +243,7 @@ bool ReadCopy(const std::string& id, Json& copy) {
 Caravan FromCopy(const Json& copy) {
     Caravan c;
     c.id = copy["id"].Text(); c.door = DoorOf(c.id); c.name = copy["name"].Text(); c.crest = int(copy["crest"].Int()) & 3;
+    c.prizes = int(copy["prizes"].Int()) & 1;
     c.members = int(copy["members"].Items().size()); c.year = int(copy["year"].Int(1)); c.played = copy["played"].Int();
     c.locked = !copy["key"].Text().empty();
     return c;
@@ -259,11 +260,14 @@ void PutAway(const Json& copy) {
     WriteJson(Folder() / "caravans" / "backup" / (copy["id"].Text() + "-" + copy["stamp"].Text() + ".json"), copy);
 }
 // The newest version of a caravan becomes this PC's; what it does not continue is not thrown away.
-bool Keep(const Json& copy) {
+bool Keep(Json& copy) {
     Json old;
     const std::string id = copy["id"].Text();
     if (!GoodId(id)) return false;
-    if (ReadJson(CopyFile(id), old) && !Follows(copy, old)) PutAway(old);
+    if (ReadJson(CopyFile(id), old)) {
+        if (!Follows(copy, old)) PutAway(old);
+        if (copy["prizes"].IsNull() && !old["prizes"].IsNull()) copy.Set("prizes", old["prizes"].Int());        // an older server leaves it out
+    }
     return WriteJson(CopyFile(id), copy);
 }
 
@@ -669,10 +673,10 @@ void Disconnect() {
 }
 Pending RefreshCaravans() { return Start(List); }
 
-Pending CreateCaravan(const std::string& name, int crest, const std::string& password) {
+Pending CreateCaravan(const std::string& name, int crest, int prizes, const std::string& password) {
     return Start([=](Session& s, Result& r) {
         Json copy;
-        copy.Set("id", RandomHex(16)).Set("name", name).Set("crest", crest).Set("salt", "").Set("key", "").Set("members", Json::List())
+        copy.Set("id", RandomHex(16)).Set("name", name).Set("crest", crest).Set("prizes", prizes).Set("salt", "").Set("key", "").Set("members", Json::List())
             .Set("stamp", "").Set("history", Json::List()).Set("data", "").Set("year", 1).Set("played", int64_t(std::time(nullptr)));
         if (!password.empty()) {
             const std::string salt = RandomHex(16);
@@ -718,6 +722,7 @@ Pending SetOut() {
         s.held = copy;
         if (!Keep(s.held)) { r.error = "The caravan could not be saved to this PC."; return; }
         s.out = true;
+        r.mine = FromCopy(s.held);
         r.state = Result::Done;
     });
 }

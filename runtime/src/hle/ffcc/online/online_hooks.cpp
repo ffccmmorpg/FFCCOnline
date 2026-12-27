@@ -7,6 +7,7 @@
 #include "online_map.h"
 #include "online_menu.h"
 #include "online_people.h"
+#include "online_prizes.h"
 #include "online_share.h"
 #include "online_talk.h"
 
@@ -426,10 +427,12 @@ extern "C" void online_draw_8009631c(CpuContext* ctx) {
     constexpr uint32_t kStep = 0x80244340u + 0x1254;
     const uint32_t step = ::Memory::Read32(kStep);
     if (FfccMenus::Paused()) ::Memory::Write32(kStep, 0);        // the menus say it: no "PAUSE" across the screen
+    PrizesPlaces(true);
     func_8009631C(ctx);
     ::Memory::Write32(kStep, step);
-    PeopleNames(ctx);
-    if (g_travelling && g_loaded) MapDraw(ctx);
+    if (PrizesOpen()) { Painter p(ctx); PrizesDraw(p); } else PeopleNames(ctx);
+    PrizesPlaces(false);
+    if (g_travelling && g_loaded && !PrizesOpen()) MapDraw(ctx);
     FfccMenus::Draw(ctx);
     if (CreatingLocal()) DrawMenu(ctx);
     DrawNotice(ctx);

@@ -28,7 +28,8 @@ the user), then run `systemctl enable --now caravans`:
 ## What is stored where
 
 - **Player's PC**, in `UserData/online`: the server list, characters with their items and letters, and a copy of every caravan
-  this player has travelled with (`caravans`): name, crest, password check, members and the world's progress. Characters
+  this player has travelled with (`caravans`): name, crest, password check, the rule
+  for prizes, members and the world's progress. Characters
   can join any caravan on any server.
 - **Server:** nothing on disk. It holds a caravan in memory while somebody is with it, and ten minutes longer.
 
@@ -53,6 +54,13 @@ where its characters are and what they do, and hears about everyone else in the 
   same caravan in the same area. Strangers see each other but never affect each other.
   At most 16 characters see each other in one place; when more come, they are split into groups. The members of a caravan
   always end up in the same group, and at most 16 can be out with one caravan.
+
+At the end of a level the caravan chooses its prizes. All PCs show the same ones: up to four artifacts that somebody found, and
+the boss's rewards, which depend on everybody's score. Whoever creates a caravan picks the rule:
+
+- **One each** (as in the original): each prize goes to one player. The best score chooses first, then the next, across all
+  PCs. Somebody who does nothing for 40 seconds lets the others go first, and a friend who has gone is skipped.
+- **Shared:** several players may choose the same prize, and nobody waits for another PC.
 
 In every area one game is the **host**, shown with a crown. That is the leader's game, unless a friend was there well before the
 leader. When the host leaves or drops out, a friend who is there takes over at once, with the monsters, the loot and the story as

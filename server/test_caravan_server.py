@@ -112,6 +112,14 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
         await b.ask("join", id=cid, member=who(2, "Rolf"))
         return cid, a, b
 
+    async def test_the_rule_for_prizes_travels_with_the_caravan(self):
+        a, b = await self.peer(), await self.peer()
+        for n, copy, rule in ((1, caravan(1), 0), (2, caravan(2, prizes=1), 1)):
+            cid = await self.open(a, copy)
+            joined = await b.ask("join", id=cid, member=who(n))
+            self.assertEqual((joined["copy"]["prizes"], joined["caravan"]["prizes"]), (rule, rule))
+        self.assertFalse((await a.ask("open", copy=caravan(3, prizes=7)))["ok"])
+
     async def test_travelling_together(self):
         cid, a, b = await self.together()
         self.assertTrue((await a.ask("setout"))["leads"])

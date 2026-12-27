@@ -30,7 +30,7 @@ MAX_MEMBERS = 64
 MAX_HISTORY = 1000       # stamps of earlier saves in a copy
 HOLD = 600               # seconds a caravan stays here after its last member has gone
 IDLE_SECONDS = 25          # clients ping every 8 s; a silent one must not keep the monsters frozen for its friends
-BUILD = "3"
+BUILD = "4"
 TICK = 0.08
 MAX_AT = 2048             # bytes of one "at"
 HOST_GRACE = 15           # seconds: a leader who comes later than this does not take over an area
@@ -109,6 +109,7 @@ def clean(m):
     locked = bool(m.get("key"))
     out = {"id": hexed(m.get("id"), 16, "The caravan"), "name": text(m.get("name"), 1, 14, "The caravan's name"),
            "crest": number(m.get("crest"), 3, "The crest"),
+           "prizes": number(m.get("prizes", 0), 1, "The rule for prizes"),      # 0: one ring for everybody, 1: shared
            "salt": hexed(m.get("salt"), 16, "The password") if locked else "",
            "key": hexed(m.get("key"), 32, "The password") if locked else "",
            "members": [dict(member(o), seen=number(o.get("seen"), 1 << 40, "The date")) for o in m["members"]]}
@@ -169,7 +170,7 @@ class Server:
 
     def summary(self, cid):
         copy, out = self.caravan(cid), self.travelling.get(cid, [])
-        return {"id": cid, "name": copy["name"], "crest": copy["crest"], "locked": bool(copy["key"]),
+        return {"id": cid, "name": copy["name"], "crest": copy["crest"], "prizes": copy["prizes"], "locked": bool(copy["key"]),
                 "online": len(self.online(cid)), "members": len(copy["members"]), "year": copy["year"],
                 "played": copy["played"], "out": out[0].name if out else "", "party": len(out),
                 "where": next((c.area.split("/")[0] for c in out if c.area and not on_map(c.area)), "")}

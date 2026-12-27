@@ -4,6 +4,7 @@
 #include "online_draw.h"
 #include "online_json.h"
 #include "online_people.h"
+#include "online_prizes.h"
 #include "online_share.h"
 
 #include "abi_bridge.h"
@@ -216,6 +217,7 @@ void MapFrame(CpuContext* ctx, const Scene& around, const std::string& area, boo
     }
     TellStory(around);
     if (g_goAt && !g_world && !(Mem::Read32(kShown) & 1)) g_goAt = std::max(g_goAt, g_now + 10);      // never out of a scene that is still running here
+    if (g_goAt && !g_world && PrizesOpen()) { g_goAt = std::max(g_goAt, g_now + kOwnWay); g_fadeAt = 0; }                       // nor before our players have their prizes
     if (g_goAt && !g_fadeAt && g_now >= g_goAt - 45) { g_fadeAt = g_now; if (g_next != "world") ShowNotice("The caravan moves on...", 4); }
 }
 

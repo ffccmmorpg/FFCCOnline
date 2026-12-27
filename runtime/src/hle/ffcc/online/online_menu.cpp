@@ -54,7 +54,7 @@ struct State {
     Clock::time_point nextCheck{}, nextList{};
 
     std::string newName, newPassword;
-    int newCrest = 0;
+    int newCrest = 0, newPrizes = 0;
 
     std::vector<Character> characters;
     Character draft;
@@ -247,7 +247,7 @@ void InputCaravans(uint16_t p) {
     g.password.clear();
     if (g.cursor < count) EnterCharacters(g.own[size_t(g.cursor)]);
     else if (g.cursor == count) { g.nextList = Clock::now(); Go(Page::OpenCaravans); }
-    else { g.newName.clear(); g.newPassword.clear(); g.newCrest = 0; Go(Page::NewCaravan); }
+    else { g.newName.clear(); g.newPassword.clear(); g.newCrest = g.newPrizes = 0; Go(Page::NewCaravan); }
 }
 
 void InputOpenCaravans(uint16_t p) {
@@ -271,15 +271,16 @@ void InputVersions(uint16_t p) {
 }
 
 void InputNewCaravan(uint16_t p) {
-    Step(g.cursor, 4, p, kUp, kDown);
+    Step(g.cursor, 5, p, kUp, kDown);
     if (p & kB) { Back(); return; }
+    if (g.cursor == 3 && Step(g.newPrizes, 2, p, kLeft, uint16_t(kRight | kA))) return;
     if (g.cursor == 1 && Step(g.newCrest, 4, p, kLeft, kRight)) return;
     if (!(p & kA)) return;
     if (g.cursor == 0) OpenField("Caravan name", g.newName, 14, false, false, [](const std::string& t) { g.newName = Trim(t); g.cursor = 1; });
     else if (g.cursor == 1) { g.newCrest = (g.newCrest + 1) % 4; g.sound = 1; }
     else if (g.cursor == 2) OpenField("Password (empty: everyone may join)", g.newPassword, 24, true, true, [](const std::string& t) { g.newPassword = t; g.cursor = 3; });
     else if (g.newName.empty()) Say("Give your caravan a name first.");
-    else WaitFor("Creating the caravan...", CreateCaravan(g.newName, g.newCrest, g.newPassword), [](const Result& r) {
+    else WaitFor("Creating the caravan...", CreateCaravan(g.newName, g.newCrest, g.newPrizes, g.newPassword), [](const Result& r) {
         if (r.state != Result::Done) { Say(r.error); return; }
         Back();
         g.own = LoadCaravans();
@@ -352,6 +353,7 @@ void InputCamp(uint16_t p) {
     WaitFor("Getting the caravan ready...", SetOut(), [](const Result& r) {
         if (r.state != Result::Done) { Say(r.error); return; }
         g_journey.caravan = Look().caravan;
+        g_journey.caravan.prizes = r.mine.prizes;
         g_journey.progress = r.data;
         const auto go = [](bool opening) { g_journey.opening = opening; g.choice = Choice::SetOut; g.sound = 11; };
         if (!r.data.empty() || g_journey.join) { go(false); return; }
@@ -521,11 +523,14 @@ void DrawNewCaravan(Painter& p) {
     Entry(p, 0, "Name", g.newName.empty() ? "..." : g.newName, false);
     Entry(p, 1, "Crest", std::to_string(g.newCrest + 1), true);
     Entry(p, 2, "Password", g.newPassword.empty() ? "None" : std::string(g.newPassword.size(), '*').substr(0, 12), false);
-    p.Plaque(250, 312, 230, g.cursor == 3, "Create");
-    if (g.cursor == 3) p.Hand(98, 298);
-    static const char* const help[] = {"The name everyone sees, and the name of your village.", "LEFT, RIGHT: Choose the crest.",
-                                       "New members need it once. Leave it empty to let everyone in.", "A: Create the caravan   B: Back"};
-    p.Help(help[g.cursor & 3]);
+    Entry(p, 3, "Prizes", g.newPrizes == kShared ? "Shared" : "One each", true);
+    p.Plaque(250, 312, 230, g.cursor == 4, "Create");
+    if (g.cursor == 4) p.Hand(98, 298);
+    const char* const help[] = {"The name everyone sees, and the name of your village.", "LEFT, RIGHT: Choose the crest.",
+                                       "New members need it once. Leave it empty to let everyone in.",
+                                       g.newPrizes == kShared ? "After a level, several players may choose the same prize." : "After a level you choose in turn. Each prize goes to one player.",
+                                       "A: Create the caravan   B: Back"};
+    p.Help(help[g.cursor % 5]);
 }
 
 void DrawCharacters(Painter& p) {
@@ -569,7 +574,7 @@ void DrawCamp(Painter& p, const View& v) {
     p.Panel(kPanelX, kPanelY, kPanelW, kPanelH);
     p.Title(v.caravan.name);
     for (int i = 0; i < 2; ++i) p.Crest(v.caravan.crest, 86, 94, 60);
-    p.Text(156, 98, "Year " + std::to_string(v.caravan.year), kGold, 0.95f);
+    p.Text(156, 98, "Year " + std::to_string(v.caravan.year) + (v.caravan.prizes == kShared ? ", shared prizes" : ""), kGold, 0.95f);
     p.Text(156, 122, v.caravan.out.empty() ? "The caravan is in camp." : v.caravan.party > 1 ? v.caravan.out + " and " + std::to_string(v.caravan.party - 1) + " more are travelling." : v.caravan.out + " is travelling. Set out to join in!", kCream, 0.7f);
     for (size_t i = 0; i < std::min<size_t>(v.members.size(), 8); ++i) {
         const Member& m = v.members[i];

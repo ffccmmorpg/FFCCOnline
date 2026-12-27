@@ -269,7 +269,6 @@ void HeavyFrame(CpuContext* ctx, const Scene& around) {
 struct Loot { std::string key; uint32_t id; int mode, item, born; };
 struct Grab { int mode, item, when; std::string name; };
 std::map<uint32_t, Loot> g_loot;                // by object
-std::map<std::string, int> g_artifacts;         // artifacts seen lying here
 std::map<std::string, int> g_takenEarly;        // taken by a friend before it fell here
 std::string g_source;                           // what is dropping things right now
 int g_dropped = 0, g_putDown = 0;
@@ -310,21 +309,7 @@ void Remember(CpuContext* ctx, uint32_t o, const std::string& key, int mode, int
     for (const auto& [other, l] : g_loot) if (other != o && l.key == key && Lies(other, l)) { Vanish(ctx, o); return; }       // here already, from the host's list
     if (const auto it = g_takenEarly.find(key); it != g_takenEarly.end()) { const bool fresh = g_now - it->second < 250; g_takenEarly.erase(it); if (fresh) { Vanish(ctx, o); return; } }
     g_loot[o] = {key, Mem::Read16(o + kId), mode, item, g_now};
-    if (mode == 0 && item >= 0x9F && item <= 0xFF) g_artifacts[key] = item;
     g_missing.erase(key);
-}
-
-// At the end of a level everybody chooses from the artifacts found there. The game knows only of those its own
-// players carry, so what a friend has found goes to our first player as well.
-void FoundByFriend(CpuContext* ctx, const std::string& key) {
-    const auto it = g_artifacts.find(key);
-    if (it == g_artifacts.end()) return;
-    const int item = it->second;
-    g_artifacts.erase(it);
-    const uint32_t player = Player(0);
-    if (!player) return;
-    Call(ctx, 0x800A1BE8, {Mem::Read32(player + kWorkOf), uint32_t(item), Scratch() + 0x5600});
-    RT_LOG(RT_TAG_OS) << "online: a friend found artifact " << item << std::endl;
 }
 
 // A friend was quicker: out of the bag again.
@@ -352,9 +337,8 @@ void Award(const std::string& key, const std::string& to) {
     Say("T", std::move(row));
 }
 // The host's word on who got something.
-void HearAward(CpuContext* ctx, const std::vector<Json>& v, const Scene& around) {
+void HearAward(const std::vector<Json>& v, const Scene& around) {
     if (v.size() < 2) return;
-    if (v[1].Text() != g_me) FoundByFriend(ctx, v[0].Text());
     const auto it = g_grabs.find(v[0].Text());
     if (it == g_grabs.end()) return;
     if (v[1].Text() != g_me) {
@@ -364,9 +348,8 @@ void HearAward(CpuContext* ctx, const std::vector<Json>& v, const Scene& around)
     }
     g_grabs.erase(it);
 }
-void Wants(CpuContext* ctx, const std::string& key, const std::string& who) {        // on the host's PC
+void Wants(const std::string& key, const std::string& who) {        // on the host's PC
     const auto [it, first] = g_winners.emplace(key, who);
-    if (first && who != g_me) FoundByFriend(ctx, key);
     Award(key, it->second);
 }
 
@@ -711,9 +694,9 @@ void ShareHear(CpuContext* ctx, const Told& told, const Scene& around) {
         Replay r;
         Call(ctx, 0x80127838, {it->second.object, 0x1F, 0, 0});
     }
-    for (const Json& key : m["t"].Items()) { Note("taken " + key.Text()); if (g_host == g_me) Wants(ctx, key.Text(), told.from); Taken(ctx, key.Text()); }
+    for (const Json& key : m["t"].Items()) { Note("taken " + key.Text()); if (g_host == g_me) Wants(key.Text(), told.from); Taken(ctx, key.Text()); }
     if (told.from == around.host) {
-        for (const Json& row : m["T"].Items()) HearAward(ctx, row.Items(), around);
+        for (const Json& row : m["T"].Items()) HearAward(row.Items(), around);
         if (m["l"].IsObject()) HearLoot(ctx, m["l"]["i"]);
     }
     HearLocks(ctx, m["g"].Items());
@@ -918,6 +901,9 @@ void ShareTest(CpuContext* ctx) {
         if (what == "fill" && in >> n && n >= 0 && n < 64) if (const uint32_t o = Mem::Read32(kMonsters + uint32_t(n) * 4); Valid(o) && Alive(o)) {       // 50 gil and two items
             for (uint32_t i = 0; i < 4; ++i) Mem::Write16(o + kDrops + i * 2, uint16_t(i == 0 ? 0x4032 : i < 3 ? 380 + i : 0));
         }
+        if (what == "found" && in >> n) for (uint32_t i = 0; i < 4; ++i) if (const uint32_t at = Mem::Read32(Player(0) + kWorkOf) + 0x1F6 + i * 2; int16_t(Mem::Read16(at)) <= 0) { Mem::Write16(at, uint16_t(n)); break; }       // an artifact, in hand
+        if (what == "score" && in >> n) for (uint32_t i = 0; i < 4; ++i, n -= 10) if (Player(i)) Mem::Write16(Mem::Read32(Player(i) + kWorkOf) + 0xBC4, uint16_t(std::max(n, 0)));
+        if (what == "prizes") Call(ctx, 0x80096800, {0x802EA1C0u, 2});                    // straight to the choice at the end
         if (what == "treasure" && in >> n && n >= 0 && n < 64) if (const uint32_t o = Mem::Read32(kMonsters + uint32_t(n) * 4); Valid(o) && Alive(o)) for (uint32_t i = 0; i < 4; ++i) Mem::Write16(o + kDrops + i * 2, uint16_t(i ? 0 : 0xA0));       // an artifact
         if (what == "flag" && in >> n) { const uint32_t at = kGameAt + 8 + 0x10CC + uint32_t(n); Mem::Write8(at, Mem::Read8(at) ^ 1); }     // one byte of the story
         if (what == "shop" && in >> n >> x && n >= 0 && n < 4) if (const uint32_t work = Mem::Read32(0x8021EEC0u + 0xC5C0u + uint32_t(n) * 4); Valid(work)) {       // player n: 4 a shop, 5 the smith
@@ -967,7 +953,7 @@ void ShareGone() {
     using namespace ShareCode;
     if (g_shared && g_any) { g_out.Set("a", g_where); Tell(g_out); }
     g_shared = false;
-    g_heavy.clear(); g_loot.clear(); g_takenEarly.clear(); g_winners.clear(); g_grabs.clear(); g_gone.clear(); g_missing.clear(); g_artifacts.clear(); g_lootTo = 0; g_aims.clear();
+    g_heavy.clear(); g_loot.clear(); g_takenEarly.clear(); g_winners.clear(); g_grabs.clear(); g_gone.clear(); g_missing.clear(); g_lootTo = 0; g_aims.clear();
     for (Circle& c : g_circles) c = Circle();
     for (int& u : g_unlocking) u = 0;
     g_out = Json(); g_any = g_aimed = g_toldExit = g_moogleTold = false;

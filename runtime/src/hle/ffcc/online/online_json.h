@@ -24,6 +24,7 @@ public:
     std::string Text() const { return m_kind == String ? m_string : std::string(); }
     int64_t Int(int64_t fallback = 0) const;
     bool True() const { return m_kind == Bool && m_number != 0; }
+    bool IsNull() const { return m_kind == Null; }
     bool IsObject() const { return m_kind == Object; }
 
     Json& Set(const char* key, Json value) { m_kind = Object; m_fields[key] = std::move(value); return *this; }

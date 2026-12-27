@@ -43,9 +43,13 @@ struct Caravan {
     std::string name, out;          // out: who is travelling with it
     std::string where;              // the scene the travellers are in; empty: on the world map
     int crest = 0, online = 0, members = 0, year = 1, party = 0;     // party: how many are out
+    int prizes = 0;                 // kOneEach, kShared
     int64_t played = 0;
     bool locked = false;
 };
+// The choice at the end of a level. OneEach, as in the original: every prize goes to one player only, and the caravan
+// chooses one after the other. Shared: everybody has the same prizes to choose from.
+enum Prizes : int { kOneEach = 0, kShared = 1 };
 // Every member's PC keeps a copy of the caravan, its progress included, in UserData/online/caravans.
 std::vector<Caravan> LoadCaravans();        // the ones on this PC, the last played first
 bool DeleteCaravan(const std::string& id);
@@ -67,7 +71,7 @@ View Look();
 struct Result {
     enum State { Waiting, Done, Failed, NeedPassword, TwoVersions } state = Waiting;
     std::string error;
-    Caravan mine, theirs;           // TwoVersions: this PC's and the one that is open; CreateCaravan: mine is the new one
+    Caravan mine, theirs;           // TwoVersions: this PC's and the one that is open; CreateCaravan, SetOut: mine is the caravan
     bool mayReplace = false;        // TwoVersions: nobody is travelling, so either can be chosen
     std::vector<uint8_t> data;      // SetOut: the caravan's progress, empty for a new caravan
 };
@@ -77,7 +81,7 @@ Result Poll(const Pending& p);
 Pending Connect(const std::string& address);
 void Disconnect();
 Pending RefreshCaravans();
-Pending CreateCaravan(const std::string& name, int crest, const std::string& password);
+Pending CreateCaravan(const std::string& name, int crest, int prizes, const std::string& password);
 Pending JoinCaravan(const Caravan& caravan, const Character& who, const std::string& password);
 Pending ChooseVersion(bool mine);           // after TwoVersions; the other one is put away in caravans/backup
 Pending SetOut();

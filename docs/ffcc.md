@@ -99,7 +99,8 @@ their own disc with the steps above.
 writes to it. Servers a player adds are kept in `UserData/online/servers.json`.
 
 Caravans are kept in `UserData/online/caravans` on every member's PC, characters in `UserData/online/characters`. A server only
-lists the caravans that are being played and connects their players; see [the server's guide](../server/README.md).
+lists the caravans that are being played and connects their players. A new caravan also has a rule for the prizes after a level:
+"One each", as in the original, or "Shared"; see [the server's guide](../server/README.md).
 
 Then edit `build-ffcc/UserData/Config.toml` (created on first start, or write it yourself):
 

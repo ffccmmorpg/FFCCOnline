@@ -4,6 +4,7 @@
 #include "online_draw.h"
 #include "online_json.h"
 #include "online_map.h"
+#include "online_prizes.h"
 #include "online_share.h"
 #include "online_talk.h"
 
@@ -266,6 +267,7 @@ void MonstersGone() {
     g_where.clear();
     LevelGone();
     ShareGone();
+    PrizesGone();
 }
 
 void MonstersFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
@@ -285,9 +287,10 @@ void MonstersFrame(CpuContext* ctx, const Scene& around, const std::string& area
     g_shared = true;
     const auto registers = std::make_unique<CpuContext>(*ctx);
     ctx->gpr[1] -= 0x400;
-    for (const Told& t : TakeTold()) if ((*t.what)["a"].Text() == g_where) { Hear(ctx, t, around); ShareHear(ctx, t, around); TalkHear(ctx, t); MapHear(ctx, t, around); LevelHear(ctx, t); }
+    for (const Told& t : TakeTold()) if ((*t.what)["a"].Text() == g_where) { Hear(ctx, t, around); ShareHear(ctx, t, around); TalkHear(ctx, t); MapHear(ctx, t, around); LevelHear(ctx, t); PrizesHear(t, around); }
     ShareFrame(ctx, around, area);
     LevelFrame(ctx, around, area);
+    PrizesFrame(ctx, around, area);
     Decide(ctx, around);
     static const bool log = std::getenv("WIICOMPILED_ONLINE_LOG") != nullptr;
     if (log && g_now % 12 == 0)
