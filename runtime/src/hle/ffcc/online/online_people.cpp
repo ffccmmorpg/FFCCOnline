@@ -504,6 +504,11 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
     *ctx = *registers;
 }
 
+void PeopleWaiting() {
+    if (g_area.empty() || g_area.rfind("world/", 0) == 0) return;
+    if (++g_time % 2 == 0) if (const std::vector<Actor> mine = MyParty(); !mine.empty()) ShowMyself(g_area, g_time, mine);
+}
+
 void PeopleNames(CpuContext* ctx) {
     if (g_people.empty()) return;
     std::vector<const Person*> order;

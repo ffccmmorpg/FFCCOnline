@@ -97,7 +97,7 @@ uint16_t Held() {
     return held;
 }
 
-bool Opening() { return g_travelling && !g_loaded && SceneName() == "ff44_1"; }
+bool Opening() { return !g_loaded && SceneName() == "ff44_1"; }
 
 void Notice(const std::string& text, int seconds) { g_notice = text; g_noticeUntil = g_frame + seconds * 25; }
 
@@ -160,8 +160,49 @@ void HoldPads() {
     }
 }
 
+// ---- local multiplayer's roster: characters are made one after the other, full screen. The game asked a handheld for them.
+struct Making { uint32_t player; int slot; bool made = false; Character who; };
+std::vector<Making> g_making;
+uint16_t g_makeBefore = 0;       // what its player held a frame ago
+Making g_made[4] = {{0, 0}, {1, 0}, {2, 0}, {3, 0}};
+uint32_t RosterEntry(uint32_t player) { return ::Memory::Read32(kMenuPcs + 0x828) + player * 0x10; }
+
+bool MakeLocal() {
+    while (!g_making.empty() && ::Memory::Read8(RosterEntry(g_making.front().player) + 0xB) == 0) { StopCreating(); g_making.erase(g_making.begin()); }     // no longer wanted
+    if (g_making.empty()) return false;
+    const uint32_t player = g_making.front().player;
+    const uint32_t pad = 0x80244140u + 4 + player * 0x54;
+    if (!CreatingLocal()) {
+        std::vector<Character> others;
+        for (uint32_t i = 0; i < 8; ++i) {
+            const uint32_t work = kCaravanWork + i * 0xC30;
+            if (::Memory::Read32(work + 0x3A4) == 0) continue;
+            Character c;
+            for (uint32_t n = 0; n < 7; ++n) if (const char letter = char(::Memory::Read8(work + 0x3CA + n))) c.name += letter; else break;
+            c.trade = int(::Memory::Read32(work + 0x3AC)); c.tribe = ::Memory::Read16(work + 0x3E0); c.gender = ::Memory::Read16(work + 0x3E2); c.look = ::Memory::Read16(work + 0x3E4);
+            others.push_back(c);
+        }
+        CreateLocal(int(player), std::move(others), [player](const Character* c) {
+            if (c) { g_made[player].who = *c; g_made[player].made = true; ::Memory::Write8(RosterEntry(player) + 0xC, 1); }      // SetCMakeEnd
+            else ::Memory::Write8(RosterEntry(player) + 0xB, 0);
+            g_making.erase(g_making.begin());
+        });
+        g_makeBefore = 0xFFFF;
+    } else {
+        static int held = 0;
+        const int8_t x = int8_t(::Memory::Read8(pad + 0x14)), y = int8_t(::Memory::Read8(pad + 0x15));
+        const uint16_t now = uint16_t(::Memory::Read16(pad) | (x < -40 ? kLeft : x > 40 ? kRight : 0) | (y < -40 ? kDown : y > 40 ? kUp : 0));
+        held = now && now == g_makeBefore ? held + 1 : 0;
+        MenuInput(uint16_t((now & ~g_makeBefore) | (held > 8 && held % 2 == 0 ? now & (kUp | kDown | kLeft | kRight) : 0)));
+        g_makeBefore = now;
+    }
+    HoldPads();
+    return true;
+}
+
 void PadFrame() {
     ++g_frame;
+    if (MakeLocal()) return;
     GoTo();
     FollowFriends();
     if (g_loaded) {
@@ -374,6 +415,7 @@ using namespace FfccOnline;
 
 // Saves made on a journey stay apart from the player's own memory card.
 std::string FfccOnlineCardFolder() { return g_travelling ? CardFolder(CurrentJourney().caravan.id) : std::string(); }
+bool FfccSoloOnTitle() { return ModeScreen() && ReadScript(2010) == 0; }
 bool FfccOnlineTravelling() { return g_travelling && g_loaded; }
 void FfccOnlineSceneChange(CpuContext* ctx, uint32_t name) { SceneChange(ctx, name); }
 
@@ -386,6 +428,7 @@ extern "C" void online_draw_8009631c(CpuContext* ctx) {
     PeopleNames(ctx);
     if (g_travelling && g_loaded) MapDraw(ctx);
     FfccMenus::Draw(ctx);
+    if (CreatingLocal()) DrawMenu(ctx);
     DrawNotice(ctx);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8009631C, online_draw_8009631c, "online_draw_8009631c");
@@ -402,9 +445,34 @@ extern "C" void online_pad_80020494(CpuContext* ctx) {
         menus &= std::any_of(t.actors.begin(), t.actors.end(), [](const Actor& a) { return a.menu; });
     }
     FfccMenus::Frame(ctx, menus, alone);
+    if (FfccMenus::Paused() && g_travelling && g_loaded) PeopleWaiting();
     PadFrame();
 }
 REGISTER_NATIVE_FUNCTION_AS(0x80020494, online_pad_80020494, "online_pad_80020494");
+
+extern "C" {
+void online_wantcharacter(uint32_t, uint32_t player, uint32_t slot) {
+    if (player > 3) return;
+    g_made[player] = {player, int(slot)};
+    g_making.push_back(g_made[player]);
+}
+void online_getcharacter(uint32_t, uint32_t player, uint32_t out) {          // GbaCMakeInfo
+    const Making& m = g_made[player & 3];
+    for (uint32_t i = 0; i < 0x20; ++i) ::Memory::Write8(out + i, 0);
+    ::Memory::Write8(out, 1);
+    ::Memory::Write8(out + 6, uint8_t(m.slot));
+    ::Memory::Write8(out + 0x18, m.made ? uint8_t(m.who.tribe | m.who.look << 2 | (m.who.gender ? 0x80 : 0)) : 0xFF);
+    ::Memory::Write8(out + 0x1F, m.made ? uint8_t(m.who.trade) : 0xFF);
+    if (!m.made) return;
+    PutString(out + 7, m.who.name, 17);
+    ::Memory::Write8(out + 0x19, 1); ::Memory::Write8(out + 0x1A, 1);
+    int taste[8] = {1, 2, 3, 4, 5, 6, 7, 8};                // which food they like, in no particular order
+    for (int i = 7; i > 0; --i) std::swap(taste[i], taste[std::rand() % (i + 1)]);
+    for (int i = 0; i < 4; ++i) ::Memory::Write8(out + 0x1B + uint32_t(i), uint8_t(taste[i * 2] | taste[i * 2 + 1] << 4));
+}
+}
+PPC_NATIVE_OVERRIDE_VOID(800cca58, online_wantcharacter, (uint32_t a0, uint32_t a1, uint32_t a2), (a0, a1, a2));     // InitCmakeInfo
+PPC_NATIVE_OVERRIDE_VOID(800cbc4c, online_getcharacter, (uint32_t a0, uint32_t a1, uint32_t a2), (a0, a1, a2));      // GetCMakeInfo
 
 extern "C" void online_layer_8006a764(CpuContext* ctx) {
     char name[12] = {};

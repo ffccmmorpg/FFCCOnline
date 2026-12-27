@@ -3,6 +3,7 @@
 #include "online_client.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,11 @@ void TypeKey(int scancode, uint32_t character);
 enum class Choice { None, Local, SetOut };
 Choice TakeChoice();
 std::string TradeName(int trade);          // read from the game's own tables
+
+// Local multiplayer's roster: one player makes a character, full screen. done gets nothing when they step back.
+void CreateLocal(int player, std::vector<Character> others, std::function<void(const Character*)> done);
+bool CreatingLocal();
+void StopCreating();
 
 // The journey that starts with "Set out".
 struct Journey { Caravan caravan; Character who; std::vector<uint8_t> progress; bool opening = false, together = false, join = false; };   // together: several players on this PC; join: straight to the friends

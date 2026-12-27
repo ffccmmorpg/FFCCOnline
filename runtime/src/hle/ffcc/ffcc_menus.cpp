@@ -20,6 +20,8 @@
 
 extern "C" void func_80149E5C(CpuContext* ctx);   // CMenuPcs::calcSingleMenu
 extern "C" void func_80149534(CpuContext* ctx);   // CMenuPcs::drawSingleMenu
+extern "C" void func_80052128(CpuContext* ctx);   // CPartPcs::LoadMenuPdt
+extern "C" void func_80052100(CpuContext* ctx);   // CPartPcs::ReleasePdt
 extern "C" void func_80096800(CpuContext* ctx);   // CMenuPcs::changeMode
 
 namespace {
@@ -55,6 +57,7 @@ constexpr uint32_t kMenuMemory = 0x94800000u, kPicturesSize = 0x300000u, kWorkSi
 constexpr uint32_t kLetters = kMenuMemory + 4 * kEach, kLettersSize = 0x2800;
 // Models keep their moved points in a pool that is emptied once per frame, but not while the game stands still.
 constexpr uint32_t kChara = 0x802E78E0u, kPoseIndex = kChara + 0x2060, kPoseBuffers = kChara + 0x2064;
+constexpr uint32_t kShopMemory = 0x97000000u, kShopSize = 0x300000u;
 constexpr uint32_t kPoses = kLetters + 4 * kLettersSize + 0x6000, kPosesSize = 0x58000;
 
 enum class State { Closed, Wanted, Open, Leaving };
@@ -387,6 +390,7 @@ uint32_t SIProbe_ffcc(uint32_t port) { return FfccPadConnected(port) ? kPadPlugg
 // The rest of the game wants a handheld for everybody as soon as several play.
 uint32_t menus_GetPadType(uint32_t, uint32_t port) {
     if (port > 3 || (port && OnePlayer()) || !FfccPadConnected(port)) return kNothingPlugged;
+    if (FfccSoloOnTitle()) return kPadPlugged;                  // "use a controller to play single-player mode"
     return OnePlayer() ? kPadPlugged : kGbaPlugged;
 }
 uint32_t menus_Connected(uint32_t, uint32_t port) { return FfccPadConnected(port) ? 1 : 0; }
@@ -413,6 +417,31 @@ uint32_t menus_Letters(uint32_t, uint32_t port) { return kLetters + (g_current >
 uint32_t menus_Yes(uint32_t, uint32_t) { return 1; }
 uint32_t menus_None(uint32_t, uint32_t) { return 0; }
 void menus_Nothing(uint32_t) {}
+
+// Everybody in a shop shares one set of its pictures: the first to leave would take them away from the others.
+int g_shopUsers = 0;
+uint32_t g_shopSlot = 0;
+void menus_loadshop_80052128(CpuContext* ctx) {
+    if (g_current < 0) { func_80052128(ctx); return; }
+    if (g_shopUsers > 0) {
+        // The shop fetches its first piece again, and the cache (CAmemCacheSet) has no answer for a piece that is out already.
+        const uint32_t head = Mem::Read32(0x80275EE8u + 0x22E18 + g_shopSlot * 0x38), pieces = Mem::Read32(0x80275E8Cu + 0x58);
+        Mem::Write32(pieces + Mem::Read16(Mem::Read32(head + 0x10)) * 28, 0);
+        ++g_shopUsers;
+        ctx->gpr[3] = g_shopSlot;
+        return;
+    }
+    const uint32_t stage = Mem::Read32(kMenuPcs + 0xF4);
+    Mem::Write32(kMenuPcs + 0xF4, MakeStage(kShopMemory, kShopSize));
+    func_80052128(ctx);
+    Mem::Write32(kMenuPcs + 0xF4, stage);
+    g_shopSlot = ctx->gpr[3];
+    if (int32_t(g_shopSlot) >= 0) g_shopUsers = 1;
+}
+void menus_leaveshop_80052100(CpuContext* ctx) {
+    if (g_current >= 0 && g_shopUsers > 0 && ctx->gpr[4] == g_shopSlot && --g_shopUsers > 0) return;
+    func_80052100(ctx);
+}
 
 // The game's own runs of the single menu: ours replace them.
 void menus_calc_80149E5C(CpuContext*) {}
@@ -448,6 +477,8 @@ PPC_NATIVE_OVERRIDE_VOID(800b2134, menus_Nothing, (uint32_t a0), (a0));         
 PPC_NATIVE_OVERRIDE_VOID(800a6ab8, menus_Nothing, (uint32_t a0), (a0));                              // ExitThread
 PPC_NATIVE_OVERRIDE_VOID(800a6724, menus_Nothing, (uint32_t a0), (a0));                              // RestartThread
 PPC_NATIVE_OVERRIDE_VOID(801a7460, menus_Nothing, (uint32_t a0), (a0));                              // GBAInit
+REGISTER_NATIVE_FUNCTION_AS(0x80052128, menus_loadshop_80052128, "menus_loadshop_80052128");      // CPartPcs::LoadMenuPdt
+REGISTER_NATIVE_FUNCTION_AS(0x80052100, menus_leaveshop_80052100, "menus_leaveshop_80052100");    // CPartPcs::ReleasePdt
 REGISTER_NATIVE_FUNCTION_AS(0x80149E5C, menus_calc_80149E5C, "menus_calc_80149E5C");
 REGISTER_NATIVE_FUNCTION_AS(0x80149534, menus_draw_80149534, "menus_draw_80149534");
 REGISTER_NATIVE_FUNCTION_AS(0x80096800, menus_mode_80096800, "menus_mode_80096800");

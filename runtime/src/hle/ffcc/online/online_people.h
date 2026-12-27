@@ -8,6 +8,7 @@ struct CpuContext;
 namespace FfccOnline {
 
 void PeopleFrame(CpuContext* ctx, bool travelling);     // once per game frame, before models are drawn
+void PeopleWaiting();                                   // in its place while the menus hold the game: friends keep hearing from us
 void PeopleNames(CpuContext* ctx);                      // over the finished picture
 void PeopleGone(CpuContext* ctx);                       // the scene is about to be thrown away
 std::string SceneName();                                // the running script, e.g. "village_0"

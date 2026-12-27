@@ -920,6 +920,11 @@ void ShareTest(CpuContext* ctx) {
         }
         if (what == "treasure" && in >> n && n >= 0 && n < 64) if (const uint32_t o = Mem::Read32(kMonsters + uint32_t(n) * 4); Valid(o) && Alive(o)) for (uint32_t i = 0; i < 4; ++i) Mem::Write16(o + kDrops + i * 2, uint16_t(i ? 0 : 0xA0));       // an artifact
         if (what == "flag" && in >> n) { const uint32_t at = kGameAt + 8 + 0x10CC + uint32_t(n); Mem::Write8(at, Mem::Read8(at) ^ 1); }     // one byte of the story
+        if (what == "shop" && in >> n >> x && n >= 0 && n < 4) if (const uint32_t work = Mem::Read32(0x8021EEC0u + 0xC5C0u + uint32_t(n) * 4); Valid(work)) {       // player n: 4 a shop, 5 the smith
+            Call(ctx, 0x800A0628, {work, 3, 100, 0, 0, 0, 0, 0}); Call(ctx, 0x800A0628, {work, 0, 0, 0, 0, 0, 0, 0});
+            for (const uint32_t item : {390u, 391u, 380u}) Call(ctx, 0x800A0628, {work, 1, item, 0, 0, 0, 0, 0});
+            Call(ctx, 0x800A0628, {work, 2, 33560579, 1572876, 0, 0, 0, 0}); Call(ctx, 0x800A0628, {work, uint32_t(x), 0, 0, 0, 0, 0, 0});
+        }
         if (what == "ground") Ground(ctx, file);
         if (what == "map" && in >> n) { MapTest(n); }
         if (what == "face" && in >> x) { PutF(p + kTurnGoal, x); PutF(p + kTurnAt, x); }

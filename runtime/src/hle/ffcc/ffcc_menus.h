@@ -23,5 +23,6 @@ Rgb PlayerColor(uint32_t player);
 
 } // namespace FfccMenus
 
+bool FfccSoloOnTitle();                    // the title menu's cursor is on the game for one
 extern "C" bool FfccPadConnected(uint32_t port);               // hle/input/pad.cpp
 void FfccSetQuarter(int quarter);                              // gx_transform.cpp: 0-3 draws into that quarter of the screen, -1 all of it

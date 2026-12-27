@@ -70,6 +70,10 @@ struct State {
     int sound = 0;
     Choice choice = Choice::None;
 
+    int player = 0;                                    // local roster: who is making a character, among whom
+    std::vector<Character> others;
+    std::function<void(const Character*)> made;
+
 };
 State g;
 Journey g_journey;
@@ -264,9 +268,17 @@ void InputCharacters(uint16_t p) {
     }
 }
 
+void FinishLocal(const Character* c) {
+    const auto made = std::move(g.made);
+    const int sound = c ? 11 : 3;
+    g = State();
+    g.sound = sound;
+    made(c);
+}
+
 void InputNewCharacter(uint16_t p) {
     Step(g.cursor, 6, p, kUp, kDown);
-    if (p & kB) { Back(); return; }
+    if (p & kB) { if (g.made) FinishLocal(nullptr); else Back(); return; }
     int* const values[] = {nullptr, &g.draft.tribe, &g.draft.gender, &g.draft.look, &g.draft.trade};
     const int counts[] = {0, 4, 2, 4, 8};
     if (g.cursor >= 1 && g.cursor <= 4) {
@@ -276,7 +288,15 @@ void InputNewCharacter(uint16_t p) {
     if (!(p & kA)) return;
     if (g.cursor == 0) OpenField("Character name", g.draft.name, 7, false, false, [](const std::string& t) { g.draft.name = Trim(t); g.cursor = 1; });
     else if (g.draft.name.empty()) Say("Give your character a name first.");
-    else {
+    else if (g.made) {                                 // what the game itself asks for: nobody twice in one caravan
+        for (const Character& o : g.others) {
+            if (o.name == g.draft.name) { Say("Somebody in the caravan is called " + o.name + " already."); return; }
+            if (o.tribe == g.draft.tribe && o.gender == g.draft.gender && o.look == g.draft.look) { Say(o.name + " looks just like that already."); return; }
+            if (o.trade == g.draft.trade) { Say(o.name + "'s family does that work already."); return; }
+        }
+        const Character who = g.draft;
+        FinishLocal(&who);
+    } else {
         g.draft.uid = RandomHex(16);
         if (!SaveCharacter(g.draft)) { Say("The character could not be saved to this PC."); return; }
         g.characters = LoadCharacters();
@@ -459,8 +479,9 @@ void DrawCharacters(Painter& p) {
 
 void DrawNewCharacter(Painter& p) {
     const Character& c = g.draft;
+    if (g.made) p.Shade(0, 0, 640, 448, 0.6f);
     p.Panel(kPanelX, kPanelY, kPanelW, kPanelH);
-    p.Title("New Character");
+    p.Title(g.made ? "Player " + std::to_string(g.player + 1) + ": New Character" : "New Character");
     p.Crest(c.tribe, 412, 100, 140, 0.45f);
     p.Face(c.tribe, c.gender, c.look, 422, 112, 120);
     p.Centered(482, 246, c.name.empty() ? "?" : c.name, kGold);
@@ -473,7 +494,7 @@ void DrawNewCharacter(Painter& p) {
     if (g.cursor == 5) p.Hand(106, 312);
     static const char* const help[] = {"Up to seven letters.", "Each tribe has its own strengths.", "LEFT, RIGHT: Choose", "LEFT, RIGHT: Choose",
                                        "Your family's trade back in the village.", "A: Join the caravan   B: Back"};
-    p.Help(help[g.cursor % 6]);
+    p.Help(g.made && g.cursor == 5 ? "A: Join the party   B: Back" : help[g.cursor % 6]);
 }
 
 void DrawCamp(Painter& p, const View& v) {
@@ -555,6 +576,15 @@ void DrawField(Painter& p) {
 
 // ---------------------------------------------------------------- the hooks' side
 void OpenMenu() { g = State(); g.page = Page::Mode; g.cursor = 1; g.sound = 2; }
+void CreateLocal(int player, std::vector<Character> others, std::function<void(const Character*)> done) {
+    g = State();
+    g.page = Page::NewCharacter;
+    g.player = player; g.others = std::move(others); g.made = std::move(done);
+    const auto taken = [](int trade) { return std::any_of(g.others.begin(), g.others.end(), [&](const Character& o) { return o.trade == trade; }); };
+    while (g.draft.trade < 7 && taken(g.draft.trade)) ++g.draft.trade;
+}
+bool CreatingLocal() { return bool(g.made); }
+void StopCreating() { if (g.made) { CloseField(); g = State(); } }
 bool MenuOpen() { return g.page != Page::Closed; }
 bool Typing() { return g_typing; }
 Choice TakeChoice() { return std::exchange(g.choice, Choice::None); }
@@ -582,7 +612,7 @@ void MenuInput(uint16_t pressed) {
         for (const SavedServer& s : g.servers) CheckServer(s.address);
         g.nextCheck = now + std::chrono::seconds(5);
     }
-    if (g.page >= Page::Caravans && !g.dialog.open) {
+    if (g.page >= Page::Caravans && !g.dialog.open && !g.made) {
         const View v = Look();
         if (!v.connected || (g.page == Page::Camp && !v.joined)) {
             const std::string why = v.trouble.empty() ? "The connection to the server was lost." : v.trouble;
