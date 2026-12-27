@@ -20,6 +20,8 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <sstream>
+#include <tuple>
 
 #if defined(RECOMP_PROJECT_FFCC)
 
@@ -759,10 +761,92 @@ void ShareFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     g_out = Json(); g_any = false;
 }
 
+// For tests, what a robot at the pad needs to know: <orders>.see twelve times a second, <orders>.grid when it asks for the ground.
+namespace ShareCode {
+void WriteWhole(const std::string& file, const std::string& text) {
+    { std::ofstream out(file + ".tmp", std::ios::binary); out << text; }
+    std::error_code ec;
+    std::filesystem::rename(file + ".tmp", file, ec);
+}
+bool Bump(CpuContext* ctx, const float* at, float dx, float dy, float dz, float radius, uint32_t mask) {
+    const uint32_t v = Scratch() + 0x5700, values[] = {v, v + 16};
+    PutF(v, at[0]); PutF(v + 4, at[1]); PutF(v + 8, at[2]); PutF(v + 16, dx); PutF(v + 20, dy); PutF(v + 24, dz);
+    ctx->fpr[1].d = double(radius);
+    return Call(ctx, 0x800B8FE0, {0x802685E0u, values[0], values[1], mask}) != 0;      // CMapPcs::CheckHitCylinderNear
+}
+// The ground our first player could walk to from here: squares of 8, each with its height and the ways out of it.
+void Ground(CpuContext* ctx, const std::string& file) {
+    constexpr float kSide = 8;
+    const uint32_t p = Player(0), mask = Mem::Read32(p + 0x1C4), hit = Scratch() + 0x5740;
+    const float half = GetF(p + 0x134);
+    struct Cell { int x, z, level; bool operator<(const Cell& o) const { return std::tie(x, z, level) < std::tie(o.x, o.z, o.level); } };
+    std::map<Cell, std::pair<float, int>> cells;
+    std::vector<Cell> open;
+    const auto add = [&](int x, int z, float y) {
+        Cell c{x, z, int(std::floor(y / 12))};
+        for (const int d : {0, 1, -1}) if (const auto it = cells.find({x, z, c.level + d}); it != cells.end() && std::fabs(it->second.first - y) < 8) return;
+        cells[c] = {y, 0}; open.push_back(c);
+    };
+    add(int(std::lround(GetF(p + kAt) / kSide)), int(std::lround(GetF(p + kAt + 8) / kSide)), GetF(p + kAt + 4));
+    for (size_t n = 0; n < open.size() && n < 40000; ++n) {
+        const Cell c = open[n];
+        for (int way = 0; way < 8; ++way) {
+            const int dx = (way == 0 || way == 4 || way == 5) - (way == 1 || way == 6 || way == 7), dz = (way == 2 || way == 4 || way == 6) - (way == 3 || way == 5 || way == 7);
+            float at[3] = {};
+            bool free = false;
+            // A narrow bridge can lie beside the middle of the squares: try a little to either side as well.
+            for (const float side : {0.f, 3.f, -3.f}) {
+              if (free) break;
+              at[0] = c.x * kSide; at[1] = cells[c].first + 5 + half; at[2] = c.z * kSide;
+              if (side != 0 && Bump(ctx, at, -dz * side, 0, dx * side, 1, mask)) continue;     // not through a fence
+              free = true;
+              at[0] = c.x * kSide - dz * side; at[1] = cells[c].first + 5 + half; at[2] = c.z * kSide + dx * side;
+              for (int step = 0; step < 2 && free; ++step) {
+                if (Bump(ctx, at, dx * kSide / 2, 0, dz * kSide / 2, half, mask)) { free = false; break; }
+                at[0] += dx * kSide / 2; at[2] += dz * kSide / 2;
+                if (!Bump(ctx, at, 0, -20, 0, half, mask)) { free = false; break; }
+                Call(ctx, 0x800B8FB0, {0x802685E0u, hit});
+                at[1] = GetF(hit + 4) + 5;
+              }
+            }
+            if (!free) continue;
+            cells[c].second |= 1 << way;
+            add(c.x + dx, c.z + dz, at[1] - 5 - half);
+        }
+    }
+    std::ostringstream out;
+    for (const auto& [c, v] : cells) out << c.x << ' ' << c.z << ' ' << v.first << ' ' << v.second << '\n';
+    WriteWhole(file + ".grid", out.str());
+    RT_LOG(RT_TAG_OS) << "test:   ground " << cells.size() << " squares" << std::endl;
+}
+void See(const std::string& file) {
+    std::ostringstream out;
+    const uint32_t p = Player(0);
+    const auto place = [&](uint32_t o) -> std::ostream& { return out << ' ' << GetF(o + kAt) << ' ' << GetF(o + kAt + 4) << ' ' << GetF(o + kAt + 8); };
+    const uint32_t carries = Mem::Read32(p + kCarries);
+    out << "frame " << g_now << ' ' << g_where << "\nme"; place(p) << ' ' << GetF(p + kTurnAt) << ' ' << Mem::Read16(Mem::Read32(p + kWorkOf) + 0x1C) << ' ' << Mem::Read32(p + kStateNow)
+        << ' ' << (Valid(carries) ? Kind(carries) * 1000 + Number(carries) : 0) << ' ' << GetF(0x802688A0u) << ' ' << Mem::Read32(kFlat + 0x12A0) << ' ' << Mem::Read16(Mem::Read32(p + kWorkOf) + 0x1A) << '\n';
+    if (const uint32_t c = Mem::Read32(kChalice); Valid(c)) { out << "chalice"; place(c) << '\n'; }
+    for (uint32_t i = 0; i < 64; ++i) if (const uint32_t o = Mem::Read32(kMonsters + i * 4); Valid(o) && Alive(o)) {
+        out << "monster " << i; place(o) << ' ' << Mem::Read16(Mem::Read32(o + kWorkOf) + 0x1C) << ' ' << Mem::Read32(o + kStateNow);
+        for (uint32_t k = 0; k < 4; ++k) out << ' ' << Mem::Read16(o + kDrops + k * 2);
+        out << " key " << (Mem::Read32(Var(o, 19)) >> 28) << ((Mem::Read32(Var(o, 2)) & 32) ? " holds" : "") << '\n';
+    }
+    EveryObject([&](uint32_t o) {
+        if (IsItem(o)) { out << "item " << Kind(o) << ' ' << Number(o); place(o) << ' ' << Mem::Read32(Var(o, 5)) << ' ' << Mem::Read32(o + kStateNow) << '\n'; }
+        else if (IsThing(o) && Kind(o) == kLockKind) { const uint32_t n = Mem::Read32(Var(o, 1)); out << "lock " << n; place(o) << ' ' << Mem::Read32(Global(43 + int(n & 7))) << '\n'; }
+        else if (IsThing(o) && Kind(o) == kChestKind) { out << "chest " << Number(o); place(o) << ' ' << Mem::Read32(Var(o, 5)) << '\n'; }
+    });
+    out << "end\n";
+    WriteWhole(file + ".see", out.str());
+}
+} // namespace ShareCode
+
 void ShareTest(CpuContext* ctx) {
     using namespace ShareCode;
     static const char* const file = std::getenv("WIICOMPILED_ONLINE_DO");
     if (!file || !Player(0)) return;
+    if (g_now % 2 == 0) See(file);
     std::ifstream in(file);
     std::string what;
     if (!in) return;
@@ -809,6 +893,7 @@ void ShareTest(CpuContext* ctx) {
             for (uint32_t i = 0; i < 4; ++i) Mem::Write16(o + kDrops + i * 2, uint16_t(i == 0 ? 0x4032 : i < 3 ? 380 + i : 0));
         }
         if (what == "flag" && in >> n) { const uint32_t at = kGameAt + 8 + 0x10CC + uint32_t(n); Mem::Write8(at, Mem::Read8(at) ^ 1); }     // one byte of the story
+        if (what == "ground") Ground(ctx, file);
         if (what == "map" && in >> n) { MapTest(n); }
         if (what == "face" && in >> x) { PutF(p + kTurnGoal, x); PutF(p + kTurnAt, x); }
         if (what == "kill" && in >> n && n >= 0 && n < 64) if (const uint32_t o = Mem::Read32(kMonsters + uint32_t(n) * 4); Valid(o) && Alive(o))

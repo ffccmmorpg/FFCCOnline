@@ -13,7 +13,7 @@ Players then choose **Multiplayer > Online > Add a server** and type the machine
 | `--name` | the name players see |
 | `--port`, `--host` | where to listen (27440, every address) |
 | `--db` | the file that holds everything (`caravans.db`); copy it to make a backup |
-| `--players`, `--caravans` | limits (32 at once, 200 stored) |
+| `--players`, `--caravans` | limits (32 at once, 200 stored; besides, one address gets 16 places and 10 new caravans an hour) |
 | `--list` | show the stored caravans and stop |
 | `--delete ID` | delete a caravan for good and stop |
 

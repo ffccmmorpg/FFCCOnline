@@ -29,6 +29,9 @@ TICK = 0.08
 MAX_AT = 2048             # bytes of one "at"
 HOST_GRACE = 15           # seconds: a leader who comes later than this does not take over an area
 MAX_TELL = 16 * 1024
+PER_HOST = 16             # connections from one address, so that nobody can take every place
+NEW_PER_HOST = 10         # caravans one address may create in an hour
+HERE = ("127.0.0.1", "::1")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS caravans(
@@ -114,6 +117,7 @@ class Server:
         self.clients = set()
         self.travelling = {}     # caravan id -> [Client]; the first one leads and stores the world's progress
         self.failures = {}       # host -> [times of wrong passwords]
+        self.created = {}        # host -> [times of new caravans]
         self.hosts = {}          # (caravan id, area) -> the Client whose PC decides there
 
     # ---- helpers
@@ -201,6 +205,11 @@ class Server:
             raise Refused("This server has no room for more caravans.")
         if self.db.execute("SELECT 1 FROM caravans WHERE name=? COLLATE NOCASE", (name,)).fetchone():
             raise Refused("A caravan with that name already exists.")
+        self.created = {h: t for h, t in self.created.items() if time.time() - t[-1] < 3600}
+        times = [t for t in self.created.get(client.host, []) if time.time() - t < 3600]
+        if len(times) >= NEW_PER_HOST and client.host not in HERE:
+            raise Refused("Too many new caravans. Try again later.")
+        self.created[client.host] = times + [time.time()]
         cid, now = secrets.token_hex(8), int(time.time())
         self.db.execute("INSERT INTO caravans(id,name,crest,salt,key,created,played) VALUES(?,?,?,?,?,?,?)",
                         (cid, name, crest, salt, key, now, now))
@@ -381,6 +390,9 @@ class Server:
             writer.close()
             return
         client = Client(writer)
+        if client.host not in HERE and sum(c.host == client.host for c in self.clients) >= PER_HOST:
+            writer.close()
+            return
         self.clients.add(client)
         try:
             while True:
