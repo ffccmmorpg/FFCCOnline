@@ -13,6 +13,7 @@ bool Drawing();                 // a picture between two game frames is being dr
 float Part();                          // while drawing: how far it is on the way to this game frame, 0 to 1
 int Picture();                  // which one after the game frame, from 1
 uint32_t Tick();                // game frames so far
+bool Cut();                     // the camera jumped in this game frame: everything is where it is, nothing on its way
 void Reset();                   // the scene is thrown away: there is no earlier game frame to go on from
 bool Enabled();
 void SetEnabled(bool on);

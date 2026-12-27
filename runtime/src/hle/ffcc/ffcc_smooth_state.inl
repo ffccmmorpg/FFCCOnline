@@ -86,22 +86,33 @@ void MixMatrix(uint32_t at) { if (!Same(at, 48)) Store(at, Between(Load(g_before
 
 // ---- the camera, in play and in cutscenes
 bool g_cut = false;                                   // it jumped to another place: no way between
-float g_cameraStep = 0;
+uint32_t g_cameraTick = 0;                            // when it was last looked at
 Mtx34 g_view, g_viewWas, g_viewNow, g_placeWas, g_placeNow;        // world to view; view to world
 bool g_viewKnown = false;
 
 void LookAtCamera() {                                 // once per game frame
     g_viewWas = Load(g_before, kCamera + 4); g_viewNow = Load(g_now, kCamera + 4);
     g_viewKnown = Inverse(g_viewWas, g_placeWas) && Inverse(g_viewNow, g_placeNow);
-    if (!g_viewKnown) { g_cut = true; return; }
+    static V3 aheadWas, movedWas; static float zoomedWas = 0, stepWas = 0;                        // the game frame before
+    const bool first = g_cameraTick + 1 != g_tick;
+    g_cameraTick = g_tick;
+    if (first) { movedWas = {0, 0, 0}; zoomedWas = stepWas = 0; }
+    if (!g_viewKnown) { g_cut = true; g_cameraTick = g_tick - 1; return; }
     const V3 a = Column(g_placeWas, 2), b = Column(g_placeNow, 2);
     const V3 lookAt{NowF(kCamera + 0xD4), NowF(kCamera + 0xD8), NowF(kCamera + 0xDC)};
-    const float angle = std::acos(std::clamp(Dot(a, b) / std::max(Length(a) * Length(b), 1e-6f), -1.0f, 1.0f)) * 57.3f;
+    if (first) aheadWas = a;
+    const auto angle = [](const V3& p, const V3& q) { return std::acos(std::clamp(Dot(p, q) / std::max(Length(p) * Length(q), 1e-6f), -1.0f, 1.0f)) * 57.3f; };
     const float distance = std::max(Length(Column(g_placeNow, 3) - lookAt), 10.0f);
-    const float zoom = std::fabs(NowF(kCamera + 0xFC) - WasF(kCamera + 0xFC));
-    const float step = angle + Length(Column(g_placeNow, 3) - Column(g_placeWas, 3)) / distance * 57.3f + zoom;
-    g_cut = step > 9 && step > 3 * g_cameraStep + 4;
-    g_cameraStep = g_cut ? 0 : step;
+    const float zoomed = NowF(kCamera + 0xFC) - WasF(kCamera + 0xFC);
+    const V3 moved = Column(g_placeNow, 3) - Column(g_placeWas, 3);
+    const float step = angle(a, b) + Length(moved) / distance * 57.3f + std::fabs(zoomed);
+    // How far it is from where going on as before would have taken it. A fast pan goes on as before, a cut does not.
+    const float along = Dot(aheadWas, a) / std::max(Dot(a, a), 1e-6f) * 2;
+    const float off = angle(a * along - aheadWas, b) + Length(moved - movedWas) / distance * 57.3f + std::fabs(zoomed - zoomedWas);
+    g_cut = step > 9 && (g_cut && !first ? std::min(step, off) > 25 : off > std::min(2 * stepWas + 4, 25.0f));
+    aheadWas = a; movedWas = moved; zoomedWas = zoomed; stepWas = step;
+    static const bool tell = std::getenv("WIICOMPILED_SMOOTH_CHECK") != nullptr;
+    if (tell && step > 5) RT_LOGF(RT_TAG_GX, "smooth: camera %u step %.1f off %.1f%s\n", g_tick, step, off, g_cut ? " cut" : "");
 }
 void MoveCamera() {
     g_view = g_viewNow;
@@ -479,10 +490,13 @@ void MoveMenus() {
 void MoveEverything(CpuContext* ctx, float part) {
     g_part = part;
     MoveCamera();
-    MoveMap(ctx);
-    MoveLights();
-    MoveEffects();
-    MoveCharacters(ctx);
+    g_moved.clear();
+    if (!g_cut) {                                     // a new shot opens with everybody in place
+        MoveMap(ctx);
+        MoveLights();
+        MoveEffects();
+        MoveCharacters(ctx);
+    }
     MoveFades();
     MoveMenus();
 }

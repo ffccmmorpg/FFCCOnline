@@ -62,6 +62,7 @@ constexpr double kTick = 0.040;
 bool g_drawing = false, g_known = false;
 int g_picture = 0;
 bool g_enabled = RuntimeConfigFile::DynamicFramerate();
+bool g_measureAnew = true;                            // what was known of the time pictures take is out of date
 uint32_t g_tick = 0;                                  // game frames so far
 // The menus and friends of the port live in memory the GameCube does not have; only what they use of it is kept.
 constexpr uint32_t kHigh = 0x91000000u, kHighSize = 0x06000000u, kChunk = 0x20000u;
@@ -196,7 +197,8 @@ std::pair<uint32_t, uint32_t> StageUsed(uint32_t stage) {
 uint32_t Tick() { return g_tick; }
 void Reset() { g_known = false; g_poses.clear(); }
 bool Enabled() { return FixedPictures() ? FixedPictures() > 1 : g_enabled; }
-void SetEnabled(bool on) { g_enabled = on; g_known = false; }
+bool Cut() { return g_cut; }
+void SetEnabled(bool on) { g_enabled = on; g_known = false; g_measureAnew = true; }
 }
 
 namespace SmoothImpl {
@@ -247,9 +249,21 @@ Clock::time_point g_next{};                           // the next picture of our
 Clock::time_point g_left{};                           // when the game went on
 bool g_instead = false;                               // our pictures were shown and the game's own is not needed
 int g_dropped = 0;
-double g_ours = 6, g_games = 8;                       // ms: one picture of ours; the game's own work in a game frame
+constexpr double kOurs = 6, kGames = 8;               // ms, until measured
+double g_ours = kOurs, g_games = kGames;              // one picture of ours; the game's own work in a game frame
+int g_share = 1;                                      // every how manieth picture of the screen is a new one
+uint32_t g_slower = 0;                                // when that last had to go up: not down again for five seconds
+uint32_t g_drew = 0;                                  // when there last was a picture of ours
 
+// To try other screens and slow moments: WIICOMPILED_SMOOTH_SCREEN=<Hz>; WIICOMPILED_SMOOTH_SLOW=<ms>,<from>,<to>,<game>:
+// each picture of ours takes that much longer between those game frames, and the game itself <game> ms longer always.
+struct Slow {
+    unsigned ms = 0, from = 0, to = 0, game = 0;
+    Slow() { if (const char* e = std::getenv("WIICOMPILED_SMOOTH_SLOW")) std::sscanf(e, "%u,%u,%u,%u", &ms, &from, &to, &game); }
+} g_slow;
 double ScreenRefresh() {
+    static const char* const as = std::getenv("WIICOMPILED_SMOOTH_SCREEN");
+    if (as) return std::clamp(std::atof(as), 25.0, 240.0);
     static uint32_t checked = 0;
     if (g_refresh == 0 || g_tick - checked > 50) {
         checked = g_tick;
@@ -264,10 +278,11 @@ double ScreenRefresh() {
     return std::min(g_refresh, 240.0);
 }
 
-void Between(CpuContext* ctx, double part, Clock::time_point showAt) {
+double Between(CpuContext* ctx, double part, Clock::time_point showAt) {   // gives the ms it took
     auto t = Clock::now();
     ++g_picture;
     DrawBetween(ctx, part, showAt);
+    if (g_tick >= g_slow.from && g_tick < g_slow.to) std::this_thread::sleep_for(std::chrono::milliseconds(g_slow.ms));
     // Sound and timers fall due meanwhile
     const CpuContext registers = *ctx;
     VI_HLE_ProcessRetracesDeferred(1);
@@ -282,10 +297,14 @@ void Between(CpuContext* ctx, double part, Clock::time_point showAt) {
         *ctx = registers;
         if (!more) break;
     }
-    g_ours += (std::min(Since(t), 25.0) - g_ours) * 0.05;
+    const double took = std::min(Since(t), 25.0);
+    g_ours += (took - g_ours) * 0.05;
+    g_drew = g_tick;
+    return took;
 }
 
 void BeforeFlip() {
+    if (g_slow.game) std::this_thread::sleep_for(std::chrono::milliseconds(g_slow.game));
     if (g_left != Clock::time_point{}) { auto t = g_left; const double ms = Since(t); g_games += (std::min(ms, 60.0) - g_games) * 0.1; }
     if (g_instead) aurora_skip_next_presentation();
     g_instead = false;
@@ -313,13 +332,12 @@ void AfterFlip(CpuContext* ctx) {
         // As many as the screen shows, or an even part of that if there is no time for all of them.
         // One slow frame (a load, a new effect) does not count; the averages do.
         static double late = 0;                                        // ms after the retrace until our turn
+        if (g_measureAnew) { g_ours = kOurs; g_games = kGames; g_share = 1; g_slower = g_drew = g_tick; late = 0; g_measureAnew = false; }
         late += (std::min(std::chrono::duration<double, std::milli>(before - start).count(), 20.0) - late) * 0.1;
         const double refresh = ScreenRefresh(), room = kTickMs - 2 - g_games - late;
-        static int g_share = 1;
-        static uint32_t slower = 0;                                    // when it last had to go down: not up again for five seconds
         const auto cost = [&](int share) { return refresh / share / 25 * g_ours; };
-        if (cost(g_share) > room && refresh / g_share > 30 && g_tick - slower > 10) { ++g_share; slower = g_tick; }
-        else if (g_share > 1 && g_tick - slower > 125 && cost(g_share - 1) < room * 0.93) --g_share;
+        if (cost(g_share) > room && refresh / g_share > 30 && g_tick - g_slower > 10) { ++g_share; g_slower = g_tick; }
+        else if (g_share > 1 && g_tick - g_slower > 125 && cost(g_share - 1) < room * 0.93) --g_share;
         const double rate = refresh / g_share, each = rate / 25;
         const int whole = int(std::lround(each));
         // A heavy moment: leave pictures out, so that the game itself is never late.
@@ -335,6 +353,8 @@ void AfterFlip(CpuContext* ctx) {
                 else { g_instead = false; ++g_dropped; }
             }
         }
+        // What a picture costs shows only by drawing one: after five seconds without, try, or it would never start again.
+        if (refresh > 30 && g_tick - g_drew > 125 && g_games + late + kOurs < kTickMs - 1.5) g_ours = Between(ctx, 0.5, start + after(kTickMs / 2 + kShown));
         static uint32_t told = 0;
         if (FfccStats::Enabled() && g_tick - told >= 125) {
             told = g_tick;

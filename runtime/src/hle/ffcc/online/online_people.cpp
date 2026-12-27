@@ -127,6 +127,7 @@ struct Person {
     int still = 0;                                // frames without a step
     float headX = 0, headY = 0, headDepth = 0;
     float headWasX = 0, headWasY = 0;             // a game frame ago
+    uint32_t posedAt = 0;                         // in which game frame; none while the game is paused
     bool wasVisible = false;
     bool visible = false, broken = false;
 };
@@ -266,7 +267,7 @@ void Pose(CpuContext* ctx, Person& p, const Actor& a, const Lens& lens, uint32_t
     Call(ctx, kSetMatrix, {model, Scratch() + kMatrixAt});
     Mem::Write32(model + 0x98, a.parts);
 
-    p.headWasX = p.headX; p.headWasY = p.headY; p.wasVisible = p.visible;
+    p.headWasX = p.headX; p.headWasY = p.headY; p.wasVisible = p.visible; p.posedAt = FfccSmooth::Tick();
     float x = 0, y = 0, depth = 1e6f;
     p.visible = Project(lens, a.x, a.y + 10, a.z, x, y, depth) && x > -120 && x < 760 && y > -140 && y < 620 && depth < 1500;
     if (!Project(lens, a.x, a.y + 28 * a.scale, a.z, p.headX, p.headY, p.headDepth)) p.visible = false;
@@ -536,7 +537,7 @@ void PeopleNames(CpuContext* ctx) {
     const std::string mine = Around().caravan;
     for (const Person* p : order) {
         const float far = std::clamp((500 - p->headDepth) / 150, 0.0f, 1.0f);
-        const bool walks = FfccSmooth::Drawing() && p->wasVisible && std::hypot(p->headX - p->headWasX, p->headY - p->headWasY) < 60;
+        const bool walks = FfccSmooth::Drawing() && !FfccSmooth::Cut() && p->posedAt == FfccSmooth::Tick() && p->wasVisible && std::hypot(p->headX - p->headWasX, p->headY - p->headWasY) < 60;
         const float back = walks ? 1 - FfccSmooth::Part() : 0, headX = p->headX - (p->headX - p->headWasX) * back, headY = p->headY - (p->headY - p->headWasY) * back;
         painter.Centered(headX, headY - 16, p->samples.back().actor.name, p->caravan == mine ? kGold : kCream, 0.6f, far * 0.95f);
         if (p == host) painter.Crown(headX - 9, headY - 30, 18, far);

@@ -191,6 +191,19 @@ void SetResolutionScale(float scale) {
     RuntimeConfigFile::SetResolutionMultiplier(scale);
 }
 
+// Smooth motion shows its own pictures between the game's; both at once would spoil each other's timing.
+bool FrameInterpolationAllowed() {
+#if defined(RECOMP_PROJECT_FFCC)
+    return !FfccSmooth::Enabled();
+#else
+    return true;
+#endif
+}
+
+void ApplyFrameInterpolation() {
+    aurora_set_frame_interpolation_fps(FrameInterpolationAllowed() ? kFrameInterpolationTargetFps[static_cast<size_t>(g_frameInterpolationMode)] : 0);
+}
+
 void LimitResolutionForFrameRate() {
     if (IsHighFrameRateMode() && IsHighResolutionScale(g_resolutionScale)) {
         SetResolutionScale(4.0f);
@@ -1062,6 +1075,7 @@ void DrawGraphicsSettings() {
     const char* currentFrameInterpolationMode =
         kFrameInterpolationModes[static_cast<size_t>(g_frameInterpolationMode)];
     bool frameInterpolationModeChanged = false;
+    ImGui::BeginDisabled(!FrameInterpolationAllowed());
     if (ImGui::BeginCombo("Race frame interpolation (experimental)", currentFrameInterpolationMode)) {
         for (int mode = 0; mode < static_cast<int>(kFrameInterpolationModes.size()); ++mode) {
             const bool selected = g_frameInterpolationMode == mode;
@@ -1075,9 +1089,10 @@ void DrawGraphicsSettings() {
         }
         ImGui::EndCombo();
     }
+    ImGui::EndDisabled();
     if (frameInterpolationModeChanged) {
         const uint32_t targetFps = kFrameInterpolationTargetFps[static_cast<size_t>(g_frameInterpolationMode)];
-        aurora_set_frame_interpolation_fps(targetFps);
+        ApplyFrameInterpolation();
         RuntimeConfigFile::SetFrameInterpolationFps(targetFps);
         LimitResolutionForFrameRate();
         if (aurora_get_display_mode() == AURORA_DISPLAY_MODE_EXCLUSIVE) {
@@ -1100,6 +1115,7 @@ void DrawGraphicsSettings() {
     bool smooth = FfccSmooth::Enabled();
     if (ImGui::Checkbox("Smooth motion (off: 25 FPS, as on the GameCube)", &smooth)) {
         FfccSmooth::SetEnabled(smooth);
+        ApplyFrameInterpolation();
         RuntimeConfigFile::SetDynamicFramerate(smooth);
     }
 #endif
@@ -1363,9 +1379,8 @@ void InitializeRuntimeSettings() noexcept {
     MusicAttenuation::SetVoicesVolume(static_cast<float>(g_voicesVolumePercent) / 100.0f);
     MusicAttenuation::SetEnabled(g_attenuateMusicWhenMediaPlays);
     RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
-    const uint32_t targetFps = kFrameInterpolationTargetFps[static_cast<size_t>(g_frameInterpolationMode)];
     LimitResolutionForFrameRate();
-    aurora_set_frame_interpolation_fps(targetFps);
+    ApplyFrameInterpolation();
     aurora_set_display_mode(static_cast<AuroraDisplayMode>(g_displayMode));
     g_displayMode = static_cast<int>(aurora_get_display_mode());
     aurora_set_disable_copy_filter(g_disableCopyFilter);
