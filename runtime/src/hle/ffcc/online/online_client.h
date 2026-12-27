@@ -90,7 +90,9 @@ struct Actor {                      // one character, as its own PC shows it rig
 };
 struct Traveller { std::string id, caravan; int64_t time = 0; std::vector<Actor> actors; };
 struct Scene {
-    std::string area, me, host, caravan;    // host: whose PC runs this caravan's monsters here
+    std::string area, me, host, caravan;    // host: whose PC decides here for this caravan
+    std::string hostName;
+    int friends = 0;                        // of this caravan in this scene, this player included
     uint64_t serial = 0;                    // grows with every update from the server
     std::vector<Traveller> others;
 };

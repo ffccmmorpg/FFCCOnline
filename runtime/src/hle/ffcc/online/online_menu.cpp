@@ -477,6 +477,7 @@ void DrawCamp(Painter& p, const View& v) {
         const Member& m = v.members[i];
         const float x = i % 2 ? 330.0f : 90.0f, y = 158 + float(i / 2) * 38;
         p.Face(m.tribe, m.gender, m.look, x, y, 36, m.online ? 1.0f : 0.4f);
+        if (m.out && m.name == v.caravan.out) p.Crown(x + 9, y - 6, 18);
         p.Text(x + 44, y + 6, m.name, m.online ? kCream : kGrey, 0.85f);
         p.Text(x + 140, y + 10, m.out ? "travelling" : m.online ? "in camp" : "away", m.online ? kGold : kGrey, 0.6f);
     }

@@ -49,8 +49,14 @@ where its characters are and what they do, and hears about everyone else in the 
 - `tell`: something that happened (a hit, a fallen monster, helping a friend up), passed on as `told` to the travellers of the
   same caravan in the same area. Strangers see each other but never affect each other.
 
+In every area one game is the **host**, shown with a crown. That is the leader's game, unless a friend was there well before the
+leader. When the host leaves or drops out, a friend who is there takes over at once, with the monsters, the loot and the story as
+they are, and the new leader's game can store the world's progress. The host drives the caravan across the world map: the others
+ride along, into towns, dungeons and meetings on the road.
+
 A caravan has one chalice (and one moogle), one set of treasure and one boss: whoever touched a thing last decides where it is,
-and what is taken, opened, unlocked or cast is told to the others. Leaving an area takes everybody along; whoever leads the way
+and what is opened, unlocked, broken or cast is told to the others. The host keeps the list of what lies on the ground: somebody
+who arrives later sees it too, and when two players pick up the same thing, only the first keeps it. Leaving an area takes everybody along; whoever leads the way
 answers "World Map or back?".
 
 In camp, "Join Your Friends" goes straight to the area the travellers are in and puts the newcomer beside them. When somebody

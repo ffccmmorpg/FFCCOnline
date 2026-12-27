@@ -16,6 +16,9 @@ void ShareAlone();                                      // nobody of the caravan
 void ShareGone();                                       // the scene is thrown away
 void ShareState(uint32_t object, int state);            // CGPrgObj::changeStat, before it happens
 void ShareKeyOf(CpuContext* ctx, uint32_t monster);      // a monster killed before we came: leave the key it held
+uint32_t ScriptGlobal(int n);                            // addresses of the scripts' own variables
+uint32_t ScriptVar(uint32_t object, int n);
+uint32_t ScriptObject(const char* className, int number);     // the object its script counts as `number`; 0: none
 float ShareFade();                                      // 0..1: how dark the picture is while leaving with a friend
 
 } // namespace FfccOnline

@@ -27,6 +27,7 @@ IDLE_SECONDS = 25          # clients ping every 8 s; a silent one must not keep 
 BUILD = "2"
 TICK = 0.08
 MAX_AT = 2048             # bytes of one "at"
+HOST_GRACE = 15           # seconds: a leader who comes later than this does not take over an area
 MAX_TELL = 16 * 1024
 
 SCHEMA = """
@@ -69,6 +70,10 @@ def hexed(value, size, what):
     return value
 
 
+def on_map(area):
+    return area.split("/")[0] == "world"
+
+
 class Client:
     def __init__(self, writer):
         self.writer = writer
@@ -80,6 +85,7 @@ class Client:
         self.id = secrets.token_hex(4)   # what other players know this connection by; uid stays private
         self.area = ""                   # the scene this player is in, once out
         self.since = 0.0
+        self.rev = None                  # the newest progress this player has lived through
         self.at = ""                     # this player's entry in "seen", ready to send
         self.saw = ""
 
@@ -108,6 +114,7 @@ class Server:
         self.clients = set()
         self.travelling = {}     # caravan id -> [Client]; the first one leads and stores the world's progress
         self.failures = {}       # host -> [times of wrong passwords]
+        self.hosts = {}          # (caravan id, area) -> the Client whose PC decides there
 
     # ---- helpers
     def caravan(self, cid):
@@ -125,7 +132,7 @@ class Server:
         return {"id": row["id"], "name": row["name"], "crest": row["crest"], "locked": bool(row["key"]),
                 "online": len(self.online(row["id"])), "members": members, "year": row["year"],
                 "played": row["played"], "out": out[0].name if out else "", "party": len(out),
-                "where": next((c.area.split("/")[0] for c in out if c.area), "")}
+                "where": next((c.area.split("/")[0] for c in out if c.area and not on_map(c.area)), "")}
 
     def members(self, cid):
         here = {c.uid for c in self.online(cid)}
@@ -256,6 +263,7 @@ class Server:
             out.append(client)
         self.db.execute("UPDATE caravans SET played=? WHERE id=?", (int(time.time()), cid))
         row = self.caravan(cid)
+        client.rev = None
         save = self.db.execute("SELECT data FROM saves WHERE caravan=? AND rev=?", (cid, row["rev"])).fetchone()
         self.announce(cid)
         return {"rev": row["rev"], "leads": out[0] is client,
@@ -269,7 +277,8 @@ class Server:
             out.append(client)             # a save after a dropped connection
         if out[0] is not client:           # one world, one keeper: the others' characters are safe on their own PCs
             return {"rev": m.get("rev"), "kept": False, "leader": out[0].name}
-        if type(m.get("rev")) is not int or m["rev"] != row["rev"]:
+        # Whoever takes over the lead has not stored anything yet, but was there when the last progress was stored.
+        if type(m.get("rev")) is not int or row["rev"] not in (m["rev"], client.rev):
             raise Refused("The caravan moved on without you, so this progress was not stored.")
         try:
             data = base64.b64decode(m.get("data", ""), validate=True)
@@ -288,6 +297,8 @@ class Server:
         except BaseException:
             self.db.execute("ROLLBACK")
             raise
+        for c in out:
+            c.rev = rev if c is not client else None
         log(f"{client.name} saved '{row['name']}' (revision {rev}, year {year})")
         self.announce(cid)
         return {"rev": rev, "kept": True}
@@ -318,18 +329,40 @@ class Server:
                     c.send({"ev": "told", "from": client.id, "m": what})
         return None
 
+    def host_of(self, cid, area, here):
+        """Whose PC decides in this area: the caravan's leader, unless a friend was here well before them."""
+        out = self.travelling.get(cid, [])
+        now = time.monotonic()
+        best = min(here, key=lambda c: (out.index(c) if c in out else len(out), c.since))
+        if not on_map(area):
+            before = self.hosts.get((cid, area))
+            if before in here:
+                if best.since - before.since > HOST_GRACE:
+                    best = before
+            else:                                      # the host has left: somebody who knows what happened here
+                old = [c for c in here if now - c.since > HOST_GRACE]
+                if old and best not in old:
+                    best = min(old, key=lambda c: c.since)
+        self.hosts[cid, area] = best
+        return best
+
     def tick(self):
         areas = {}
         for c in self.clients:
             if c.area:
                 areas.setdefault(c.area, []).append(c)
+        self.hosts = {k: c for k, c in self.hosts.items() if c.area == k[1] and c.caravan == k[0]}
         for area, people in areas.items():
-            hosts = {}                     # per caravan, whoever came first runs the monsters
-            for c in sorted(people, key=lambda c: c.since):
-                hosts.setdefault(c.caravan, c.id)
+            hosts, here = {}, {}
+            for c in people:
+                here.setdefault(c.caravan, []).append(c)
+            for cid, friends in here.items():
+                hosts[cid] = self.host_of(cid, area, friends)
             for c in people:
                 others = ",".join(o.at for o in people if o is not c and o.at)
-                line = '{"ev":"seen","a":%s,"me":"%s","host":"%s","p":[%s]}\n' % (json.dumps(area), c.id, hosts[c.caravan], others)
+                host = hosts[c.caravan]
+                line = '{"ev":"seen","a":%s,"me":"%s","host":"%s","hn":%s,"n":%d,"p":[%s]}\n' % (
+                    json.dumps(area), c.id, host.id, json.dumps(host.name), len(here[c.caravan]), others)
                 if line != c.saw:
                     c.saw = line
                     c.send_text(line)

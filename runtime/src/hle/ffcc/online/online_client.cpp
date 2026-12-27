@@ -286,6 +286,7 @@ struct Session {
         if (m["ev"].Text() == "members") { view.members = ReadMembers(m["members"]); view.caravan = ReadCaravan(m["caravan"]); }
         if (m["ev"].Text() == "seen") {
             scene.area = m["a"].Text(); scene.me = m["me"].Text(); scene.host = m["host"].Text(); scene.caravan = caravanId;
+            scene.hostName = m["hn"].Text(); scene.friends = int(m["n"].Int(1));
             scene.others.clear();
             for (const Json& o : m["p"].Items()) {
                 Traveller t;
@@ -402,6 +403,7 @@ struct Session {
             if (line.Dial(address) && Join(caravanId, who, "", r) && SendUnsent()) {
                 { std::lock_guard g(lock); view.connected = true; }
                 Ask(Json().Set("op", "setout"), m);
+                if (m["ok"].True()) rev = int(m["rev"].Int());
                 RT_LOG(RT_TAG_OS) << "online: connected again" << std::endl;
             }
         }

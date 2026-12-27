@@ -86,9 +86,10 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await a.ask("save", rev=0, data="AAAA"))["rev"], 1)
         a.close()
         await asyncio.sleep(0.1)
-        self.assertFalse((await b.ask("save", rev=0, data="BBBB"))["ok"])         # leads now, but with an old world
-        self.assertEqual((await b.ask("setout"))["rev"], 1)
-        self.assertEqual((await b.ask("save", rev=1, data="BBBB"))["rev"], 2)
+        self.assertEqual((await b.ask("save", rev=0, data="BBBB"))["rev"], 2)     # leads now, and was there all along
+        self.assertFalse((await b.ask("save", rev=0, data="BBBB"))["ok"])
+        self.assertEqual((await b.ask("setout"))["rev"], 2)
+        self.assertEqual((await b.ask("save", rev=2, data="BBBB"))["rev"], 3)
 
     async def test_people_in_the_same_scene_see_each_other(self):
         cid, a, b = await self.together()
@@ -142,6 +143,46 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
         await again.ask("ping")
         await b.ask("ping")
         self.assertEqual([e["m"]["t"] for e in b.events if e["ev"] == "told"], [["x"]])
+
+    async def host(self, p):
+        self.s.tick()
+        await p.ask("ping")
+        seen = [e for e in p.events if e["ev"] == "seen"][-1]
+        return seen["hn"], seen["n"]
+
+    async def test_the_leader_hosts_unless_a_friend_was_there_long_before(self):
+        cid, a, b = await self.together()                       # Mira leads, Rolf follows
+        await a.ask("setout"); await b.ask("setout")
+        async def go(p, area):
+            p.tell("at", a=area, t=1, p=[] if area.startswith("world") else [[0]])
+            await p.ask("ping")
+        await go(b, "river_0/23"); await go(a, "river_0/23")
+        self.assertEqual(await self.host(b), ("Mira", 2))       # she only loaded a little longer
+        await go(b, "river_1/5")
+        self.assertEqual(await self.host(b), ("Rolf", 1))
+        next(c for c in self.s.clients if c.name == "Rolf").since -= 60
+        await go(a, "river_1/5")
+        self.assertEqual(await self.host(a), ("Rolf", 2))       # he knows what has happened here
+        await go(b, "world/0"); await go(a, "world/0")
+        next(c for c in self.s.clients if c.name == "Rolf").since -= 60
+        self.assertEqual(await self.host(b), ("Mira", 2))       # but the map is the leader's
+        await a.ask("leave")
+        self.assertEqual(await self.host(b), ("Rolf", 1))
+
+    async def test_a_new_leader_can_store_progress(self):
+        cid, a, b = await self.together()
+        await a.ask("setout"); await b.ask("setout")
+        data = base64.b64encode(b"x" * 100).decode()
+        self.assertTrue((await a.ask("save", rev=0, year=1, data=data))["kept"])
+        self.assertFalse((await b.ask("save", rev=0, year=1, data=data))["kept"])
+        await a.ask("leave")
+        r = await b.ask("save", rev=0, year=2, data=data)       # b still knows revision 0, but saw it all
+        self.assertTrue(r["kept"])
+        self.assertEqual(r["rev"], 2)
+        await b.ask("leave")
+        c = await self.peer()
+        await c.ask("join", id=cid, member=who(1))
+        self.assertFalse((await c.ask("save", rev=1, year=1, data=data))["ok"])       # was away meanwhile
 
     async def test_friends_in_camp_hear_where_the_travellers_are(self):
         cid, a, b = await self.together()

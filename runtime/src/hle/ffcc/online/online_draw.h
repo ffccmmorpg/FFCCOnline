@@ -34,6 +34,7 @@ public:
     void Glow(float x, float y, float w, float h);
     void Hand(float x, float y);
     void Face(int tribe, int gender, int look, float x, float y, float size, float alpha = 1);
+    void Crown(float x, float y, float width, float alpha = 1);      // our own drawing
     void Crest(int crest, float x, float y, float size, float alpha = 1);
 
 private:

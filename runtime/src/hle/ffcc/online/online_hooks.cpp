@@ -3,6 +3,7 @@
 // A caravan's journey uses the game's single-player path. The world's progress comes from the server in place
 // of a memory card; the characters come from this PC and never leave it.
 #include "online_draw.h"
+#include "online_map.h"
 #include "online_menu.h"
 #include "online_people.h"
 #include "online_share.h"
@@ -114,11 +115,15 @@ void EndJourney() {
     RT_LOG(RT_TAG_OS) << "online: journey ended" << std::endl;
 }
 
+void Load(const std::string& scene) {
+    PutString(kGame + 0xCB30, scene, 16);
+    ::Memory::Write32(kGame + 0xCB28, 1);
+}
+
 void Travel(const std::string& scene) {
     ::Memory::Write32(ScriptVariable(59), 9);
     ::Memory::Write32(ScriptVariable(60), 1);
-    PutString(kGame + 0xCB30, scene, 16);
-    ::Memory::Write32(kGame + 0xCB28, 1);
+    Load(scene);
 }
 
 // For tests: WIICOMPILED_ONLINE_GOTO=<scene> goes straight there from the caravan's menu.
@@ -127,6 +132,7 @@ void GoTo() {
     static const char* const after = std::getenv("WIICOMPILED_ONLINE_GOTO_AFTER");      // game frames
     static int wait = 0;
     const std::string now = SceneName();
+    if (g_loaded && !now.empty() && now.find("_") != std::string::npos && now.rfind("farewell", 0) != 0) wait = -1;     // a friend took us along
     if (!scene || !g_loaded || g_newcomers || wait < 0 || (now != "farewell_0" && (now != "world" || ++wait < (after ? std::atoi(after) : 50)))) return;
     wait = -1;
     Travel(scene);
@@ -136,6 +142,8 @@ void GoTo() {
 bool g_following = false;
 int g_followed = 0, g_followedAt = 0, g_mapSince = 0;
 void FollowFriends() {
+    if (std::string scene; g_loaded && !g_newcomers && TakeTravel(scene)) { g_following = false; Load(scene); return; }
+    if (!g_following && g_loaded && !g_newcomers && MapStray()) { g_following = true; g_followed = 0; }
     if (!g_following || !g_loaded || g_newcomers) { g_mapSince = 0; return; }
     const std::string now = SceneName(), where = Look().caravan.where;
     if (now == "farewell_0" || now == "world") {
@@ -182,6 +190,13 @@ void PadFrame() {
     if (g_press > 0) { SilencePads(); return; }
     if (g_swallow) { if (held) { SilencePads(); return; } g_swallow = false; }
     if (g_loaded && TalkHolding()) { HoldPads(); return; }
+    if (uint16_t buttons = held; g_loaded && MapPads(buttons)) {
+        static uint16_t last = 0;
+        HoldPads();
+        for (const uint32_t pad : {0x80244140u + 4, 0x80244140u + 4 + 4 * 0x54}) { ::Memory::Write16(pad, buttons); ::Memory::Write16(pad + 4, uint16_t(buttons & ~last)); }
+        last = buttons;
+        return;
+    }
     if (!ModeScreen()) { g_leaving = false; return; }
     if (g_leaving) return;
 
@@ -282,6 +297,7 @@ void SetUpFamilies(CpuContext* ctx) {
 void SceneChange(CpuContext* ctx, uint32_t name) {
     std::string next;
     for (uint32_t i = 0; i < 15; ++i) { const char c = char(::Memory::Read8(name + i)); if (!c) break; next += c; }
+    if (g_travelling && g_loaded) MapLeaving(next);
     if (!g_travelling || g_loaded || next != "ffcc_5") return;
     PutString(name, "world", 16);
     LoadJourney(ctx);
@@ -329,7 +345,7 @@ void DrawNotice(CpuContext* ctx) {
     waiting = stuck;
     stored = v.stored;
     if (!v.trouble.empty() && v.trouble != g_lastNotice) { g_lastNotice = v.trouble; Notice(v.trouble, 10); }
-    const float dark = ShareFade();
+    const float dark = std::max(ShareFade(), MapFade());
     if (g_frame > g_noticeUntil && dark <= 0) return;
     Painter p(ctx);
     if (dark > 0) p.Shade(0, 0, 640, 448, dark);
@@ -362,7 +378,7 @@ using namespace FfccOnline;
 std::string FfccOnlineCardFolder() { return g_travelling ? CardFolder(CurrentJourney().caravan.id) : std::string(); }
 bool FfccOnlineTravelling() { return g_travelling && g_loaded; }
 void FfccOnlineSceneChange(CpuContext* ctx, uint32_t name) { SceneChange(ctx, name); }
-void FfccOnlineDrawNotice(CpuContext* ctx) { PeopleNames(ctx); DrawNotice(ctx); }
+void FfccOnlineDrawNotice(CpuContext* ctx) { PeopleNames(ctx); if (g_travelling && g_loaded) MapDraw(ctx); DrawNotice(ctx); }
 
 extern "C" void online_pad_80020494(CpuContext* ctx) { func_80020494(ctx); PadFrame(); }
 REGISTER_NATIVE_FUNCTION_AS(0x80020494, online_pad_80020494, "online_pad_80020494");

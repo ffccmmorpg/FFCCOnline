@@ -1,4 +1,5 @@
 #include "online_people.h"
+#include "online_map.h"
 #include "online_talk.h"
 
 #include "online_client.h"
@@ -356,6 +357,8 @@ void Revive(CpuContext* ctx, const Scene& scene, const std::vector<Actor>& mine)
 
 } // namespace
 
+bool g_shown = false;                                    // the server knows us in some scene
+
 bool FriendStanding(const std::string& name) {
     const Scene scene = Around();
     if (scene.area.rfind(name + "/", 0) != 0) return false;
@@ -390,17 +393,29 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
     const bool alone = scene.empty() || scene == "world" || scene == "title" || scene.rfind("ffcc_", 0) == 0 || scene.rfind("ff44", 0) == 0 || scene.rfind("farewell", 0) == 0;
     const std::vector<Actor> mine = alone ? std::vector<Actor>() : MyParty();
     const std::string area = mine.empty() ? std::string() : scene + "/" + std::to_string(Mem::Read32(kMapId));
-    if (scene == "world") TalkApart();
-    if (area.empty()) {
-        if (!g_area.empty()) { PeopleGone(ctx); ShowMyself("", g_time, {}); }
+    if (scene == "world") {
+        static const std::string map = "world/0";
+        g_shown = true;
+        if (g_area != map) { PeopleGone(ctx); g_area = map; ShowMyself(map, g_time, {}); RT_LOG(RT_TAG_OS) << "online: scene " << map << std::endl; }
+        else if (g_time % 25 == 0) ShowMyself(map, g_time, {});
+        const Scene around = Around();
+        if (around.area == map && around.friends < 2) TalkApart();
+        MapFrame(ctx, around, map, true);
         return;
     }
+    if (area.empty()) {
+        if (!g_area.empty()) PeopleGone(ctx);
+        if (std::exchange(g_shown, false)) { ShowMyself("", g_time, {}); MapAway(scene); }
+        return;
+    }
+    g_shown = true;
     if (area != g_area && !g_area.empty()) PeopleGone(ctx);            // its last news go out before we do
     if (area != g_area || g_time % 2 == 0) ShowMyself(area, g_time, mine);
     if (area != g_area) { RT_LOG(RT_TAG_OS) << "online: scene " << area << std::endl; PeopleGone(ctx); g_area = area; g_serial = 0; return; }
 
     const Scene around = Around();
     if (around.area == area && around.serial != g_serial) { g_serial = around.serial; Meet(around); }
+    MapFrame(ctx, around, area, false);
     MonstersFrame(ctx, around, area);
 
     // Our calls run in the middle of the game's own frame: leave no trace in its registers.
@@ -435,7 +450,11 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
 void PeopleNames(CpuContext* ctx) {
     if (g_people.empty()) return;
     std::vector<const Person*> order;
-    for (const auto& [key, p] : g_people) if (p->visible && p->body && p->headDepth < 500) order.push_back(p.get());
+    const Person* host = nullptr;
+    for (const auto& [key, p] : g_people) if (p->visible && p->body && p->headDepth < 500) {
+        order.push_back(p.get());
+        if (!host && IsHost(key.substr(0, key.find('/')))) host = p.get();
+    }
     if (order.empty()) return;
     std::sort(order.begin(), order.end(), [](const Person* a, const Person* b) { return a->headDepth > b->headDepth; });
     Painter painter(ctx);
@@ -443,6 +462,7 @@ void PeopleNames(CpuContext* ctx) {
     for (const Person* p : order) {
         const float far = std::clamp((500 - p->headDepth) / 150, 0.0f, 1.0f);
         painter.Centered(p->headX, p->headY - 16, p->samples.back().actor.name, p->caravan == mine ? kGold : kCream, 0.6f, far * 0.95f);
+        if (p == host) painter.Crown(p->headX - 9, p->headY - 30, 18, far);
     }
 }
 

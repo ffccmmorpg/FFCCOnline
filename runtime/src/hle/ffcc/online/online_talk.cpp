@@ -74,7 +74,8 @@ bool g_any = false;
 Window* g_current = nullptr;                         // the window being worked out
 int g_press = -1;                                    // the buttons it gets to see; -1: the real ones
 bool g_localPress = false;
-std::array<uint8_t, 256> g_storyBefore{};
+constexpr uint32_t kStorySize = 0x300;               // the flags, and the numbers behind them
+std::array<uint8_t, kStorySize> g_storyBefore{};
 
 float GetF(uint32_t a) { const uint32_t v = Mem::Read32(a); float f; std::memcpy(&f, &v, 4); return f; }
 void PutF(uint32_t a, float f) { uint32_t v; std::memcpy(&v, &f, 4); Mem::Write32(a, v); }
@@ -118,7 +119,7 @@ int Waits(CpuContext* ctx, uint32_t window) { return int(Call(ctx, 0x80099440, {
 void Closed(Window& w) {
     if (w.role == Role::Lead) {
         Event({2, w.at ? int64_t(Mem::Read32(w.at + kIndex)) : 0, w.serial, int64_t(int32_t(Mem::Read32(w.at + kChoice)))});
-        if (w.talk && !Town()) g_diffAt = g_now + 25;
+        if (w.talk) g_diffAt = g_now + 25;
     }
     w.role = Role::Own;
 }
@@ -142,7 +143,7 @@ void Opened(uint32_t window, uint32_t text, int flags, int buttons, int face, in
     if (w.role != Role::Lead) return;
     w.serial = ++g_serial;
     w.choice = int32_t(Mem::Read32(window + kChoice));
-    if (w.talk && g_diffAt == 0) for (uint32_t i = 0; i < 256; ++i) g_storyBefore[i] = Mem::Read8(kStoryFlags + i);
+    if (w.talk && g_diffAt == 0) for (uint32_t i = 0; i < kStorySize; ++i) g_storyBefore[i] = Mem::Read8(kStoryFlags + i);
     Json row = Json::List();
     for (const int64_t v : {int64_t(0), int64_t(index), int64_t(w.serial), int64_t(w.text), int64_t(w.talk), int64_t(flags), int64_t(face), int64_t(name)}) row.Add(v);
     for (uint32_t i = 0; i < kValueCount; ++i) row.Add(int64_t(int32_t(Mem::Read32(window + kValues + i * 4))));
@@ -206,7 +207,7 @@ void ShareStory() {                                  // what a talk has changed 
     g_diffAt = 0;
     Json rows = Json::List();
     bool any = false;
-    for (uint32_t i = 0; i < 256; ++i) {
+    for (uint32_t i = 0; i < kStorySize; ++i) {
         const uint8_t now = Mem::Read8(kStoryFlags + i), was = g_storyBefore[i];
         if (now == was) continue;
         Json row = Json::List();
@@ -247,7 +248,7 @@ void TalkHear(CpuContext* ctx, const Told& told) {
     if (const std::vector<Json>& v = m["v"].Items(); !v.empty()) { Friend& f = g_friends[told.from]; f.told = g_now; f.story = v[0].Int() != 0; }
     for (const Json& row : m["f"].Items()) {
         const std::vector<Json>& v = row.Items();
-        if (v.size() < 3 || v[0].Int() < 0 || v[0].Int() > 255) continue;
+        if (v.size() < 3 || v[0].Int() < 0 || v[0].Int() >= int64_t(kStorySize)) continue;
         const uint32_t at = kStoryFlags + uint32_t(v[0].Int());
         Mem::Write8(at, uint8_t((Mem::Read8(at) | v[1].Int()) & ~v[2].Int()));
         Note("story byte " + std::to_string(v[0].Int()) + " from " + told.from);

@@ -2,6 +2,7 @@
 
 #include "online_draw.h"
 #include "online_json.h"
+#include "online_map.h"
 #include "online_people.h"
 #include "online_talk.h"
 
@@ -126,13 +127,15 @@ int ClassNumber(const char* name) {
 
 void Say(const char* key, Json row) { if (!g_shared) return; Json list = g_out[key]; list.Add(std::move(row)); g_out.Set(key, std::move(list)); g_any = true; }
 
+void Note(const std::string& what);
+
 // ---- things to carry: the chalice, keys and pots
 struct Heavy {
     uint32_t object = 0;
     std::string keeper;             // empty: nobody has touched it; it then belongs to whoever came first
     int64_t claim = 0;
     bool known = false, marked = false;      // marked: we keep our own players from taking it while a friend has it
-    int carrier = 0, slot = 0;               // 0 lies there, 1 the moogle, 2 a player
+    int carrier = 0, slot = 0;               // 0 lies there, 1 the moogle, 2 a player, 3 a broken pot
     float x = 0, y = 0, z = 0, turn = 0;
     int sentAt = -1000;
     float sentX = 0, sentZ = 0;
@@ -145,6 +148,8 @@ bool g_moogleOrder = false;         // what the moogle was told to do, as this P
 
 bool IsHeavy(int kind) { return kind == kChaliceKind || kind == kKeyKind || kind == kPotKind || kind == kBigPotKind; }
 int HeavyKey(uint32_t o) { return Kind(o) == kChaliceKind ? kChaliceKind * 1000 : Kind(o) * 1000 + Number(o); }
+bool IsPot(uint32_t o) { return Kind(o) == kPotKind || Kind(o) == kBigPotKind; }
+bool Broken(uint32_t o) { return IsPot(o) && Mem::Read32(o + kStateNow) == 0x1F; }        // what was in it lies on the ground
 bool Mine(const Heavy& h) { return h.keeper == g_me || (h.keeper.empty() && g_host == g_me); }
 Heavy* ChaliceNow() { const auto it = g_heavy.find(kChaliceKind * 1000); return it != g_heavy.end() && it->second.object ? &it->second : nullptr; }
 bool ChaliceFollows() { const Heavy* h = g_shared ? ChaliceNow() : nullptr; return h && h->known && !Mine(*h); }
@@ -177,7 +182,7 @@ void HearHeavy(CpuContext* ctx, const std::string& from, const std::vector<Json>
     if (claim < h.claim) return;
     if (claim == h.claim && !has.empty() && from != has && !(has == g_me && from < g_me && h.claim > 0)) return;
     h.keeper = from; h.claim = claim; h.known = true;
-    h.carrier = int(std::clamp<int64_t>(v[2].Int(), 0, 2)); h.slot = int(std::clamp<int64_t>(v[3].Int(), 0, 3));
+    h.carrier = int(std::clamp<int64_t>(v[2].Int(), 0, 3)); h.slot = int(std::clamp<int64_t>(v[3].Int(), 0, 3));
     h.x = Part(v[4]); h.y = Part(v[5]); h.z = Part(v[6]); h.turn = Part(v[7]);
     if (key != kChaliceKind * 1000 || !h.object) return;
     if (const uint32_t element = uint32_t(v[8].Int()); element != Mem::Read32(kElement) && (element == 1 || element == 2 || element == 4 || element == 8 || element == 16)) {
@@ -192,10 +197,19 @@ void Follow(CpuContext* ctx, int key, Heavy& h) {
     const uint32_t o = h.object, moogle = Moogle();
     uint32_t mine = CarrierOf(o);
     const bool his = key == kChaliceKind * 1000 && h.carrier == 1 && moogle;
+    if (Broken(o)) return;
     if (mine && !(his && mine == moogle)) { Drop(ctx, mine); mine = 0; }
     if (his) {
         h.marked = false;
         if (!mine) { Mem::Write32(o + kOwner, 0); Replay r; Call(ctx, kPlayerCarry, {moogle, 0, o, 1}); }
+        return;
+    }
+    if (h.carrier == 3) {
+        Unmark(h);
+        if (!IsPot(o)) return;
+        PutAt(o, h.x, h.y, h.z);
+        Replay r; Call(ctx, 0x80127838, {o, 0x1F, 0, 0});
+        Note("pot " + std::to_string(key) + " breaks");
         return;
     }
     if (h.carrier != 0) {
@@ -235,7 +249,7 @@ void HeavyFrame(CpuContext* ctx, const Scene& around) {
         if (moogle) g_moogleOrder = (Mem::Read8(kMoogle) & 0x80) != 0;
         if (InUse(h.object)) continue;
         const uint32_t who = CarrierOf(h.object);
-        const int carrier = !who ? 0 : who == moogle ? 1 : 2;
+        const int carrier = Broken(h.object) ? 3 : !who ? 0 : who == moogle ? 1 : 2;
         const uint32_t watch = moogle ? moogle : h.object;
         const float x = GetF(h.object + kAt), z = GetF(h.object + kAt + 8), wx = GetF(watch + kAt) + x, wz = GetF(watch + kAt + 8) + z;
         const bool moved = carrier != h.sentCarrier || std::hypot(wx - h.sentX, wz - h.sentZ) > 0.3f;
@@ -248,12 +262,19 @@ void HeavyFrame(CpuContext* ctx, const Scene& around) {
     }
 }
 
-// ---- loot: the same things fall everywhere, and each can be picked up once
-struct Loot { std::string key; uint32_t id; int number; };
+// ---- loot: the host's list counts. Things fall everywhere at once and are picked up without waiting; the host says
+// who was first, and whoever was not gives it back. Now and then, and to everybody who arrives, it sends the list.
+struct Loot { std::string key; uint32_t id; int mode, item, born; };
+struct Grab { int mode, item, when; std::string name; };
 std::map<uint32_t, Loot> g_loot;                // by object
 std::map<std::string, int> g_takenEarly;        // taken by a friend before it fell here
 std::string g_source;                           // what is dropping things right now
 int g_dropped = 0, g_putDown = 0;
+std::map<std::string, std::string> g_winners;   // on the host's PC: who has got what
+std::map<std::string, Grab> g_grabs;            // ours, until the host has agreed
+std::map<std::string, int> g_gone, g_missing;   // taken lately; on the host's list, but not fallen here yet
+size_t g_lootTo = 0;
+int g_lootAt = 0;
 
 std::string ChestKey(uint32_t o) { return "c" + std::to_string(std::lround(GetF(o + kAt))) + "," + std::to_string(std::lround(GetF(o + kAt + 8))); }
 std::string SourceKey(uint32_t o) {
@@ -266,19 +287,68 @@ void Vanish(CpuContext* ctx, uint32_t o) {
     Mem::Write32(o + kSolid, 1);
     Call(ctx, 0x80127838, {o, 9, 0, 0});
 }
+bool Lies(uint32_t o, const Loot& l) {
+    if (!Alive(o) || Mem::Read16(o + kId) != l.id) return false;
+    const int state = int32_t(Mem::Read32(o + kStateNow));
+    return state != 0xE && state != 9;
+}
 void Taken(CpuContext* ctx, const std::string& key) {
+    g_gone[key] = g_now;
     for (auto it = g_loot.begin(); it != g_loot.end();) {
         const uint32_t o = it->first;
-        if (!Alive(o) || Mem::Read16(o + kId) != it->second.id || Number(o) != it->second.number) { it = g_loot.erase(it); continue; }
+        if (!Alive(o) || Mem::Read16(o + kId) != it->second.id) { it = g_loot.erase(it); continue; }
         if (it->second.key == key) { if (int32_t(Mem::Read32(o + kStateNow)) != 0xE) Vanish(ctx, o); g_loot.erase(it); return; }
         ++it;
     }
     g_takenEarly[key] = g_now;
 }
-void Remember(CpuContext* ctx, uint32_t o, const std::string& key) {
+void Remember(CpuContext* ctx, uint32_t o, const std::string& key, int mode, int item) {
     if (!IsItem(o)) return;
+    for (const auto& [other, l] : g_loot) if (other != o && l.key == key && Lies(other, l)) { Vanish(ctx, o); return; }       // here already, from the host's list
     if (const auto it = g_takenEarly.find(key); it != g_takenEarly.end()) { const bool fresh = g_now - it->second < 250; g_takenEarly.erase(it); if (fresh) { Vanish(ctx, o); return; } }
-    g_loot[o] = {key, Mem::Read16(o + kId), Number(o)};
+    g_loot[o] = {key, Mem::Read16(o + kId), mode, item, g_now};
+    g_missing.erase(key);
+}
+
+// A friend was quicker: out of the bag again.
+void GiveBack(const Grab& g, const std::string& who) {
+    const uint32_t player = Player(0);
+    if (!player) return;
+    const uint32_t work = Mem::Read32(player + kWorkOf);
+    constexpr uint32_t kCount = 0xB4, kBag = 0xB6, kArtifacts = 0x1F6, kGil = 0x200, kCommands = 0x204;
+    if (g.mode == 2) Mem::Write32(work + kGil, uint32_t(std::max(0, int32_t(Mem::Read32(work + kGil)) - g.item)));
+    else if (g.item >= 0x9F && g.item <= 0xFF) {
+        for (int i = 3; i >= 0; --i) if (int(Mem::Read16(work + kArtifacts + uint32_t(i) * 2)) == g.item) { Mem::Write16(work + kArtifacts + uint32_t(i) * 2, 0xFFFF); break; }
+    } else for (int i = 63; i >= 0; --i) {
+        if (int(Mem::Read16(work + kBag + uint32_t(i) * 2)) != g.item) continue;
+        Mem::Write16(work + kBag + uint32_t(i) * 2, 0xFFFF);
+        Mem::Write16(work + kCount, uint16_t(Mem::Read16(work + kCount) - 1));
+        for (uint32_t c = 2; c < 8; ++c) if (int(Mem::Read16(work + kCommands + c * 2)) == i) Mem::Write16(work + kCommands + c * 2, 0xFFFF);
+        break;
+    }
+    ShowNotice(who.empty() ? "A friend was quicker." : who + " was quicker.", 3);
+    RT_LOG(RT_TAG_OS) << "online: gave back " << g.item << std::endl;
+}
+void Award(const std::string& key, const std::string& to) {
+    Json row = Json::List();
+    row.Add(key); row.Add(to);
+    Say("T", std::move(row));
+}
+// The host's word on who got something.
+void HearAward(const std::vector<Json>& v, const Scene& around) {
+    if (v.size() < 2) return;
+    const auto it = g_grabs.find(v[0].Text());
+    if (it == g_grabs.end()) return;
+    if (v[1].Text() != g_me) {
+        std::string who;
+        for (const Traveller& t : around.others) if (t.id == v[1].Text() && !t.actors.empty()) who = t.actors.front().name;
+        GiveBack(it->second, who);
+    }
+    g_grabs.erase(it);
+}
+void Wants(const std::string& key, const std::string& who) {        // on the host's PC
+    const auto [it, first] = g_winners.emplace(key, who);
+    Award(key, it->second);
 }
 
 uint32_t Chest(const std::string& key) {
@@ -366,7 +436,60 @@ void NewItem(CpuContext* ctx, const std::vector<Json>& v) {
     const uint32_t o = Call(ctx, 0x801259E4, {uint32_t(mode), 0, uint32_t(item), 0, 0});
     if (!IsItem(o)) return;
     PutAt(o, Part(v[3]), Part(v[4]), Part(v[5]));
-    Remember(ctx, o, v[0].Text());
+    Remember(ctx, o, v[0].Text(), mode, item);
+}
+
+Json LootList() {
+    Json rows = Json::List();
+    for (const auto& [o, l] : g_loot) {
+        if (!Lies(o, l)) continue;
+        Json row = Json::List();
+        row.Add(l.key); row.Add(l.mode); row.Add(l.item);
+        for (uint32_t i = 0; i < 3; ++i) row.Add(Hundred(GetF(o + kAt + i * 4)));
+        rows.Add(std::move(row));
+    }
+    return rows;
+}
+void HearLoot(CpuContext* ctx, const Json& list) {
+    std::map<std::string, const std::vector<Json>*> theirs;
+    for (const Json& row : list.Items()) if (row.Items().size() >= 6) theirs[row.Items()[0].Text()] = &row.Items();
+    std::vector<uint32_t> away;
+    for (auto& [o, l] : g_loot) {
+        if (!Lies(o, l)) continue;
+        const auto it = theirs.find(l.key);
+        if (it == theirs.end()) { if (g_now - l.born > 100) away.push_back(o); continue; }
+        const float x = Part((*it->second)[3]), y = Part((*it->second)[4]), z = Part((*it->second)[5]);
+        if (g_now - l.born > 50 && std::hypot(x - GetF(o + kAt), z - GetF(o + kAt + 8)) > 3) PutAt(o, x, y, z);
+        theirs.erase(it);
+    }
+    for (const uint32_t o : away) { Note("no longer there: " + g_loot[o].key); Vanish(ctx, o); g_loot.erase(o); }
+    for (const auto& [key, row] : theirs) {
+        if (const auto it = g_gone.find(key); it != g_gone.end() && g_now - it->second < 250) continue;
+        const int since = g_missing.emplace(key, g_now).first->second;
+        if (g_now - g_entered > 250 && g_now - since < 75) continue;        // it may still be about to fall here
+        Note("from the host's list: " + key);
+        NewItem(ctx, *row);
+    }
+    for (auto it = g_missing.begin(); it != g_missing.end();) if (!theirs.count(it->first)) it = g_missing.erase(it); else ++it;
+}
+void LootFrame(const Scene& around) {
+    for (auto it = g_loot.begin(); it != g_loot.end();) {
+        Loot& l = it->second;
+        if (g_now - l.born < 5) { l.id = Mem::Read16(it->first + kId); ++it; continue; }       // still being made
+        if (!Alive(it->first) || Mem::Read16(it->first + kId) != l.id) { Note("loot " + l.key + " is gone"); it = g_loot.erase(it); } else ++it;
+    }
+    for (auto it = g_grabs.begin(); it != g_grabs.end();) if (g_now - it->second.when > 500) it = g_grabs.erase(it); else ++it;
+    if (g_host != g_me) { g_lootTo = 0; return; }
+    size_t who = 1;
+    for (const Traveller& t : around.others) if (t.caravan == around.caravan) who = who * 31 + std::hash<std::string>()(t.id);
+    if (g_now - g_entered < 50 || (who == g_lootTo && g_now - g_lootAt < 60)) return;      // a list every 2.4 s
+    static bool had = false;
+    Json list = LootList();
+    const bool any = !list.Items().empty();
+    if (!any && !had && who == g_lootTo) return;
+    had = any; g_lootTo = who; g_lootAt = g_now;
+    g_out.Set("l", Json().Set("i", std::move(list)));
+    g_any = true;
 }
 
 // ---- leaving through an exit
@@ -524,11 +647,28 @@ void Search(CpuContext* ctx) {
 void ShareState(uint32_t object, int state) {
     using namespace ShareCode;
     if (!g_shared || g_replaying || !IsItem(object)) return;
-    if (state == 0xE) if (const auto it = g_loot.find(object); it != g_loot.end()) { Say("t", it->second.key); g_loot.erase(it); }
+    if (state == 0xE) if (const auto it = g_loot.find(object); it != g_loot.end()) {
+        const std::string key = it->second.key;
+        g_gone[key] = g_now;
+        Say("t", key);
+        if (g_host == g_me) { g_winners.emplace(key, g_me); Award(key, g_me); }
+        else if (Mem::Read32(object + kOwner) == Player(0)) g_grabs[key] = {it->second.mode, it->second.item, g_now, {}};
+        g_loot.erase(it);
+    }
     if (state == 0x1F && IsHeavy(Kind(object))) Say("b", "p" + std::to_string(HeavyKey(object)));
 }
 
 void ShareKeyOf(CpuContext* ctx, uint32_t monster) { ShareCode::Script(ctx, monster, "send_intMonster_Logic", {99999, 0}); }
+
+uint32_t ScriptGlobal(int n) { return ShareCode::Global(n); }
+uint32_t ScriptVar(uint32_t object, int n) { return ShareCode::Var(object, n); }
+uint32_t ScriptObject(const char* className, int number) {
+    using namespace ShareCode;
+    const int wanted = ClassNumber(className);
+    uint32_t found = 0;
+    if (wanted >= 0) EveryObject([&](uint32_t o) { if (int16_t(Mem::Read16(o + kClass)) == wanted && int(Mem::Read32(Var(o, 0))) == number) found = o; });
+    return found;
+}
 
 float ShareFade() { using namespace ShareCode; return std::clamp(float(g_now - g_left) / 45.0f, 0.0f, 1.0f) * (g_left > 0 ? 1.0f : 0.0f); }
 
@@ -550,7 +690,11 @@ void ShareHear(CpuContext* ctx, const Told& told, const Scene& around) {
         Replay r;
         Call(ctx, 0x80127838, {it->second.object, 0x1F, 0, 0});
     }
-    for (const Json& key : m["t"].Items()) { Note("taken " + key.Text()); Taken(ctx, key.Text()); }
+    for (const Json& key : m["t"].Items()) { Note("taken " + key.Text()); if (g_host == g_me) Wants(key.Text(), told.from); Taken(ctx, key.Text()); }
+    if (told.from == around.host) {
+        for (const Json& row : m["T"].Items()) HearAward(row.Items(), around);
+        if (m["l"].IsObject()) HearLoot(ctx, m["l"]["i"]);
+    }
     HearLocks(ctx, m["g"].Items());
     if (m["sx"].True()) g_aims.erase(told.from);
     if (!m["s"].Items().empty()) {
@@ -579,6 +723,7 @@ void ShareFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     if (!g_shared) { g_shared = true; g_entered = g_now; }
     if (!g_leader.empty() && !g_answered && std::none_of(around.others.begin(), around.others.end(), [](const Traveller& t) { return t.id == g_leader; })) { g_leader.clear(); g_left = -1000; }
     HeavyFrame(ctx, around);
+    LootFrame(around);
     const bool aimed = g_aimed;
     AimFrame(ctx);
     if (aimed && !g_aimed) g_out.Set("sx", true);
@@ -647,6 +792,24 @@ void ShareTest(CpuContext* ctx) {
                 PutF(p + kTurnGoal, t + 3.14159f); PutF(p + kTurnAt, t + 3.14159f); done = true;
             });
         }
+        if (what == "loot") for (const auto& [o, l] : g_loot) if (Lies(o, l)) RT_LOG(RT_TAG_OS) << "test:   loot " << l.key << " " << l.mode << "/" << l.item << " at " << GetF(o + kAt) << " " << GetF(o + kAt + 8) << std::endl;
+        if (what == "grab") {                   // the first piece of loot, by its name; as the B button would
+            const Loot* first = nullptr; uint32_t at = 0;
+            for (const auto& [o, l] : g_loot) if (Lies(o, l) && (!first || l.key < first->key)) { first = &l; at = o; }
+            if (first) {
+                const uint32_t work = Mem::Read32(p + kWorkOf), slot = Scratch() + 0x5600;
+                const int mode = first->mode, item = first->item;
+                RT_LOG(RT_TAG_OS) << "test:   grabs " << first->key << std::endl;
+                Mem::Write32(at + kOwner, p);
+                Call(ctx, 0x80127838, {at, 0xE, 0, 0});
+                if (mode == 2) Call(ctx, 0x800A1B5C, {work, uint32_t(item)}); else Call(ctx, 0x800A1F08, {work, uint32_t(item), slot});
+            }
+        }
+        if (what == "fill" && in >> n && n >= 0 && n < 64) if (const uint32_t o = Mem::Read32(kMonsters + uint32_t(n) * 4); Valid(o) && Alive(o)) {       // 50 gil and two items
+            for (uint32_t i = 0; i < 4; ++i) Mem::Write16(o + kDrops + i * 2, uint16_t(i == 0 ? 0x4032 : i < 3 ? 380 + i : 0));
+        }
+        if (what == "flag" && in >> n) { const uint32_t at = kGameAt + 8 + 0x10CC + uint32_t(n); Mem::Write8(at, Mem::Read8(at) ^ 1); }     // one byte of the story
+        if (what == "map" && in >> n) { MapTest(n); }
         if (what == "face" && in >> x) { PutF(p + kTurnGoal, x); PutF(p + kTurnAt, x); }
         if (what == "kill" && in >> n && n >= 0 && n < 64) if (const uint32_t o = Mem::Read32(kMonsters + uint32_t(n) * 4); Valid(o) && Alive(o))
             Call(ctx, 0x8010F5BC, {o, uint32_t(-int(Mem::Read16(Mem::Read32(o + kWorkOf) + 0x1C))), p});
@@ -663,8 +826,8 @@ void ShareTest(CpuContext* ctx) {
         if (what == "cast" && in >> n) { Mem::Write32(p + kSpell, uint32_t(n)); Call(ctx, 0x80127838, {p, 2, 0, 0}); }
         RT_LOG(RT_TAG_OS) << "test: " << what << " at " << GetF(p + kAt) << " " << GetF(p + kAt + 4) << " " << GetF(p + kAt + 8) << std::endl;
     }
-    const auto show = [&](const char* name, uint32_t o) { RT_LOG(RT_TAG_OS) << "test:   " << name << " " << Kind(o) << "/" << Number(o) << " at " << GetF(o + kAt) << " " << GetF(o + kAt + 4) << " " << GetF(o + kAt + 8) << (Kind(o) == kChestKind && Mem::Read32(Var(o, 5)) == 32 ? " open" : "") << (IsItem(o) ? " m5 " + std::to_string(Mem::Read32(Var(o, 5))) : "") << std::endl; };
-    EveryObject([&](uint32_t o) { if (IsItem(o) && (!IsHeavy(Kind(o)) || Kind(o) == kKeyKind)) show("item", o); if (IsThing(o) && (Kind(o) == kChestKind || Kind(o) == kLockKind) && std::hypot(GetF(o + kAt) - GetF(p + kAt), GetF(o + kAt + 8) - GetF(p + kAt + 8)) < 70) show(Kind(o) == kLockKind ? "lock" : "chest", o); });
+    const auto show = [&](const char* name, uint32_t o) { RT_LOG(RT_TAG_OS) << "test:   " << name << " " << Kind(o) << "/" << Number(o) << " at " << GetF(o + kAt) << " " << GetF(o + kAt + 4) << " " << GetF(o + kAt + 8) << (Kind(o) == kChestKind && Mem::Read32(Var(o, 5)) == 32 ? " open" : "") << (IsItem(o) ? " m5 " + std::to_string(Mem::Read32(Var(o, 5))) + (Broken(o) ? " broken" : "") : "") << std::endl; };
+    EveryObject([&](uint32_t o) { if (IsItem(o) && (Kind(o) != kChaliceKind)) show("item", o); if (IsThing(o) && (Kind(o) == kChestKind || Kind(o) == kLockKind) && std::hypot(GetF(o + kAt) - GetF(p + kAt), GetF(o + kAt + 8) - GetF(p + kAt + 8)) < 70) show(Kind(o) == kLockKind ? "lock" : "chest", o); });
     RT_LOG(RT_TAG_OS) << "test:   locks " << Mem::Read32(Global(43)) << " " << Mem::Read32(Global(44)) << " " << Mem::Read32(Global(45)) << " hp " << Mem::Read16(Mem::Read32(p + kWorkOf) + 0x1C)
                       << " gil " << Mem::Read32(Mem::Read32(p + kWorkOf) + 0x200) << " items " << Mem::Read16(Mem::Read32(p + kWorkOf) + 0xB4) << std::endl;
     in.close();
@@ -684,7 +847,7 @@ void ShareGone() {
     using namespace ShareCode;
     if (g_shared && g_any) { g_out.Set("a", g_where); Tell(g_out); }
     g_shared = false;
-    g_heavy.clear(); g_loot.clear(); g_takenEarly.clear(); g_aims.clear();
+    g_heavy.clear(); g_loot.clear(); g_takenEarly.clear(); g_winners.clear(); g_grabs.clear(); g_gone.clear(); g_missing.clear(); g_lootTo = 0; g_aims.clear();
     for (Circle& c : g_circles) c = Circle();
     for (int& u : g_unlocking) u = 0;
     g_out = Json(); g_any = g_aimed = g_toldExit = g_moogleTold = false;
@@ -742,10 +905,10 @@ extern "C" void online_newitem_801259e4(CpuContext* ctx) {
     const uint32_t object = ctx->gpr[3];
     const auto registers = std::make_unique<CpuContext>(*ctx);
     ctx->gpr[1] -= 0x100;
-    if (!g_source.empty()) Remember(ctx, object, g_source + ":" + std::to_string(g_dropped++));
+    if (!g_source.empty()) Remember(ctx, object, g_source + ":" + std::to_string(g_dropped++), mode, item);
     else if (put && g_shared) {
         const std::string key = "p" + g_me + "-" + std::to_string(++g_putDown);
-        Remember(ctx, object, key);
+        Remember(ctx, object, key, mode, item);
         Json row = Json::List();
         row.Add(key); row.Add(mode); row.Add(item);
         for (uint32_t i = 0; i < 3; ++i) row.Add(Hundred(GetF(object + kAt + i * 4)));

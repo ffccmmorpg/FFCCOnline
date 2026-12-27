@@ -154,6 +154,23 @@ void Painter::Face(int tribe, int gender, int look, float x, float y, float size
     Image(kArtFaces, x, y, 48, 48, float((gender * 4 + look) * 48), float(tribe * 48), size / 48, size / 48, alpha);
 }
 
+void Painter::Crown(float x, float y, float width, float alpha) {
+    static const char* const rows[] = {"g....g....g", "gg..ggg..gg", "ggg.ggg.ggg", "ggggggggggg", "grgggrgggrg", "ddddddddddd"};
+    const float s = width / 11;
+    const auto runs = [&](bool shadow) {
+        for (int r = 0; r < 6; ++r) for (int c = 0; c < 11;) {
+            const char k = rows[r][c];
+            int end = c + 1;
+            while (end < 11 && rows[r][end] == k) ++end;
+            const float e = shadow ? 1.2f : 0;
+            if (k != '.') Image(-1, x + float(c) * s - e, y + float(r) * s * 1.1f - e, float(end - c) * s + 2 * e, s * 1.1f + 2 * e, 0, 0, 1, 1, alpha,
+                                shadow ? 0x2A1804 : k == 'g' ? 0xFFD54A : k == 'r' ? 0xD8303A : 0xC98A1C);
+            c = end;
+        }
+    };
+    runs(true); runs(false);
+}
+
 void Painter::Crest(int crest, float x, float y, float size, float alpha) {
     Image(kArtCrests, x, y, 184, 184, float(crest % 2 * 184), float(crest / 2 * 184), size / 184, size / 184, alpha);
 }

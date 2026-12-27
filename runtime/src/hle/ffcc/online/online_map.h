@@ -1,0 +1,22 @@
+// The caravan as one: across the world map the host's PC drives and the others ride along; where a scene takes
+// somebody, their friends come too; and the host's story is everybody's story.
+#pragma once
+#include "online_client.h"
+
+struct CpuContext;
+
+namespace FfccOnline {
+
+void MapFrame(CpuContext* ctx, const Scene& around, const std::string& area, bool world);     // every frame, in every scene
+void MapHear(CpuContext* ctx, const Told& told, const Scene& around);
+void MapLeaving(const std::string& next);                 // this PC loads another scene
+void MapTest(int node);                                   // for tests: to this place on the map
+void MapAway(const std::string& scene);                                          // nowhere others can see
+bool MapPads(uint16_t& buttons);                          // riding along: what the game gets instead of the controller
+bool MapStray();                                          // the friends have moved on while this PC was loading
+float MapFade();
+void MapDraw(CpuContext* ctx);                            // who drives, and the host's crown
+bool IsHost(const std::string& id);                       // wears the crown; only while friends are here
+bool TakeTravel(std::string& scene);                      // hooks: the scene to go to now, if any
+
+} // namespace FfccOnline
