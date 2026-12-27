@@ -1,6 +1,6 @@
 // Where the online menus and caravans meet the game: the mode screen, the controller, the load menu, saving.
 //
-// A caravan's journey uses the game's single-player path. The world's progress comes from the server in place
+// A caravan's journey uses the game's single-player path. The world's progress comes from the caravan's copy in place
 // of a memory card; the characters come from this PC and never leave it.
 #include "online_draw.h"
 #include "../ffcc_menus.h"
@@ -353,7 +353,7 @@ void SceneChange(CpuContext* ctx, uint32_t name) {
     RT_LOG(RT_TAG_OS) << "online: the opening is over" << std::endl;
 }
 
-// The save just made for the memory card, split: the world to the server, the characters to this PC.
+// The save just made for the memory card, split: the world to the caravan's copy, the characters to this PC.
 void KeepProgress(CpuContext* ctx) {
     Journey& j = CurrentJourney();
     const uint32_t save = ::Memory::Read32(kCardMan + 0x14);
@@ -381,11 +381,11 @@ void DrawNotice(CpuContext* ctx) {
     static int stored = 0;
     const View v = Look();
     const bool stuck = v.unsent && !v.connected;
-    if (stuck && !waiting) Notice("The server is out of reach. Your progress is kept and sent later.", 6);
+    if (stuck && !waiting) Notice("The server is out of reach. Your progress is saved on this PC and sent later.", 6);
     static std::string leader;
     if (v.leader != leader && !v.leader.empty()) Notice(v.leader + " leads the caravan and stores its progress. Your characters are saved.", 6);
     leader = v.leader;
-    if (v.stored > stored) Notice("The caravan's progress is stored on the server.", 5);
+    if (v.stored > stored) Notice("The caravan's progress is saved, and every traveller has it.", 5);
     waiting = stuck;
     stored = v.stored;
     if (!v.trouble.empty() && v.trouble != g_lastNotice) { g_lastNotice = v.trouble; Notice(v.trouble, 10); }

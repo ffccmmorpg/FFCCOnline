@@ -180,6 +180,13 @@ std::string PasswordKey(const std::string& password, const std::string& saltHex)
     return ToHex(key, sizeof(key));
 }
 
+std::string DoorOf(const std::string& caravanId) {
+    const std::string text = "door" + caravanId;
+    uint8_t digest[32];
+    CryptoPP::SHA256().CalculateDigest(digest, reinterpret_cast<const uint8_t*>(text.data()), text.size());
+    return ToHex(digest, 8);
+}
+
 std::string PasswordProof(const std::string& keyHex, const std::string& nonceHex) {
     const std::vector<uint8_t> key = FromHex(keyHex), nonce = FromHex(nonceHex);
     CryptoPP::HMAC<CryptoPP::SHA256> mac(key.data(), key.size());

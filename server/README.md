@@ -1,7 +1,7 @@
 # Caravan server
 
-Keeps shared caravans for the FFCC PC port, so a group of friends can carry on the same journey without anyone's PC
-staying on. It needs Python 3.8 or newer, nothing else, and no game files.
+The meeting place for caravans of the FFCC PC port: it lists the caravans that are being played, and connects the players
+of each. The caravans themselves are kept on the players' own PCs. It needs Python 3.8 or newer, nothing else, and no game files.
 
     python3 caravan_server.py --name "Moonbase"
 
@@ -12,16 +12,13 @@ Players then choose **Multiplayer > Online > Add a server** and type the machine
 | --- | --- |
 | `--name` | the name players see |
 | `--port`, `--host` | where to listen (27440, every address) |
-| `--db` | the file that holds everything (`caravans.db`); copy it to make a backup |
-| `--players`, `--caravans` | limits (128 at once, 200 stored; besides, one address gets 16 places and 10 new caravans an hour) |
-| `--list` | show the stored caravans and stop |
-| `--delete ID` | delete a caravan for good and stop |
+| `--players`, `--caravans` | limits (128 at once, 200 open caravans; besides, one address gets 16 places and may open 60 caravans an hour) |
 
 To keep it running on a Linux machine with systemd, put this in `/etc/systemd/system/caravans.service` (adjust the paths and
 the user), then run `systemctl enable --now caravans`:
 
     [Service]
-    ExecStart=/usr/bin/python3 /srv/caravans/caravan_server.py --name Moonbase --db /srv/caravans/caravans.db
+    ExecStart=/usr/bin/python3 /srv/caravans/caravan_server.py --name Moonbase
     User=caravans
     Restart=always
 
@@ -30,16 +27,22 @@ the user), then run `systemctl enable --now caravans`:
 
 ## What is stored where
 
-- **Server:** each caravan's name, crest, password check, list of members, and the world's progress (last 10 versions kept).
-- **Player's PC**, in `UserData/online`: the server list, characters with their items and letters, and progress that could
-  not be sent yet. Characters can join any caravan on any server.
+- **Player's PC**, in `UserData/online`: the server list, characters with their items and letters, and a copy of every caravan
+  this player has travelled with (`caravans`): name, crest, password check, members and the world's progress. Characters
+  can join any caravan on any server.
+- **Server:** nothing on disk. It holds a caravan in memory while somebody is with it, and ten minutes longer.
 
-Progress goes to the server when the game is saved.
+Any member can open the caravan with their copy and play, alone too; it is in the list while somebody is with it. When the
+leader's game is saved, every traveller's PC gets the new version. Whoever was away gets it the next time they meet the caravan.
+
+If a caravan was played separately on two PCs, neither version continues the other. Whoever comes second is then asked which one
+everybody should go on with, unless friends are already travelling with theirs. The other version is put into `caravans/backup`.
+To go back to it, close the game and copy that file over `caravans/<the caravan's id>.json`.
 
 ## Playing together
 
 Several players can travel with one caravan at the same time. The first to set out **leads**: the world's progress is stored
-from their game. Everybody's own character is saved on their own PC.
+from their game. Everybody's own character is saved on their own PC only.
 
 The server only passes on what the games tell it; it does not run the game itself. About twelve times a second each game sends
 where its characters are and what they do, and hears about everyone else in the same area:

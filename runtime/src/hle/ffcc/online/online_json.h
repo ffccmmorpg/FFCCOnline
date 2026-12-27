@@ -48,5 +48,7 @@ bool FromBase64(const std::string& text, std::vector<uint8_t>& out);
 // PBKDF2-SHA256 of the password, and the answer to the server's one-time challenge.
 std::string PasswordKey(const std::string& password, const std::string& saltHex);
 std::string PasswordProof(const std::string& keyHex, const std::string& nonceHex);
+// What a caravan is known by to those who are not its members (door_of in the server).
+std::string DoorOf(const std::string& caravanId);
 
 } // namespace FfccOnline

@@ -1,5 +1,5 @@
 """python test_caravan_server.py - checks the caravan server over a real local connection."""
-import asyncio, base64, hashlib, hmac, json, os, tempfile, unittest
+import asyncio, base64, hashlib, hmac, json, os, unittest
 import caravan_server as cs
 
 cs.log = lambda line: None
@@ -30,11 +30,19 @@ def who(n, name="Mira"):
     return {"uid": "%032x" % n, "name": name, "tribe": 3, "gender": 1, "look": 2, "trade": 0}
 
 
+def caravan(n, name="Tipa", **kw):
+    return dict({"id": "%032x" % n, "name": name, "crest": 1, "salt": "", "key": "", "members": [], "stamp": "", "history": [],
+                 "data": "", "year": 1, "played": 5}, **kw)
+
+
+def saved(before, stamp, data="AAAA", year=1):
+    """The copy after one more save."""
+    return dict(before, stamp="%016x" % stamp, history=before["history"] + [before["stamp"]], data=data, year=year, played=stamp)
+
+
 class CaravanServer(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.db = os.path.join(self.dir.name, "c.db")
-        self.s = cs.Server(self.db, "Test", max_players=3, max_caravans=3)
+        self.s = cs.Server("Test", max_players=3, max_caravans=3)
         self.l = await asyncio.start_server(self.s.serve, "127.0.0.1", 0, limit=cs.MAX_LINE)
         self.port = self.l.sockets[0].getsockname()[1]
         self.peers = []
@@ -44,35 +52,62 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
             p.close()
         self.l.close()
         await asyncio.sleep(0.05)
-        self.s.db.close()
-        self.dir.cleanup()
 
     async def peer(self):
         self.peers.append(await Peer().open(self.port))
         return self.peers[-1]
 
-    async def test_open_caravan_save_and_reload(self):
-        a = await self.peer()
+    async def open(self, p, copy):
+        return (await p.ask("open", copy=copy))["id"]
+
+    async def test_the_list_shows_only_caravans_in_use(self):
+        a, b = await self.peer(), await self.peer()
         self.assertEqual((await a.ask("status"))["players"], 0)
-        cid = (await a.ask("create", name="Tipa", crest=1))["id"]
-        self.assertFalse((await a.ask("create", name="tipa", crest=1))["ok"])
+        blob = base64.b64encode(os.urandom(0x8BD0)).decode()
+        mine = saved(caravan(1), 7, blob, 2)
+        cid = await self.open(a, mine)
+        self.assertNotIn(mine["id"], cid)
+        self.assertEqual((await b.ask("list"))["caravans"], [])
         self.assertTrue((await a.ask("join", id=cid, member=who(1)))["joined"])
-        out = await a.ask("setout")
-        self.assertEqual((out["rev"], out["data"]), (0, ""))
-        blob = os.urandom(0x8BD0)
-        self.assertEqual((await a.ask("save", rev=0, year=2, data=base64.b64encode(blob).decode()))["rev"], 1)
-        self.assertFalse((await a.ask("save", rev=0, year=2, data="AAAA"))["ok"])
-        a.close()
+        listed = await b.ask("list")
+        self.assertNotIn(mine["id"], json.dumps(listed))
+        row = listed["caravans"][0]
+        self.assertEqual((row["name"], row["year"], row["online"], row["members"], row["out"]), ("Tipa", 2, 1, 1, ""))
+        got = (await b.ask("join", id=cid, member=who(2, "Rolf")))["copy"]                 # everybody gets a copy
+        self.assertEqual((got["id"], got["data"], [m["name"] for m in got["members"]]), (mine["id"], blob, ["Mira", "Rolf"]))
+        self.assertEqual((await b.ask("setout"))["copy"]["data"], blob)
+        a.close(); b.close()
         await asyncio.sleep(0.05)
-        b = await self.peer()
-        row = (await b.ask("list"))["caravans"][0]
-        self.assertEqual((row["name"], row["year"], row["online"], row["members"], row["out"]), ("Tipa", 2, 0, 1, ""))
-        await b.ask("join", id=cid, member=who(2, "Rolf"))
-        self.assertEqual(base64.b64decode((await b.ask("setout"))["data"]), blob)
+        c = await self.peer()
+        self.assertEqual((await c.ask("list"))["caravans"], [])
+        self.assertEqual(len(self.s.caravans), 1)                                           # held for a while
+        before, cs.HOLD, cs.TICK = (cs.HOLD, cs.TICK), -1, 0.01
+        run = asyncio.create_task(self.s.run())
+        await asyncio.sleep(0.05)
+        run.cancel(); cs.HOLD, cs.TICK = before
+        self.assertEqual((self.s.caravans, self.s.empty), ({}, {}))
+        self.assertIn("Nobody", (await c.ask("join", id=cid, member=who(1)))["error"])
+
+    async def test_members_bring_their_copies(self):
+        a, b = await self.peer(), await self.peer()
+        first = saved(caravan(1), 1)
+        mine, theirs = saved(first, 2, "BBBB"), saved(first, 3, "CCCC")
+        cid = await self.open(a, mine)
+        self.assertEqual(await self.open(b, theirs), cid)                                   # is open already: nothing changes
+        await a.ask("join", id=cid, member=who(1))
+        self.assertEqual((await b.ask("join", id=cid, member=who(2, "Rolf")))["copy"]["data"], "BBBB")
+        self.assertTrue((await b.ask("replace", copy=theirs))["ok"])                       # nobody is out: may be exchanged
+        await a.ask("ping")
+        self.assertEqual([m["copy"]["data"] for m in a.events if m["ev"] == "progress"], ["CCCC"])
+        await a.ask("setout")
+        self.assertIn("Mira", (await b.ask("replace", copy=mine))["error"])
+        self.assertFalse((await a.ask("replace", copy=caravan(2)))["ok"])                   # another caravan's
+        self.assertIn("moved on", (await a.ask("save", **saved(mine, 9)))["error"])         # does not follow from "theirs"
+        self.assertTrue((await a.ask("save", **saved(saved(theirs, 10), 11)))["kept"])      # two saves later: fine
 
     async def together(self):
         a, b = await self.peer(), await self.peer()
-        cid = (await a.ask("create", name="Tipa", crest=1))["id"]
+        cid = await self.open(a, caravan(1))
         await a.ask("join", id=cid, member=who(1))
         await b.ask("join", id=cid, member=who(2, "Rolf"))
         return cid, a, b
@@ -82,19 +117,22 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await a.ask("setout"))["leads"])
         self.assertFalse((await b.ask("setout"))["leads"])
         self.assertEqual([m["out"] for m in b.events[-1]["members"]], [True, True])
-        self.assertFalse((await b.ask("save", rev=0, data="AAAA"))["kept"])      # the leader keeps the world
-        self.assertEqual((await a.ask("save", rev=0, data="AAAA"))["rev"], 1)
+        one = saved(caravan(1), 1)
+        self.assertFalse((await b.ask("save", **one))["kept"])                    # the leader keeps the world
+        self.assertTrue((await a.ask("save", **one))["kept"])
         a.close()
         await asyncio.sleep(0.1)
-        self.assertEqual((await b.ask("save", rev=0, data="BBBB"))["rev"], 2)     # leads now, and was there all along
-        self.assertFalse((await b.ask("save", rev=0, data="BBBB"))["ok"])
-        self.assertEqual((await b.ask("setout"))["rev"], 2)
-        self.assertEqual((await b.ask("save", rev=2, data="BBBB"))["rev"], 3)
+        await b.ask("ping")
+        got = [m["copy"] for m in b.events if m["ev"] == "progress"][-1]
+        self.assertEqual(got["stamp"], one["stamp"])
+        self.assertTrue((await b.ask("save", **saved(got, 2)))["kept"])           # leads now, and continues from there
+        self.assertFalse((await b.ask("save", **saved(one, 3)))["ok"])
+        self.assertEqual((await b.ask("setout"))["copy"]["stamp"], "%016x" % 2)
 
     async def test_people_in_the_same_scene_see_each_other(self):
         cid, a, b = await self.together()
         c = await self.peer()
-        other = (await c.ask("create", name="Alfitaria", crest=0))["id"]
+        other = await self.open(c, caravan(2, "Alfitaria"))
         await c.ask("join", id=other, member=who(3, "Knut"))
         for p in (a, b, c):
             await p.ask("setout")
@@ -206,21 +244,6 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
         await a.ask("leave")
         self.assertEqual(await self.host(b), ("Rolf", 1))
 
-    async def test_a_new_leader_can_store_progress(self):
-        cid, a, b = await self.together()
-        await a.ask("setout"); await b.ask("setout")
-        data = base64.b64encode(b"x" * 100).decode()
-        self.assertTrue((await a.ask("save", rev=0, year=1, data=data))["kept"])
-        self.assertFalse((await b.ask("save", rev=0, year=1, data=data))["kept"])
-        await a.ask("leave")
-        r = await b.ask("save", rev=0, year=2, data=data)       # b still knows revision 0, but saw it all
-        self.assertTrue(r["kept"])
-        self.assertEqual(r["rev"], 2)
-        await b.ask("leave")
-        c = await self.peer()
-        await c.ask("join", id=cid, member=who(1))
-        self.assertFalse((await c.ask("save", rev=1, year=1, data=data))["ok"])       # was away meanwhile
-
     async def test_friends_in_camp_hear_where_the_travellers_are(self):
         cid, a, b = await self.together()
         await a.ask("setout")
@@ -241,23 +264,21 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
         finally:
             cs.IDLE_SECONDS = before
 
-    async def test_password_and_token(self):
+    async def test_password(self):
         a = await self.peer()
         salt = "ab" * 16
         key = hashlib.pbkdf2_hmac("sha256", b"moogle", bytes.fromhex(salt), 1000)
-        cid = (await a.ask("create", name="Secret", crest=0, salt=salt, key=key.hex()))["id"]
+        cid = await self.open(a, caravan(1, "Secret", salt=salt, key=key.hex()))
+        self.assertTrue((await a.ask("join", id=cid, member=who(1)))["password"])
+        proof = lambda c: hmac.new(key, bytes.fromhex(c["nonce"]), hashlib.sha256).hexdigest()
+        used = proof(await a.ask("challenge", id=cid))
+        self.assertTrue((await a.ask("join", id=cid, member=who(1), proof=used))["joined"])
         listed = (await a.ask("list"))["caravans"][0]
         self.assertTrue(listed["locked"])
-        self.assertNotIn("key", listed)
-        self.assertTrue((await a.ask("join", id=cid, member=who(1)))["password"])
-        c = await a.ask("challenge", id=cid)
-        proof = hmac.new(key, bytes.fromhex(c["nonce"]), hashlib.sha256).hexdigest()
-        joined = await a.ask("join", id=cid, member=who(1), proof=proof)
-        self.assertTrue(joined["joined"])
+        self.assertNotIn(key.hex(), json.dumps(listed))
         b = await self.peer()
-        self.assertFalse((await b.ask("join", id=cid, member=who(2), proof=proof))["ok"])   # a replayed answer
-        self.assertTrue((await b.ask("join", id=cid, member=who(2), token=joined["token"]))["password"])
-        self.assertTrue((await b.ask("join", id=cid, member=who(1), token=joined["token"]))["joined"])
+        self.assertFalse((await b.ask("join", id=cid, member=who(2), proof=used))["ok"])        # a replayed answer
+        self.assertNotIn("copy", await b.ask("join", id=cid, member=who(2)))
         for _ in range(12):
             await b.ask("challenge", id=cid)
             last = await b.ask("join", id=cid, member=who(3), proof="00" * 32)
@@ -265,34 +286,33 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
 
     async def test_limits_and_bad_input(self):
         a = await self.peer()
-        for bad in (dict(name="", crest=0), dict(name="x" * 15, crest=0), dict(name="a", crest=9), dict(name=5, crest=0),
-                    dict(name="a", crest=0, key="zz", salt="ab" * 16), dict(name="\u3042", crest=0), dict(name="a", crest=True)):
-            self.assertFalse((await a.ask("create", **bad))["ok"], bad)
-        ids = [(await a.ask("create", name="c%d" % i, crest=0))["id"] for i in range(3)]
-        self.assertIn("room", (await a.ask("create", name="c9", crest=0))["error"])
+        good = saved(caravan(1), 1)
+        for bad in (dict(name=""), dict(name="x" * 15), dict(crest=9), dict(name=5), dict(crest=True), dict(name="\u3042"),
+                    dict(key="zz", salt="ab" * 16), dict(id="1"), dict(id=5), dict(members=None), dict(members=[5]), dict(members=[who(1)]),
+                    dict(members=[dict(who(1), seen=1)] * 65), dict(stamp="x"), dict(history=5), dict(history=["x"]), dict(history=["1" * 16] * 1001),
+                    dict(data=""), dict(data="!!"), dict(data=5), dict(data=base64.b64encode(b"x" * (cs.MAX_SAVE + 1)).decode()),
+                    dict(year="x"), dict(year=10000), dict(played=-1)):
+            self.assertFalse((await a.ask("open", copy=dict(good, **bad)))["ok"], bad)
+        self.assertFalse((await a.ask("open", copy=[]))["ok"])
+        self.assertFalse((await a.ask("open"))["ok"])
+        full = dict(good, members=[dict(who(i), seen=1) for i in range(64)], history=["1" * 16] * 1000, data=base64.b64encode(b"x" * cs.MAX_SAVE).decode())
+        ids = [await self.open(a, dict(full, id="%032x" % i)) for i in range(3)]
+        self.assertIn("room", (await a.ask("open", copy=caravan(9)))["error"])
+        self.assertIn("full", (await a.ask("join", id=ids[0], member=who(99)))["error"])
         for bad in (None, {}, dict(who(1), name="toolongname"), dict(who(1), uid="1"), dict(who(1), tribe=-1)):
             self.assertFalse((await a.ask("join", id=ids[0], member=bad))["ok"], bad)
         self.assertFalse((await a.ask("join", id=["x"], member=who(1)))["ok"])
         self.assertFalse((await a.ask("setout"))["ok"])
-        await a.ask("join", id=ids[0], member=who(1))
-        for data in ("", "!!", base64.b64encode(b"x" * (cs.MAX_SAVE + 1)).decode()):
-            self.assertFalse((await a.ask("save", rev=0, data=data))["ok"])
-        for i in (2, 3):
-            await (await self.peer()).ask("join", id=ids[0], member=who(i))
+        self.assertFalse((await a.ask("save", **good))["ok"])
+        for i in (1, 2, 3):
+            self.assertTrue((await (a if i == 1 else await self.peer()).ask("join", id=ids[0], member=who(i)))["ok"])
+        self.assertFalse((await a.ask("save"))["ok"])
         self.assertIn("full", (await (await self.peer()).ask("join", id=ids[0], member=who(4)))["error"])
         for junk in (b"GET / HTTP/1.1\r\n", b"[]\n", b'{"op":"__init__"}\n', b"[" * 100000 + b"\n", b"x" * (cs.MAX_LINE + 9)):
             p = await self.peer()
             p.w.write(junk)
             self.assertEqual(await asyncio.wait_for(p.r.read(), 5), b"")
         self.assertTrue((await a.ask("status"))["ok"])
-
-    async def test_backups_are_limited(self):
-        a = await self.peer()
-        cid = (await a.ask("create", name="Tipa", crest=1))["id"]
-        await a.ask("join", id=cid, member=who(1))
-        for i in range(14):
-            self.assertEqual((await a.ask("save", rev=i, data="AAAA"))["rev"], i + 1)
-        self.assertEqual(self.s.db.execute("SELECT COUNT(*) FROM saves").fetchone()[0], cs.BACKUPS)
 
 
 if __name__ == "__main__":

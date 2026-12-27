@@ -38,12 +38,17 @@ ServerStatus StatusOf(const std::string& address);
 
 // ---- the connection
 struct Caravan {
-    std::string id, name, out;      // out: who is travelling with it
+    std::string id;                 // known to its members only; empty for others' caravans
+    std::string door;               // what the server calls it
+    std::string name, out;          // out: who is travelling with it
     std::string where;              // the scene the travellers are in; empty: on the world map
     int crest = 0, online = 0, members = 0, year = 1, party = 0;     // party: how many are out
     int64_t played = 0;
     bool locked = false;
 };
+// Every member's PC keeps a copy of the caravan, its progress included, in UserData/online/caravans.
+std::vector<Caravan> LoadCaravans();        // the ones on this PC, the last played first
+bool DeleteCaravan(const std::string& id);
 struct Member { std::string name; int tribe = 0, gender = 0, look = 0, trade = 0; bool online = false, out = false; };
 
 struct View {
@@ -60,8 +65,10 @@ View Look();
 
 // One request at a time; the menu polls the result.
 struct Result {
-    enum State { Waiting, Done, Failed, NeedPassword } state = Waiting;
-    std::string error, id;
+    enum State { Waiting, Done, Failed, NeedPassword, TwoVersions } state = Waiting;
+    std::string error;
+    Caravan mine, theirs;           // TwoVersions: this PC's and the one that is open; CreateCaravan: mine is the new one
+    bool mayReplace = false;        // TwoVersions: nobody is travelling, so either can be chosen
     std::vector<uint8_t> data;      // SetOut: the caravan's progress, empty for a new caravan
 };
 using Pending = std::shared_ptr<Result>;
@@ -71,7 +78,8 @@ Pending Connect(const std::string& address);
 void Disconnect();
 Pending RefreshCaravans();
 Pending CreateCaravan(const std::string& name, int crest, const std::string& password);
-Pending JoinCaravan(const std::string& id, const Character& who, const std::string& password);
+Pending JoinCaravan(const Caravan& caravan, const Character& who, const std::string& password);
+Pending ChooseVersion(bool mine);           // after TwoVersions; the other one is put away in caravans/backup
 Pending SetOut();
 void LeaveCaravan();
 // Progress is written to disk first and sent as soon as the connection allows.
