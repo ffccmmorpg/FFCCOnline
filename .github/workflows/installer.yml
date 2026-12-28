@@ -1,0 +1,85 @@
+name: Installer
+
+# Builds CrystalChroniclesPC-Setup.exe. It holds nothing from the game: the setup makes the game on the player's PC from
+# the player's own disc image. Every run leaves the file under "Artifacts"; a tag that starts with v also makes a draft
+# release with it, for a person to look at and publish.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      servers:
+        description: 'Online servers as "Name = address:port", separated by ";" (empty: projects/ffcc/servers.txt)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  setup:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.15'
+
+      - run: python -m pip install numpy==2.5.5
+
+      - uses: actions/cache@v5
+        with:
+          path: Launcher/artifacts/downloads
+          key: windows-recomp-downloads-${{ hashFiles('Launcher/Prepare-PortableTools.ps1', 'Launcher/Prepare-Dependencies.ps1') }}
+
+      - name: Fetch the pinned tools and libraries
+        shell: pwsh
+        run: |
+          ./Launcher/Prepare-PortableTools.ps1
+          ./Launcher/Prepare-Dependencies.ps1
+
+      - name: Build the setup
+        shell: pwsh
+        env:
+          SERVERS: ${{ inputs.servers }}
+        run: |
+          $more = @{}
+          if ($env:SERVERS) { $env:SERVERS -split ';' | ForEach-Object { $_.Trim() } | Set-Content -Encoding utf8 servers.build.txt; $more.Servers = 'servers.build.txt' }
+          ./installer/Build-Setup.ps1 @more
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: CrystalChroniclesPC-Setup
+          path: dist/CrystalChroniclesPC-Setup.exe
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: setup
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: CrystalChroniclesPC-Setup
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" CrystalChroniclesPC-Setup.exe --repo "$GITHUB_REPOSITORY" --draft --title "$TAG" --notes "Needs your own disc image of the European version. See docs/ffcc.md."

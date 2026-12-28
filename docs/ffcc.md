@@ -34,6 +34,33 @@ Known limits:
   `files/`, the same as Dolphin's Extract Entire Disc) and puts the game executable inside it where the
   translator wants it (`projects/ffcc/main.dol`). Compressed images (RVZ, GCZ, CISO) must be converted to ISO first.
 
+## The setup
+
+`CrystalChroniclesPC-Setup.exe` asks for the disc image, a folder, optionally the `.obb` of the Android remaster, and the online
+servers to put into the game. It then unpacks the disc, translates its program, compiles that and links it with this
+project's own, already compiled code. It works in the chosen folder only, needs no administrator rights, no internet
+connection and no other programs. Running it again over an installed game updates the game and keeps saves and settings.
+If something fails, `setup.log` in the folder has the details.
+
+Without its window: `CrystalChroniclesPC-Setup.exe /quiet /iso <image> /to <folder> [/obb <file>] [/servers <file>] [/noshortcut]`.
+
+To pass it on with a server of your own, any of these does:
+
+- change `projects/ffcc/servers.txt` in your copy of the repository; every setup built from it has that list;
+- start the **Installer** workflow by hand and fill in the servers there, for that one setup;
+- put a `servers.txt` in the same folder as the setup, for instance in one zip. It wins over the list inside.
+
+Building the setup (no disc needed; the .NET 8 SDK, and Python with numpy):
+
+```
+./Launcher/Prepare-PortableTools.ps1
+./Launcher/Prepare-Dependencies.ps1
+./installer/Build-Setup.ps1
+```
+
+`.github/workflows/installer.yml` does the same on GitHub. `scripts/ffcc/check_clean.py <disc folder>` compares everything that
+would be published with your disc (`--history`: also all older versions, `--dir <folder>`: a finished kit).
+
 ## Build
 
 1. Build the translator (see the main README).

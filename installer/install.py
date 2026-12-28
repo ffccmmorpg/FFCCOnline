@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Builds and installs the game from its owner's disc. Setup.exe runs this; it also works by itself:
+
+    python install.py --kit <kit> --iso <disc image> --to <folder> [--obb <remaster .obb>] [--servers <servers.txt>] [--jobs n]
+
+Lines that begin with "@" are for the program in front:  @step <number> <of> <title>   @part <0..100>   @fail <reason>   @done <exe>
+"""
+import argparse, hashlib, json, os, pathlib, re, shutil, struct, subprocess, sys, threading, time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+HERE = pathlib.Path(__file__).resolve().parent
+KNOWN = {"GCCP01": "Europe"}
+OTHERS = {"GCCE01": "American", "GCCJGC": "Japanese"}
+NEEDED = 6_000_000_000                                      # bytes free: the unpacked disc and room to compile in
+QUIET = {"creationflags": 0x08000000} if os.name == "nt" else {}
+
+class Stop(Exception): pass
+
+def say(*words): print(*words, flush=True)
+
+class Steps:
+    def __init__(self, titles): self.titles, self.at = titles, 0
+    def next(self): self.at += 1; say("@step", self.at, len(self.titles), self.titles[self.at - 1]); self.shown = -1; self.part(0)
+    def part(self, share):
+        p = max(0, min(100, int(share * 100)))
+        if p != self.shown: self.shown = p; say("@part", p)
+
+def disc_id(iso):
+    with open(iso, "rb") as f: head = f.read(0x20)
+    if len(head) < 0x20 or head[0x1C:0x20] != b"\xC2\x33\x9F\x3D": return None
+    return head[:6].decode("ascii", "replace")
+
+def check_disc(iso):
+    if not iso.is_file(): raise Stop("The disc image was not found: %s" % iso)
+    name = disc_id(iso)
+    if name in KNOWN: return
+    if name is None:
+        raise Stop("This is not a plain GameCube disc image. Compressed images (RVZ, GCZ, CISO, NKit) must be converted to ISO first, for example with Dolphin.")
+    for start, region in OTHERS.items():
+        if name[:4] == start[:4]:
+            raise Stop("This is the %s version of the game. The port only works with the European version (GCCP01) so far." % region)
+    raise Stop("This is the disc of another game (%s)." % name)
+
+def run(cmd, log, on_line=None, **kw):
+    log.write("\n> %s\n" % " ".join(map(str, cmd))); log.flush()
+    p = subprocess.Popen([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace", **QUIET, **kw)
+    for line in p.stdout:
+        log.write(line)
+        if on_line: on_line(line)
+    if p.wait(): raise Stop("A step failed (%s). The log has the details." % pathlib.Path(str(cmd[0])).stem)
+
+def translate(kit, work, steps, log, jobs):
+    env = {**os.environ, "DOTNET_ROOT": str(kit / "dotnet"), "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1", "DOTNET_MULTILEVEL_LOOKUP": "0"}
+    tool = [kit / "dotnet/dotnet.exe", kit / "translator/Translator.Cli.dll"]
+    project = ["--project", "projects/ffcc/recomp.yml"]
+    go = lambda *a: run([*tool, *a], log, cwd=work, env=env)
+    go("translate-recursive", "0x80003154", *project, "--threads", jobs, "--output-metadata", "generated/base_translation_output.json", "--prune-stale"); steps.part(.7)
+    go("generate-data-init", *project); steps.part(.8)
+    go("emit-build-shards", *project, "--out", "generated/build_shards")
+
+def sources(work):
+    """The files to compile, by the list the translator leaves for cmake."""
+    text = (work / "generated/build_shards/shards.cmake").read_text(encoding="utf8")
+    lists = {m[1]: re.findall(r'"([^"]+)"', m[2]) for m in re.finditer(r"set\((\w+)\s([^)]*)\)", text)}
+    game = lists["MKW_BASE_COMMON_SHARDS"] + lists.get("MKW_BASE_PORTABLE_SENSITIVE_SHARDS", [])
+    if not game or not lists.get("MKW_BASE_REGISTRATION_SOURCES"): raise Stop("The translator left no list of files.")
+    rest = lists["MKW_BASE_REGISTRATION_SOURCES"] + [str(work / "generated" / n) for n in ("data_sections_init.cpp", "guest_symbol_table.cpp", "data_sections_init_blobs.S")]
+    return game, rest
+
+def compile_all(kit, work, steps, log, jobs):
+    facts = json.loads((kit / "kit.json").read_text(encoding="utf8"))
+    clang, obj = kit / "clang/bin/clang++.exe", work / "obj"
+    obj.mkdir(exist_ok=True)
+    places = ["-I%s" % (kit / d) for d in facts["includes"]] + ["-I%s" % work]
+    header = obj / "game.h"; header.write_text('#include "mkw_pch.h"\n')
+    run([clang, *facts["translated"], *places, "-x", "c++-header", header, "-o", obj / "game.h.pch"], log)
+    game, rest = sources(work)
+    todo = [(s, [*facts["translated"], *places, "-include-pch", obj / "game.h.pch"]) for s in game]
+    todo += [(s, (["-march=x86-64-v3"] if s.endswith(".S") else [*facts["product"], *places])) for s in rest]
+    todo.sort(key=lambda t: -os.path.getsize(t[0]))         # the long ones first
+    objects, total, done, lock, broken = [], sum(os.path.getsize(s) + 20000 for s, _ in todo), 0, threading.Lock(), threading.Event()
+    def one(i, source, flags):
+        if broken.is_set(): return
+        out = obj / ("%03d.o" % i)
+        r = subprocess.run([str(x) for x in [clang, *flags, "-c", source, "-o", out]], capture_output=True, text=True, errors="replace", **QUIET)
+        if r.returncode:
+            broken.set()
+            with lock: log.write("\n%s\n%s\n" % (source, r.stderr))
+            raise Stop("Compiling failed. The log has the details.")
+        return out, os.path.getsize(source) + 20000
+    with ThreadPoolExecutor(jobs) as pool:
+        for f in as_completed([pool.submit(one, i, s, fl) for i, (s, fl) in enumerate(todo)]):
+            if f.result(): objects.append(f.result()[0]); done += f.result()[1]; steps.part(.95 * done / total)
+    order = sorted(objects)
+    quote = lambda p: '"%s"' % str(p).replace("\\", "/")
+    ours = [w if w.startswith("-") else quote(kit / w) for w in facts["link"]]
+    first = [w for w in ours if w.endswith('.obj"')]
+    (obj / "link.rsp").write_text("\n".join([*first, *map(quote, order), *[w for w in ours if w not in first]]), encoding="utf8")
+    exe = work / "WiiCompiled.exe"
+    run([clang, *facts["link_flags"], "@%s" % (obj / "link.rsp"), "-o", exe], log)
+    return exe
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for n in ("--kit", "--iso", "--to"): ap.add_argument(n, type=pathlib.Path, required=True)
+    ap.add_argument("--obb", type=pathlib.Path); ap.add_argument("--servers", type=pathlib.Path)
+    ap.add_argument("--jobs", type=int, default=0)
+    a = ap.parse_args()
+    kit, to = a.kit.resolve(), a.to.resolve()
+    work, log = to / "setup.tmp", None
+    try:
+        check_disc(a.iso)
+        if a.obb and not a.obb.is_file(): raise Stop("The remaster's data file was not found: %s" % a.obb)
+        ours = {"setup.kit", "setup.tmp", "setup.log", "game", "game.unpacking", "UserData"}
+        if to.exists() and not (to / "WiiCompiled.exe").exists() and any(f.name not in ours for f in to.iterdir()):
+            raise Stop("The folder %s has other files in it. Please choose an empty or a new one." % to)
+        to.mkdir(parents=True, exist_ok=True)
+        fresh = not (to / "game/sys/main.dol").exists()
+        free = shutil.disk_usage(to).free
+        if free < NEEDED - (0 if fresh else 2_000_000_000): raise Stop("There is not enough room on this drive: about %d GB are needed, %.1f are free." % (NEEDED // 10**9, free / 1e9))
+        if work.exists(): shutil.rmtree(work)
+        log = open(to / "setup.log", "w", encoding="utf8", errors="replace")
+        jobs = a.jobs or max(1, min(os.cpu_count() or 4, memory_gb() * 2 // 3 or 1))
+        log.write("kit %s, %d at a time\n" % (json.loads((kit / "kit.json").read_text())["version"], jobs))
+        steps = Steps(["Unpacking your disc", "Translating the game", "Compiling the game", "Putting it in place"] + (["Making the sharper textures"] if a.obb else []))
+
+        steps.next()
+        project = work / "projects/ffcc"
+        shutil.copytree(kit / "src", work)
+        manifest = (project / "recomp.yml").read_text(encoding="utf8")
+        want = re.search(r"sha256:\s*([0-9a-f]{64})", manifest)[1]
+        game = to / "game"
+        good = lambda d: (d / "sys/main.dol").is_file() and hashlib.sha256((d / "sys/main.dol").read_bytes()).hexdigest() == want
+        if not good(game):
+            part = to / "game.unpacking"
+            shutil.rmtree(part, ignore_errors=True)
+            size, stop = a.iso.stat().st_size, threading.Event()
+            def watch():
+                while not stop.wait(.5): steps.part(sum(f.stat().st_size for f in part.rglob("*") if f.is_file()) / size if part.exists() else 0)
+            t = threading.Thread(target=watch, daemon=True); t.start()
+            damaged = "The disc image could not be read to its end. It is damaged or incomplete; please make it again."
+            try: run([sys.executable, HERE / "extract_disc.py", a.iso, part], log)
+            except Stop: raise Stop(damaged)
+            finally: stop.set(); t.join()
+            if not good(part): raise Stop("The program on this disc is not the known European one. The image may be damaged or changed.")
+            if game.exists(): shutil.rmtree(game)
+            part.rename(game)
+        shutil.copy2(game / "sys/main.dol", project / "main.dol")
+
+        steps.next(); translate(kit, work, steps, log, jobs)
+        steps.next(); exe = compile_all(kit, work, steps, log, jobs)
+
+        steps.next()
+        own = to / "servers.txt"
+        keep = own.read_bytes() if own.exists() and not a.servers else None      # an update leaves the list alone
+        for f in (kit / "app").iterdir():
+            if f.is_dir(): shutil.copytree(f, to / f.name, dirs_exist_ok=True)
+            else: shutil.copy2(f, to / f.name)
+        if a.servers: shutil.copyfile(a.servers, own)
+        elif keep is not None: own.write_bytes(keep)
+        shutil.copytree(kit / "licenses", to / "licenses", dirs_exist_ok=True)
+        if not (to / "portable.txt").exists(): (to / "portable.txt").write_text("Everything the game saves is kept in the UserData folder here.\n")
+        (to / "UserData").mkdir(exist_ok=True)
+        shutil.move(str(exe), str(to / "WiiCompiled.exe"))
+
+        if a.obb:
+            steps.next()
+            try: textures(a.obb, game, to / "UserData", steps, log, jobs)
+            except Stop: say("@note The game is installed, but the sharper textures could not be made. The log has the details.")
+        say("@done", to / "WiiCompiled.exe")
+        return 0
+    except Stop as e: say("@fail", e); return 1
+    except PermissionError as e: say("@fail", "Windows did not allow access to %s. Is the game still running?" % e.filename); return 1
+    except OSError as e: say("@fail", str(e)); return 1
+    finally:
+        if log: log.close()
+        shutil.rmtree(work, ignore_errors=True)
+
+def textures(obb, game, user, steps, log, jobs):
+    """Every level by itself, several at a time; each takes about a minute and 1 GB."""
+    sys.path.insert(0, str(HERE))
+    from remaster_textures import AREAS
+    areas = sorted(AREAS, key=lambda n: not AREAS[n]["season"])                # the ones with two looks first
+    total, done, lock = len(areas), 0, threading.Lock()
+    def one(area):
+        r = subprocess.run([sys.executable, str(HERE / "remaster_textures.py"), str(obb), str(game), str(user), "--area", area],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace", **QUIET)
+        with lock: log.write("\n" + r.stdout); log.flush()
+        return r.returncode
+    failed = 0
+    with ThreadPoolExecutor(max(1, min(8, jobs // 2, memory_gb() // 3))) as pool:
+        for f in as_completed([pool.submit(one, n) for n in areas]):
+            failed += f.result() != 0; done += 1; steps.part(done / total)
+    if failed: raise Stop("%d levels failed" % failed)
+
+def memory_gb():
+    if os.name != "nt": return 16
+    import ctypes
+    class M(ctypes.Structure): _fields_ = [("n", ctypes.c_uint32), ("load", ctypes.c_uint32)] + [(k, ctypes.c_uint64) for k in "abcdefg"]
+    m = M(); m.n = ctypes.sizeof(M); ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+    return int(m.a / 2**30 + .5)
+
+if __name__ == "__main__":
+    sys.exit(main())

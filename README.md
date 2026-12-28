@@ -6,7 +6,16 @@ one screen, each with a controller (or a share of the keyboard) and their own me
 travel together online. You need your own dumped disc; nothing from the game ships here. See
 [`docs/ffcc.md`](docs/ffcc.md) for the build, configuration and controls.
 
-## Quick start
+## Install
+
+Download `CrystalChroniclesPC-Setup.exe` (Releases, or the latest run of **Installer** under Actions), start it and pick your
+own dumped disc image. The setup holds nothing from the game: it translates and compiles the game on your PC from your disc,
+which takes a minute to a few minutes and needs no other programs. More in [`docs/ffcc.md`](docs/ffcc.md#the-setup).
+
+- **European (PAL) disc, `GCCP01`, only.** The setup recognises the American and Japanese discs and says that they do not work yet.
+- Optional: the `.obb` file of your own copy of the Android remaster, for sharper and seasonal textures.
+
+## Build it yourself
 
 **You need:** your own dumped PAL disc image of Final Fantasy Crystal Chronicles (`GCCP01`, a plain
 .iso/.gcm; convert RVZ/GCZ/CISO back to ISO with Dolphin). That is the only game input: the extract step

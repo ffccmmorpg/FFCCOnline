@@ -6,19 +6,21 @@
 
 set(DATA_INIT_FILE "${MKW_RUNTIME_SOURCE_DIR}/../generated/data_sections_init.cpp")
 set(DATA_INIT_BLOB_ASM "${MKW_RUNTIME_SOURCE_DIR}/../generated/data_sections_init_blobs.S")
-if(EXISTS "${DATA_INIT_FILE}")
+if(EXISTS "${DATA_INIT_FILE}" AND NOT FFCC_KIT)
     list(APPEND SOURCES "${DATA_INIT_FILE}")
 endif()
 # Crash-report symbolization table emitted by generate-data-init. The stub
 # (deliberately outside the globbed src/ tree so it is never picked up twice)
 # keeps link succeeding when the generated table has not been produced yet.
 set(GUEST_SYMBOL_TABLE_FILE "${MKW_RUNTIME_SOURCE_DIR}/../generated/guest_symbol_table.cpp")
-if(EXISTS "${GUEST_SYMBOL_TABLE_FILE}")
+if(FFCC_KIT)
+    # made and compiled on the player's PC, as the data above and below
+elseif(EXISTS "${GUEST_SYMBOL_TABLE_FILE}")
     list(APPEND SOURCES "${GUEST_SYMBOL_TABLE_FILE}")
 else()
     list(APPEND SOURCES "${MKW_RUNTIME_SOURCE_DIR}/cmake/guest_symbol_table_stub.cpp")
 endif()
-if(EXISTS "${DATA_INIT_BLOB_ASM}")
+if(EXISTS "${DATA_INIT_BLOB_ASM}" AND NOT FFCC_KIT)
     enable_language(ASM)
     set_source_files_properties("${DATA_INIT_BLOB_ASM}" PROPERTIES LANGUAGE ASM SKIP_UNITY_BUILD_INCLUSION ON)
     list(APPEND SOURCES "${DATA_INIT_BLOB_ASM}")
@@ -143,11 +145,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
     target_compile_options(mkw_cpu_baseline PRIVATE -w)
 endif()
 
-if(NOT MKW_BASE_COMMON_SHARDS)
+if(NOT MKW_BASE_COMMON_SHARDS AND NOT FFCC_KIT)
     message(FATAL_ERROR "Translator build graph contains no shared base shards")
 endif()
 
-add_library(mkw_base_shared STATIC ${MKW_BASE_COMMON_SHARDS})
+if(FFCC_KIT)
+    add_library(mkw_base_shared STATIC "${MKW_RUNTIME_SOURCE_DIR}/cmake/kit_empty.cpp")
+else()
+    add_library(mkw_base_shared STATIC ${MKW_BASE_COMMON_SHARDS})
+endif()
 mkw_configure_translated_target(mkw_base_shared)
 target_precompile_headers(mkw_base_shared PRIVATE "${MKW_RUNTIME_SOURCE_DIR}/include/mkw_pch.h")
 

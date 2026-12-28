@@ -351,7 +351,14 @@ endif()
 # The translator emits the complete, content-addressed source graph. Consuming
 # this one manifest keeps configure independent of the 28k generated function
 # files and of optional Retro Rewind artifacts such as code.map.
-if(MKW_BUILD_PRODUCTS)
+# For the installer (installer/make_kit.py): everything but the translated game, on a PC that has no disc. The objects and
+# libraries of the WiiCompiled target are built, and the target itself is linked on the player's PC.
+option(FFCC_KIT "Build the parts that do not come from the game, for the installer" OFF)
+
+if(FFCC_KIT)
+    set(MKW_RUNTIME_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}")
+    include("${CMAKE_CURRENT_LIST_DIR}/cmake/PublicProducts.cmake")
+elseif(MKW_BUILD_PRODUCTS)
     set(MKW_TRANSLATED_SHARD_MANIFEST
         "${CMAKE_CURRENT_LIST_DIR}/../generated/build_shards/shards.cmake"
         CACHE FILEPATH "Translator-owned aggregate shard manifest")

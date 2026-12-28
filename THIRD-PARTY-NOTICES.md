@@ -206,3 +206,14 @@ Not code, but the documentation this project depends on:
 ---
 
 If you believe a component is missing or misattributed here, please open an issue.
+
+### Function names of Final Fantasy Crystal Chronicles - CC0-1.0
+
+`projects/ffcc/MAP.txt` and `MAP.full.txt` list addresses and names of functions, taken from the symbol files of
+<https://github.com/zcanann/FFCC-Decomp>. They hold no code and no data of the game.
+
+### What the Crystal Chronicles setup adds
+
+`CrystalChroniclesPC-Setup.exe` (`installer/`) compiles on the player's PC and therefore also carries parts of LLVM-MinGW
+(Apache-2.0 with LLVM exception; mingw-w64 runtime licences), the .NET 8 runtime (MIT), Python (PSF licence) and NumPy
+(BSD-3-Clause). Their full texts, and those of the linked libraries, are in the `licenses` folder of an installed game.
