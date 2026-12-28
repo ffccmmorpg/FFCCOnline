@@ -1,4 +1,5 @@
 #include "shader_info.hpp"
+#include "general_shader.hpp"
 
 #include <algorithm>
 #include <array>
@@ -571,7 +572,8 @@ static Mat4x4<float> effective_projection() noexcept {
 
 UniformRanges build_uniform(const ShaderInfo& info, u32 vtxStart, const BindGroupRanges& ranges,
                             const FrameInterpolationDrawIdentity& drawIdentity, bool perspective,
-                            uint16_t usedPnMtxMask) noexcept {
+                            uint16_t usedPnMtxMask, const std::array<u32, 2>& attrScales,
+                            const u32* generalSetup) noexcept {
   ZoneScoped;
 
   auto [buf, range] = gfx::map_uniform(info.uniformSize);
@@ -598,8 +600,7 @@ UniformRanges build_uniform(const ShaderInfo& info, u32 vtxStart, const BindGrou
   stage_f32(g_gxState.renderViewport.height);
   stage_f32(g_gxState.logicalViewport.width);
   stage_f32(g_gxState.logicalViewport.height);
-  std::memset(staged.data() + stagedSize, 0, 8); // pad
-  stagedSize += 8;
+  stage(attrScales.data(), 8);
   for (const auto& vaRange : ranges.vaRanges) {
     stage_u32(vaRange.offset);
   }
@@ -615,6 +616,10 @@ UniformRanges build_uniform(const ShaderInfo& info, u32 vtxStart, const BindGrou
       stage_f32(tex_offset(g_gxState.lineTexOffset));
       stage_u32(line_texcoord_mask());
     }
+  }
+  else if (info.general) {
+    std::memset(staged.data() + stagedSize, 0, 16);
+    stagedSize += 16;
   }
   const size_t projectionOffset = stagedSize;
   const Mat4x4<float> effectiveProj = effective_projection();
@@ -659,6 +664,13 @@ UniformRanges build_uniform(const ShaderInfo& info, u32 vtxStart, const BindGrou
     }
   }
   for (int i = 0; i < info.sampledColorChannels.size(); ++i) {
+    if (info.general) {
+      for (const int half : {i, i + static_cast<int>(GX_ALPHA0)}) {
+        buf.append(g_gxState.colorChannelState[half].ambColor);
+        buf.append(g_gxState.colorChannelState[half].matColor);
+      }
+      continue;
+    }
     if (!info.sampledColorChannels.test(i)) {
       continue;
     }
@@ -713,6 +725,9 @@ UniformRanges build_uniform(const ShaderInfo& info, u32 vtxStart, const BindGrou
     const auto& tex = get_texture(static_cast<GXTexMapID>(i));
     // CHECK(tex, "unbound texture {}", i);
     buf.append(texture_size_bias(tex));
+  }
+  if (info.general) {
+    buf.append(generalSetup, sizeof(GeneralSetup));
   }
 
   if (!perspective || frame_interpolation_fps() == 0) {

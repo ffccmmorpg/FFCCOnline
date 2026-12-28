@@ -490,29 +490,29 @@ struct DlScanCacheRecord {
 struct DlScanCacheState {
     std::unordered_map<uint64_t, DlScanCacheRecord> entries{};
     size_t storedCommandBytes = 0;
+    // Where recently used entries are; they stay in place until all are cleared.
+    struct Recent {
+        uint64_t key = 0;
+        DlScanCacheRecord* record = nullptr;
+    };
+    std::vector<Recent> recent{4096};
 };
 
 static uint64_t HashScanLayoutState() {
     if (!g_hleGxState.vtxLayoutHashDirty) {
         return g_hleGxState.vtxLayoutHash;
     }
-    uint64_t hash = 1469598103934665603ull;
-    auto mix = [&hash](uint32_t value) {
-        hash ^= static_cast<uint64_t>(value);
-        hash *= 1099511628211ull;
-    };
+    // Packed first, without the padding: games change the layout for nearly every list.
+    uint32_t packed[9 * 26];
     for (int attr = 0; attr < 26; ++attr) {
-        mix(static_cast<uint32_t>(g_hleGxState.vtxDesc[attr]));
+        packed[attr] = static_cast<uint32_t>(g_hleGxState.vtxDesc[attr]);
     }
-    for (int fmt = 0; fmt < 8; ++fmt) {
-        for (int attr = 0; attr < 26; ++attr) {
-            const auto& f = g_hleGxState.vtxAttrFmt[fmt][attr];
-            mix(static_cast<uint32_t>(f.cnt));
-            mix(static_cast<uint32_t>(f.type));
-            mix(static_cast<uint32_t>(f.frac));
-        }
+    const VtxAttrFmt* const formats = &g_hleGxState.vtxAttrFmt[0][0];
+    for (int i = 0; i < 8 * 26; ++i) {
+        packed[26 + i] = static_cast<uint32_t>(formats[i].cnt) | static_cast<uint32_t>(formats[i].type) << 8 |
+                         static_cast<uint32_t>(formats[i].frac) << 16;
     }
-    g_hleGxState.vtxLayoutHash = hash;
+    g_hleGxState.vtxLayoutHash = static_cast<uint64_t>(XXH3_64bits(packed, sizeof(packed)));
     g_hleGxState.vtxLayoutHashDirty = false;
     return g_hleGxState.vtxLayoutHash;
 }
@@ -545,9 +545,13 @@ static DlScanCacheProbe ProbeDlScanCache(const uint8_t* list, uint32_t listAddr,
 
     auto& s_cache = DlScanCache();
     const uint64_t key = DlScanCacheKey(listAddr, nbytes, layoutHash);
-    const auto it = s_cache.entries.find(key);
-    if (it != s_cache.entries.end()) {
-        auto& record = it->second;
+    auto& recent = s_cache.recent[(key ^ key >> 32) & 4095u];
+    if (recent.record == nullptr || recent.key != key) {
+        const auto it = s_cache.entries.find(key);
+        recent = {key, it != s_cache.entries.end() ? &it->second : nullptr};
+    }
+    if (recent.record != nullptr) {
+        auto& record = *recent.record;
         const auto& entry = record.result;
         const bool identityMatches = entry.listAddr == CanonicalizeGxMainRamAddress(listAddr) &&
                                      entry.nbytes == nbytes && entry.layoutHash == layoutHash;
@@ -593,6 +597,7 @@ static void StoreDlScanCache(uint32_t listAddr, uint32_t nbytes, uint64_t layout
     if ((!replacing && s_cache.entries.size() >= kDlScanCacheMaxEntries) ||
         s_cache.storedCommandBytes - replacedBytes + incomingBytes > kDlScanCacheMaxStoredBytes) {
         s_cache.entries.clear();
+        std::fill(s_cache.recent.begin(), s_cache.recent.end(), DlScanCacheState::Recent{});
         s_cache.storedCommandBytes = 0;
         replacing = false;
         replacedBytes = 0;

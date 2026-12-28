@@ -282,7 +282,7 @@ function(mkw_configure_product target)
     # pipeline cache. Keep the upstream filename so its default resourcesPath
     # lookup works without application-specific configuration.
     set(MKW_INITIAL_PIPELINE_CACHE
-        "${MKW_RUNTIME_SOURCE_DIR}/assets/pipeline/initial_pipeline_cache.db")
+        "${MKW_RUNTIME_SOURCE_DIR}/assets/pipeline/ffcc_pipeline_cache.db")
     if(NOT EXISTS "${MKW_INITIAL_PIPELINE_CACHE}")
         message(FATAL_ERROR "Missing transferable Aurora pipeline cache: ${MKW_INITIAL_PIPELINE_CACHE}")
     endif()

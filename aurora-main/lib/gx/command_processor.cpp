@@ -7,9 +7,12 @@
 #include "gx.hpp"
 #include "gx_fmt.hpp"
 #include "pipeline.hpp"
+#include "general_shader.hpp"
+#include "../gfx/pipeline_cache.hpp"
 #include "shader_info.hpp"
 #include "../internal.hpp"
 
+#include <bit>
 #include <absl/container/flat_hash_map.h>
 #include <tracy/Tracy.hpp>
 
@@ -2019,7 +2022,45 @@ struct CachedPipelineState {
   // Carried here so the draw can be recorded without keeping the PipelineConfig that produced it alive; it is the only field of the config the draw itself still needs.
   u32 dstAlpha = UINT32_MAX;
   ShaderInfo shaderInfo{};
+  // Five bits per attribute from the position on: how far its whole numbers are scaled down.
+  std::array<u32, 2> attrScales{};
+  // Until the pipeline above is built, the general shader draws in its place.
+  mutable bool ready = false;
+  bool generalCovers = false;
+  gfx::PipelineRef generalRef = 0;
+  ShaderInfo generalInfo{};
+  GeneralSetup generalSetup{};
 };
+
+// WIICOMPILED_SHADERS=general draws everything with the general shader, to compare the two.
+static bool draw_with_general_shader(const CachedPipelineState& state) {
+  static const bool always = [] {
+    const char* const e = std::getenv("WIICOMPILED_SHADERS");
+    return e != nullptr && std::string_view{e} == "general";
+  }();
+  if (state.ready && !always) LIKELY {
+    return false;
+  }
+  if (!state.ready) {
+    state.ready = gfx::pipeline_ready(state.ref);
+  }
+  if (!state.generalCovers || (!always && (state.ready || !gfx::skip_unready_pipelines())) ||
+      !gfx::pipeline_ready(state.generalRef)) {
+    return false;
+  }
+  // Its settings are large, and the room for them in one frame is fixed.
+  static u32 frame = UINT32_MAX;
+  static u32 drawn = 0;
+  if (frame != gfx::current_frame()) {
+    frame = gfx::current_frame();
+    drawn = 0;
+  }
+  static u64 total = 0;
+  if (std::has_single_bit(++total)) {
+    Log.info("The general shader has stood in {} times", total);
+  }
+  return ++drawn <= 8000;
+}
 
 static const CachedPipelineState& cached_pipeline_state(const PipelineConfig& config) {
   constexpr size_t CacheSize = 1024;
@@ -2039,12 +2080,25 @@ static const CachedPipelineState& cached_pipeline_state(const PipelineConfig& co
 
   entry.valid = true;
   entry.config = config;
+  PipelineConfig simple = config;
+  simplify_pipeline_config(simple);
   entry.state = {
-      .ref = gfx::pipeline_ref(config),
+      .ref = gfx::pipeline_ref(simple),
       .configHash = hash,
       .dstAlpha = config.dstAlpha,
-      .shaderInfo = build_shader_info(config.shaderConfig),
+      .shaderInfo = build_shader_info(simple.shaderConfig),
+      .generalCovers = general_shader_covers(simple.shaderConfig),
   };
+  auto& state = entry.state;
+  for (u32 i = 0; i < MaxIndexAttr; ++i) {
+    const auto& attr = config.shaderConfig.attrs[GX_VA_POS + i];
+    state.attrScales[i / 6] |= (attr.attrType != GX_NONE ? attr.frac & 31u : 0u) << (i % 6 * 5);
+  }
+  if (state.generalCovers) {
+    state.generalRef = gfx::pipeline_ref(general_pipeline_config(simple));
+    state.generalInfo = general_shader_info(state.shaderInfo);
+    state.generalSetup = pack_general_setup(simple.shaderConfig);
+  }
   return entry.state;
 }
 
@@ -2236,7 +2290,8 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount,
 
   const auto bindGroups = build_bind_groups(info);
 
-  const auto pipeline = pipelineState.ref;
+  const bool general = draw_with_general_shader(pipelineState);
+  const auto pipeline = general ? pipelineState.generalRef : pipelineState.ref;
 
   // Draw-identity hashing only feeds frame interpolation, and only for perspective draws: build_uniform reads the identity exclusively past its `!perspective || frame_interpolation_fps() == 0` early-out.
   FrameInterpolationDrawIdentity drawIdentity{};
@@ -2257,8 +2312,9 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount,
     };
   }
   const auto uniformRanges =
-      build_uniform(info, vertRange.offset, ranges, drawIdentity, interpolationIdentityActive,
-                    usedPnMtxMask);
+      build_uniform(general ? pipelineState.generalInfo : info, vertRange.offset, ranges, drawIdentity,
+                    interpolationIdentityActive, usedPnMtxMask, pipelineState.attrScales,
+                    pipelineState.generalSetup.data());
   s_lastDrawRecordedInterpolation = interpolationIdentityActive;
 
   uint32_t instanceCount = 1;

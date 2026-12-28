@@ -3,6 +3,7 @@
 #include "../webgpu/gpu.hpp"
 #include "gx_fmt.hpp"
 #include "shader_info.hpp"
+#include "general_shader.hpp"
 #include "tracy/Tracy.hpp"
 
 #include <condition_variable>
@@ -43,7 +44,7 @@ wgpu::ShaderModule cached_shader_module(const ShaderConfig& config) {
     }
   }
 
-  auto module = build_shader(config);
+  auto module = is_general_config(config) ? build_general_shader() : build_shader(config);
   {
     std::lock_guard lock{sShaderModuleCacheMutex};
     entry->module = module;

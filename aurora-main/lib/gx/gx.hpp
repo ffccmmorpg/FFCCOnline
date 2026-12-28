@@ -68,7 +68,7 @@ constexpr u32 MaxPnMtx = (GX_PNMTX9 / 3) + 1;
 // Position and texture matrices share one shader array (`ubuf.postex_mtx`), mirroring XF matrix memory: rows 0..29 (slots 0..9) are position matrices and rows 30..59 (slots 10..19) are texture matrices.
 constexpr u32 MaxPostexMtx = MaxPnMtx + MaxTexMtx;
 constexpr u32 MaxIndexAttr = 12; // VA_POS -> VA_TEX7
-constexpr u32 MaxUniformSize = 3840;
+constexpr u32 MaxUniformSize = 4352;
 
 extern wgpu::BindGroup g_emptyTextureBindGroup;
 
@@ -764,6 +764,7 @@ struct ShaderInfo {
   u8 lineMode : 2 = 0;
 };
 struct BindGroupRanges {
+  bool general : 1 = false; // the general shader: everything is there, whether used or not
   std::array<gfx::Range, MaxIndexAttr> vaRanges{};
 };
 void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXVtxFmt fmt) noexcept;

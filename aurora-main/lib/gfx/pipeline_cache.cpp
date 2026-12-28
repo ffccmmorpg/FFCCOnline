@@ -2,6 +2,7 @@
 
 #include "clear.hpp"
 #include "../gx/pipeline.hpp"
+#include "../gx/general_shader.hpp"
 #include "../fs_helper.hpp"
 #include "../sqlite_utils.hpp"
 #include "../webgpu/gpu.hpp"
@@ -1115,6 +1116,10 @@ static void load_pipeline_cache() {
   }
   load_pipeline_cache_entries<clear::PipelineConfig>(ShaderType::Clear, clear::ClearPipelineConfigVersion,
                                                      clear::create_pipeline);
+  // The general shader first: with it, nothing has to wait for a shader of its own.
+  for (const auto& config : gx::general_pipelines(get_sample_count())) {
+    find_pipeline_impl(ShaderType::GX, config, [=] { return gx::create_pipeline(config); }, false, 0);
+  }
   load_pipeline_cache_entries<gx::PipelineConfig>(ShaderType::GX, gx::GXPipelineConfigVersion,
                                                   gx::create_pipeline);
   const auto queued = queuedPipelines.load();
@@ -1235,6 +1240,11 @@ void set_skip_unready_pipelines(bool enabled) noexcept {
 }
 
 bool skip_unready_pipelines() noexcept { return g_skipUnreadyGxPipelines.load(std::memory_order_relaxed); }
+
+bool pipeline_ready(PipelineRef hash) noexcept {
+  std::scoped_lock guard{g_pipelineMutex};
+  return g_pipelines.contains(hash);
+}
 
 uint32_t queued_pipeline_count() noexcept {
 #if defined(__cpp_lib_atomic_ref)
