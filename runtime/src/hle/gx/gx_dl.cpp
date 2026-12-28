@@ -5,6 +5,7 @@
 
 #include <optional>
 #include <cstdlib>
+#include <memory>
 #include <unordered_map>
 
 // The display-list scan cache validates a cached scan against the live guest
@@ -23,6 +24,10 @@ struct PreparedList {
     uint32_t vtxSize = 0;
     GXPrimitive prim{};
     GXVtxFmt fmt{};
+    mutable uint32_t keptEpoch = 0;
+    mutable uint32_t keptVertices = 0;
+    mutable uint32_t keptIndices = 0;
+    mutable std::shared_ptr<bool> hasCompany;
 };
 bool prepare_list(const uint8_t* data, uint32_t size, PreparedList& out);
 bool submit_prepared_list(const PreparedList& list);

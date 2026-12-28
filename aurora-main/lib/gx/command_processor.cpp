@@ -1858,7 +1858,80 @@ static u32 calculate_last_vtx_size(GXVtxFmt fmt) {
 static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u32 vtxCount, ArrayRef<u16> indices,
                                  gfx::Range vertRange, uint16_t usedPnMtxMask,
                                  HashType matrixTopologySignature,
-                                 HashType geometrySignature, bool interpolationIdentityActive);
+                                 HashType geometrySignature, bool interpolationIdentityActive,
+                                 gfx::Range keptIndices = {});
+
+// Vertex arrays that stay the same are kept on the graphics card. The game announces most writes, and a write into the
+// memory around one only leads to a closer look at its contents. Small shapes that it makes itself, such as the trails
+// of effects, change without that: those are looked at every time.
+constexpr u32 AlwaysLookedAt = 8192;
+namespace {
+struct KeptArray {
+  u32 size = 0;
+  u32 epoch = 0;
+  u64 writes = 0; // guest_write_generation, when the contents were last known to be the same
+  u64 contents = 0;
+  u32 since = 0;  // frame
+  u32 offset = 0;
+  u32 uses = 0;
+  u8 changes = 0;
+  bool kept = false;
+};
+absl::flat_hash_map<const void*, KeptArray> s_keptArrays;
+} // namespace
+
+static gfx::Range array_range(const void* data, u32 size) {
+  const auto* const bytes = static_cast<const uint8_t*>(data);
+  static u32 epoch = 0;
+  if (epoch != gfx::kept_epoch()) {
+    epoch = gfx::kept_epoch();
+    s_keptArrays.clear();
+  }
+  auto& known = s_keptArrays[data];
+  if (known.changes >= 4) {
+    return gfx::push_storage(bytes, size);
+  }
+  const u32 whole = std::max(size, known.size);
+  const u64 writes = guest_write_generation(data, whole);
+  if (!guest_write_generation_matches(writes, writes)) { // not the game's memory
+    s_keptArrays.erase(data);
+    return gfx::push_storage(bytes, size);
+  }
+  if (known.kept && whole == known.size) {
+    static const bool checkAll = std::getenv("WIICOMPILED_CHECK_KEPT") != nullptr;
+    const bool written = writes != known.writes;
+    if (written || whole <= AlwaysLookedAt || checkAll || ++known.uses % 16 == 0) {
+      if (xxh3_hash_s(data, whole) != known.contents) UNLIKELY {
+        if (!written && whole > AlwaysLookedAt) {
+          static u32 unseen = 0;
+          if (std::has_single_bit(++unseen)) {
+            Log.warn("A kept vertex array changed unseen ({} times)", unseen);
+          }
+        }
+        known.kept = false;
+        ++known.changes;
+        known.since = gfx::current_frame();
+      }
+      known.writes = writes;
+    }
+    if (known.kept) LIKELY {
+      return {known.offset, size};
+    }
+  } else if (whole != known.size || writes != known.writes) {
+    known.size = whole;
+    known.writes = writes;
+    known.kept = false;
+    known.since = gfx::current_frame();
+  } else if (gfx::current_frame() - known.since >= 3) {
+    if (const auto range = gfx::keep(gfx::Kept::Storage, data, whole); range.size != 0) {
+      known.contents = xxh3_hash_s(data, whole);
+      known.offset = range.offset;
+      known.kept = true;
+      return {known.offset, size};
+    }
+  }
+  return gfx::push_storage(bytes, size);
+}
 
 // The per-draw geometry signature, matrix-usage mask and draw-identity hashes exist purely to feed frame interpolation (build_uniform consumes them only after its `frame_interpolation_fps() == 0` early-out).
 static inline bool frame_interpolation_identity_needed() noexcept {
@@ -2238,6 +2311,36 @@ bool submit_prepared_list(const PreparedList& list) {
   }
 
   std::lock_guard gpuLock(aurora::renderer_gpu_mutex());
+  static std::shared_ptr<bool> first; // the last list that a draw began with
+  static bool company = false;
+  if (!list.hasCompany) {
+    list.hasCompany = std::make_shared<bool>(true);
+  }
+  if (g_gxState.stateDirty) {
+    if (first) {
+      *first = company;
+    }
+    first = list.hasCompany;
+    company = false;
+    if (!*list.hasCompany && list.keptEpoch != gfx::kept_epoch()) {
+      const auto vertices = gfx::keep(gfx::Kept::Vertices, list.vertices.data(), list.vertices.size());
+      const auto indices = gfx::keep(gfx::Kept::Indices, list.indices.data(), list.indices.size() * sizeof(u16));
+      if (vertices.size != 0 && indices.size != 0) {
+        list.keptEpoch = gfx::kept_epoch();
+        list.keptVertices = vertices.offset;
+        list.keptIndices = indices.offset;
+      }
+    }
+    if (!*list.hasCompany && list.keptEpoch == gfx::kept_epoch()) {
+      const auto vertexBytes = static_cast<u32>(list.vertices.size());
+      const auto indexBytes = static_cast<u32>(list.indices.size() * sizeof(u16));
+      handle_draw_unmerged(list.prim, list.fmt, list.vtxCount, ArrayRef<u16>{list.indices.data(), list.indices.size()},
+                           {list.keptVertices, vertexBytes}, 0, 0, 0, false, {list.keptIndices, indexBytes});
+      return true;
+    }
+  } else {
+    company = true;
+  }
   const gfx::Range vertRange = gfx::push_verts(list.vertices.data(), list.vertices.size());
   if (!g_gxState.stateDirty) {
     auto* const lastDraw = gfx::get_last_draw_command<DrawData>();
@@ -2303,7 +2406,8 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
     auto* lastDraw = gfx::get_last_draw_command<DrawData>();
     // Only if the previous draw call was a single instance draw (no lines/points handling)
     if (lastDraw != nullptr && prim != GX_LINES && prim != GX_LINESTRIP && prim != GX_POINTS &&
-        lastDraw->instanceCount == 1) LIKELY {
+        lastDraw->instanceCount == 1 &&
+        lastDraw->vertRange.offset + lastDraw->vertRange.size == vertRange.offset) LIKELY {
       const auto& indexTemplate = cached_index_template(prim, vtxCount);
       const auto indices = offset_index_template(indexTemplate, lastDraw->vtxCount);
       const u32 numIndices = indexTemplate.indexCount;
@@ -2341,7 +2445,8 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
 static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u32 vtxCount, ArrayRef<u16> indices,
                                  gfx::Range vertRange, uint16_t usedPnMtxMask,
                                  HashType matrixTopologySignature,
-                                 HashType geometrySignature, bool interpolationIdentityActive) {
+                                 HashType geometrySignature, bool interpolationIdentityActive,
+                                 gfx::Range keptIndices) {
   ZoneScoped;
   // GX_CULL_ALL rasterizes nothing on hardware - no color, no depth.
   if (g_gxState.cullMode == GX_CULL_ALL && prim != GX_LINES && prim != GX_LINESTRIP && prim != GX_POINTS)
@@ -2351,7 +2456,7 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u32 vtxCount, A
   }
   // Callers hold the renderer GPU mutex for the whole drain (process() and submit_raw_draw); taking it again per draw only cost a recursive re-entry.
   const u32 numIndices = static_cast<u32>(indices.size());
-  const gfx::Range idxRange = gfx::push_indices(indices);
+  const gfx::Range idxRange = keptIndices.size != 0 ? keptIndices : gfx::push_indices(indices);
 
   // Build pipeline, bind groups, and push draw command
   BindGroupRanges ranges{};
@@ -2363,7 +2468,7 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u32 vtxCount, A
     if (array.cachedRange.size > 0) {
       ranges.vaRanges[i - GX_VA_POS] = array.cachedRange;
     } else {
-      const auto range = gfx::push_storage(static_cast<const uint8_t*>(array.data), array.size);
+      const auto range = array_range(array.data, array.size);
       ranges.vaRanges[i - GX_VA_POS] = range;
       array.cachedRange = range;
     }

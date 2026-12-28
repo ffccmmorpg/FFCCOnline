@@ -4,6 +4,7 @@
 #include "../internal.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace aurora::gx::fifo {
@@ -27,6 +28,12 @@ struct PreparedList {
   uint32_t vtxSize = 0;
   GXPrimitive prim{};
   GXVtxFmt fmt{};
+  // On the graphics card, while gfx::kept_epoch is the same.
+  mutable uint32_t keptEpoch = 0;
+  mutable uint32_t keptVertices = 0;
+  mutable uint32_t keptIndices = 0;
+  // Others were drawn together with it the last time: they are copied side by side for that.
+  mutable std::shared_ptr<bool> hasCompany;
 };
 // The vertex layout of the list must be in effect for both; false: use process instead.
 bool prepare_list(const uint8_t* data, uint32_t size, PreparedList& out);

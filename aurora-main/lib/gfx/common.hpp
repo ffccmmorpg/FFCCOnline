@@ -247,6 +247,10 @@ inline constexpr uint64_t StorageBufferSize = 67108864;  // 64mb: FFCC display-l
 inline constexpr uint64_t StorageBufferSize = 8388608;   // 8mb
 #endif
 inline constexpr uint64_t TextureUploadSize = 25165824;  // 24mb
+// Behind the part that every frame fills anew: shapes that stay on the graphics card.
+inline constexpr uint64_t KeptVertexSize = 16777216;   // 16mb
+inline constexpr uint64_t KeptIndexSize = 8388608;     // 8mb
+inline constexpr uint64_t KeptStorageSize = 33554432;  // 32mb
 
 extern AuroraStats g_stats;
 extern uint32_t g_drawCallCount;
@@ -376,6 +380,12 @@ static Range push_uniform(const T& data) {
   return push_uniform(reinterpret_cast<const uint8_t*>(&data), sizeof(T));
 }
 Range push_storage(const uint8_t* data, size_t length);
+
+// Puts data where it stays from frame to frame, from this frame on. Size 0: no room now, or enough of it for one frame.
+// All of it is given up at once at the start of a frame, which kept_epoch tells.
+enum class Kept : uint8_t { Vertices, Indices, Storage };
+Range keep(Kept kind, const void* data, size_t length);
+uint32_t kept_epoch() noexcept;
 template <typename T>
 static Range push_storage(ArrayRef<T> data) {
   return push_storage(reinterpret_cast<const uint8_t*>(data.data()), data.size() * sizeof(T));

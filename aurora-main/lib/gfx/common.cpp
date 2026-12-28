@@ -121,6 +121,27 @@ static ByteBuffer g_uniforms;
 static ByteBuffer g_indices;
 static ByteBuffer g_storage;
 static ByteBuffer g_textureUpload;
+
+struct KeptCopy {
+  Kept kind;
+  uint32_t from; // in this frame's storage data
+  uint32_t to;
+  uint32_t size;
+};
+static std::vector<KeptCopy> g_keptCopies;
+static std::array<uint32_t, 3> g_keptUsed{};
+static uint32_t g_keptBytesNow = 0;
+static uint32_t g_keptEpoch = 1;
+static bool g_keptFull = false;
+constexpr std::array<uint64_t, 3> KeptStart{VertexBufferSize, IndexBufferSize, StorageBufferSize};
+constexpr std::array<uint64_t, 3> KeptSize{KeptVertexSize, KeptIndexSize, KeptStorageSize};
+
+static void give_up_kept() {
+  g_keptCopies.clear();
+  g_keptUsed = {};
+  g_keptFull = false;
+  ++g_keptEpoch;
+}
 wgpu::Buffer g_vertexBuffer;
 wgpu::Buffer g_uniformBuffer;
 wgpu::Buffer g_indexBuffer;
@@ -852,11 +873,11 @@ void initialize() {
   };
   createBuffer(g_uniformBuffer, wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst, UniformBufferSize,
                "Shared Uniform Buffer");
-  createBuffer(g_vertexBuffer, wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst, VertexBufferSize,
+  createBuffer(g_vertexBuffer, wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst, VertexBufferSize + KeptVertexSize,
                "Shared Vertex Buffer");
-  createBuffer(g_indexBuffer, wgpu::BufferUsage::Index | wgpu::BufferUsage::CopyDst, IndexBufferSize,
+  createBuffer(g_indexBuffer, wgpu::BufferUsage::Index | wgpu::BufferUsage::CopyDst, IndexBufferSize + KeptIndexSize,
                "Shared Index Buffer");
-  createBuffer(g_storageBuffer, wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst, StorageBufferSize,
+  createBuffer(g_storageBuffer, wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst, StorageBufferSize + KeptStorageSize,
                "Shared Storage Buffer");
   for (int i = 0; i < g_stagingBuffers.size(); ++i) {
     const auto label = fmt::format("Staging Buffer {}", i);
@@ -864,6 +885,7 @@ void initialize() {
                  label.c_str());
   }
   currentStagingBuffer = 0;
+  give_up_kept();
   s_mappingState.store(BufferMapState::Unmapped, std::memory_order_release);
   map_staging_buffer();
 
@@ -1056,6 +1078,10 @@ static bool begin_frame_impl(bool clearEfb) {
 
   g_drawCallCount = 0;
   g_mergedDrawCallCount = 0;
+  g_keptBytesNow = 0;
+  if (g_keptFull) {
+    give_up_kept();
+  }
   if (clearEfb) {
     gx::begin_frame_interpolation();
   }
@@ -1091,6 +1117,7 @@ bool resume_frame() { return begin_frame_impl(false); }
 void abort_frame() noexcept {
   efb_ram::cancel();
   efb_ram::abort_async();
+  give_up_kept(); // some of it never got there
   g_verts.release();
   g_uniforms.release();
   g_indices.release();
@@ -1142,6 +1169,14 @@ static void end_batch_impl(const wgpu::CommandEncoder& cmd, bool advanceFrame) {
   };
   g_stagingBuffers[currentStagingBuffer].Unmap();
   s_mappingState.store(BufferMapState::Unmapped, std::memory_order_release);
+  for (const auto& copy : g_keptCopies) {
+    const auto& out = copy.kind == Kept::Vertices ? g_vertexBuffer
+                      : copy.kind == Kept::Indices ? g_indexBuffer
+                                                   : g_storageBuffer;
+    cmd.CopyBufferToBuffer(g_stagingBuffers[currentStagingBuffer],
+                           VertexBufferSize + UniformBufferSize + IndexBufferSize + copy.from, out, copy.to, copy.size);
+  }
+  g_keptCopies.clear();
   g_stats.drawCallCount = g_drawCallCount;
   g_stats.mergedDrawCallCount = g_mergedDrawCallCount;
   g_stats.lastVertSize = writeBuffer(g_verts, g_vertexBuffer, VertexBufferSize, "Vertex");
@@ -1568,6 +1603,26 @@ Range push_uniform(const uint8_t* data, size_t length) {
 Range push_storage(const uint8_t* data, size_t length) {
   return push(g_storage, data, length, g_cachedLimits.minStorageBufferOffsetAlignment);
 }
+Range keep(Kept kind, const void* data, size_t length) {
+  const auto k = static_cast<size_t>(kind);
+  const auto size = static_cast<uint32_t>(AURORA_ALIGN(length, 16));
+  constexpr uint32_t MostInOneFrame = 1048576; // a new area comes in over a few frames
+  if (length == 0 || g_keptFull || g_keptBytesNow > MostInOneFrame || g_keptCopies.size() >= 256) {
+    return {};
+  }
+  if (g_keptUsed[k] + size > KeptSize[k]) {
+    g_keptFull = true;
+    return {};
+  }
+  const Range staged = push(g_storage, static_cast<const uint8_t*>(data), length,
+                            std::max<size_t>(g_cachedLimits.minStorageBufferOffsetAlignment, 16));
+  const auto to = static_cast<uint32_t>(KeptStart[k] + g_keptUsed[k]);
+  g_keptCopies.push_back({kind, staged.offset, to, size});
+  g_keptUsed[k] += size;
+  g_keptBytesNow += size;
+  return {to, static_cast<uint32_t>(length)};
+}
+uint32_t kept_epoch() noexcept { return g_keptEpoch; }
 Range push_texture_data(const uint8_t* data, size_t length, u32 bytesPerRow, u32 rowsPerImage) {
   // For CopyBufferToTexture, we need an alignment of 256 per row (see Dawn kTextureBytesPerRowAlignment)
   const auto copyBytesPerRow = AURORA_ALIGN(bytesPerRow, 256);
