@@ -35,9 +35,19 @@ uint64_t WorldKey(uint32_t kind, uint32_t from, float u = 0, float v = 0) {
     const uint64_t key = (uint64_t(from) << 32 | kind) * 0x9E3779B97F4A7C15ull ^ (uint64_t(a) << 32 | b) * 0xC2B2AE3D27D4EB4Full;
     return key + g_worldTimes[key]++ * 0x165667B19E3779F9ull;
 }
-// Notes what the game draws; in a picture in between, puts what belongs there in its place.
+// Notes what the game draws; in a picture in between, puts what belongs there in its place. The pictures on the way to a
+// game frame come before the game has drawn it, so they can only show the way to the one before. The game's own picture
+// then shows that one, too, or everything would step forward in it and back again after it.
 void Pass(uint64_t key, Values& values, float furthest, bool fromNothing = false) {
-    if (!FfccSmooth::Drawing()) { g_worldNow[key] = values; return; }
+    if (!FfccSmooth::Drawing()) {
+        g_worldNow[key] = values;
+        if (!FfccSmooth::Enabled() || !g_worldKnown) return;
+        const auto was = g_worldWas.find(key);
+        if (was == g_worldWas.end()) { if (fromNothing) values[3] = 0; return; }
+        for (size_t i = 0; i < values.size(); ++i) if (std::fabs(values[i] - was->second[i]) > furthest) return;
+        values = was->second;
+        return;
+    }
     const auto now = g_worldNow.find(key);
     if (now == g_worldNow.end()) return;
     const auto was = g_worldKnown ? g_worldWas.find(key) : g_worldWas.end();

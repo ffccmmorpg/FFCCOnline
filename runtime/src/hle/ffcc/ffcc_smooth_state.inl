@@ -184,7 +184,10 @@ void Skin(CpuContext* ctx, const Model& m) {          // over the vertices the g
 
 bool PoseModel(CpuContext* ctx, uint32_t at) {
     Model m;
-    if (!Known(at, m) || (Same(at + 0x38, 0x60) && Same(m.nodes, m.count * 0xC0))) return false;
+    if (!Known(at, m)) return false;
+    // It may stand still and fade nevertheless, like the wheel of the world map's menu.
+    if (const float was = WasF(at + 0x9C), now = NowF(at + 0x9C); std::fabs(now - was) < 0.35f) Put(at + 0x9C, Mix(was, now));
+    if ((Same(at + 0x38, 0x60) && Same(m.nodes, m.count * 0xC0))) return false;
     const auto found = g_poses.find(at);
     if (found == g_poses.end() || found->second.now.tick != g_tick) return false;
     const Posed &now = found->second.now, &was = found->second.was;
@@ -192,7 +195,6 @@ bool PoseModel(CpuContext* ctx, uint32_t at) {
     // Out of sight a game frame ago: it may not have had its size and place yet (what a goblin throws was as big as its model).
     if (found->second.drawn == g_tick && found->second.drawnBefore + 1 != g_tick) return false;
     MixMatrix(at + 0x38); MixMatrix(at + 0x68); MixMatrix(at + 8);
-    Put(at + 0x9C, Mix(WasF(at + 0x9C), NowF(at + 0x9C)));
     MixFloats(at + 0x110, 4);
     if (Now(at + 0xEC) == 0) {                        // the animation itself, at this moment
         const bool same = now.anim == was.anim && now.start == was.start;

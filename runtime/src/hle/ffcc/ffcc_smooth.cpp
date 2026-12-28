@@ -47,6 +47,7 @@ void EnsureAuroraFrameActive();
 extern "C" void SelectThread_801a9c08(CpuContext* ctx);
 extern "C" void func_80047528(CpuContext* ctx);   // CGraphicPcs::drawFlip
 extern "C" void func_80102FB4(CpuContext* ctx);   // _InitGxFunc
+extern "C" void func_80045178(CpuContext* ctx);   // CGraphicPcs::drawScreenFade
 extern "C" void func_80071B64(CpuContext* ctx);   // CChara::CModel::calcMatrix
 extern "C" void func_80071078(CpuContext* ctx);   // CChara::CModel::dynamics
 extern "C" void func_80074598(CpuContext* ctx);   // CCharaPcs::CHandle::draw
@@ -411,6 +412,29 @@ void AfterFlip(CpuContext* ctx) {
 
 extern "C" void smooth_flip_80047528(CpuContext* ctx) { SmoothImpl::BeforeFlip(); func_80047528(ctx); SmoothImpl::AfterFlip(ctx); ++SmoothImpl::g_tick; }
 REGISTER_NATIVE_FUNCTION_AS(0x80047528, smooth_flip_80047528, "smooth_flip_80047528");
+
+// CGraphicPcs::drawScreenFade. The game counts its fades on just before it draws, after the pictures in between were made
+// from the count before. Its own picture shows that one, or every game frame the light would jump ahead and back again.
+// A fade that has just begun or was set anew is left alone: it may hide something.
+extern "C" void smooth_fades_80045178(CpuContext* ctx) {
+    using namespace SmoothImpl;
+    constexpr uint32_t kFades = 0x80268E90u + 4, kFadeSize = 0x2C;
+    if (g_drawing || !g_known || !g_now.p) { func_80045178(ctx); return; }
+    uint8_t* const live = ::Memory::GetPointer(kFades, 4 * kFadeSize);
+    uint8_t kept[4 * kFadeSize];
+    std::memcpy(kept, live, sizeof(kept));
+    for (uint32_t i = 0; i < 4; ++i) {
+        uint8_t* const f = live + i * kFadeSize; const uint8_t* const before = &g_now[At(kFades + i * kFadeSize)];
+        const auto word = [](const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; };
+        if (i == 1) {                                 // the script sets its two colours
+            if ((word(f) || word(f + 0x10)) && (word(before) || word(before + 0x10)) && std::memcmp(f + 0x10, before + 0x10, 8) == 0 &&
+                std::abs(f[0xB] - before[0xB]) < 64 && std::abs(f[0xF] - before[0xF]) < 64) std::memcpy(f + 8, before + 8, 8);
+        } else if (word(before) == word(f) + 1 && std::memcmp(f + 4, before + 4, 0x10) == 0) std::memcpy(f, before, kFadeSize);
+    }
+    func_80045178(ctx);
+    std::memcpy(live, kept, sizeof(kept));
+}
+REGISTER_NATIVE_FUNCTION_AS(0x80045178, smooth_fades_80045178, "smooth_fades_80045178");
 
 extern "C" void smooth_pose_80071b64(CpuContext* ctx) { if (!SmoothImpl::g_drawing) SmoothImpl::NotePose(ctx->gpr[3]); func_80071B64(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x80071B64, smooth_pose_80071b64, "smooth_pose_80071b64");
