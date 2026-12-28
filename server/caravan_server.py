@@ -226,9 +226,10 @@ class Server:
 
     def members(self, cid):
         here = {c.uid for c in self.online(cid)}
-        out = {c.uid: c.players for c in self.travelling.get(cid, [])}
+        out = {c.uid for c in self.travelling.get(cid, [])}
+        players = {c.uid: c.players for c in self.online(cid)}
         return [{"name": m["name"], "tribe": m["tribe"], "gender": m["gender"], "look": m["look"], "trade": m["trade"],
-                 "online": m["uid"] in here, "out": m["uid"] in out, "n": out.get(m["uid"], 1)}
+                 "online": m["uid"] in here, "out": m["uid"] in out, "n": players.get(m["uid"], 1)}
                 for m in sorted(self.caravan(cid)["members"], key=lambda m: (m["uid"] not in here, -m["seen"]))]
 
     def new_progress(self, cid, got, client):
@@ -394,7 +395,13 @@ class Server:
     # ---- who is where; neither is answered
     def op_at(self, client, m):
         cid = client.caravan
-        if cid is None or client not in self.travelling.get(cid, []):
+        if cid is None:
+            return None
+        if client not in self.travelling.get(cid, []):      # in camp: how many are ready on this PC
+            n = m.get("n")
+            if type(n) is int and 1 <= n <= 4 and n != client.players:
+                client.players = client.size = n
+                self.announce(cid)
             return None
         area, people = m.get("a"), m.get("p")
         if not isinstance(area, str) or len(area) > 32 or not isinstance(people, list) or len(people) > 4:

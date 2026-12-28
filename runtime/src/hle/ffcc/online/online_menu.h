@@ -2,6 +2,8 @@
 #pragma once
 #include "online_client.h"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -32,11 +34,16 @@ std::string TradeName(int trade);          // read from the game's own tables
 
 // Local multiplayer's roster: one player makes a character, full screen. done gets nothing when they step back.
 void CreateLocal(int player, std::vector<Character> others, std::function<void(const Character*)> done);
-bool CreatingLocal();
+bool CreatingLocal();                      // in the game, not in the camp
 void StopCreating();
 
+// The camp: players 2 to 4 of this PC press A to come along.
+int MenuPlayer();                          // whose controller the menu listens to
+void MenuOther(int player, uint16_t pressed);
+bool InRecord(const std::vector<uint8_t>& data, int slot);     // Character::data: is there somebody in this place?
+
 // The journey that starts with "Set out".
-struct Journey { Caravan caravan; Character who; std::vector<uint8_t> progress; bool opening = false, together = false, join = false; };   // together: several players on this PC; join: straight to the friends
+struct Journey { Caravan caravan; Character who; std::vector<uint8_t> progress; bool opening = false, join = false; std::array<int, 4> party{0, -1, -1, -1}; int Players() const { return int(std::count_if(party.begin(), party.end(), [](int s) { return s >= 0; })); } };   // join: straight to the friends; party: each player's place in the record
 Journey& CurrentJourney();
 
 } // namespace FfccOnline

@@ -127,6 +127,13 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(m["levels"], [["river_0", 2]])
         self.assertEqual({x["name"]: x["n"] for x in m["members"]}, {"Mira": 2, "Rolf": 1})
 
+    async def test_the_camp_shows_how_many_play_on_each_pc(self):
+        cid, a, b = await self.together()
+        b.tell("at", a="", t=0, p=[], n=3, s=0)
+        await b.ask("status"); await a.ask("status")
+        m = [e for e in a.events if e["ev"] == "members"][-1]
+        self.assertEqual({x["name"]: (x["n"], x["out"]) for x in m["members"]}, {"Mira": (1, False), "Rolf": (3, False)})
+
     async def test_the_rule_for_prizes_travels_with_the_caravan(self):
         a, b = await self.peer(), await self.peer()
         for n, copy, rule in ((1, caravan(1), 0), (2, caravan(2, prizes=1), 1)):

@@ -50,7 +50,8 @@ where its characters are and what they do, and hears about everyone else in the 
 
 - `at`: the area and up to four characters (one per player on that PC). The answer, `seen`, lists the people there, and which
   game should look after monsters that two games claim. It also says how many play on that PC and for how many the level was
-  filled with monsters; `members` passes that on, so that whoever comes later places the same ones.
+  filled with monsters; `members` passes that on, so that whoever comes later places the same ones. In camp only the number
+  of players counts, which the others see behind the name.
 - `tell`: something that happened (a hit, a fallen monster, helping a friend up), passed on as `told` to the travellers of the
   same caravan in the same area. Strangers see each other but never affect each other.
   At most 16 characters see each other in one place; when more come, they are split into groups. The members of a caravan

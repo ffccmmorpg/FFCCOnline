@@ -24,7 +24,7 @@ using Clock = std::chrono::steady_clock;
 const char* const kTribes[4] = {"Clavat", "Lilty", "Yuke", "Selkie"};
 constexpr int kRows = 5;                               // rows a list shows at once
 
-enum class Page { Closed, Mode, Servers, Caravans, OpenCaravans, NewCaravan, Characters, NewCharacter, Versions, Camp };
+enum class Page { Closed, Mode, Servers, Caravans, OpenCaravans, NewCaravan, Characters, NewCharacter, Versions, Camp, Companion };
 
 // ---- the text field: a letter grid for controllers, and the keyboard types straight into it
 const char* const kLetters[] = {"ABCDEFGHIJKLM", "NOPQRSTUVWXYZ", "abcdefghijklm", "nopqrstuvwxyz", "0123456789.-:", "!?&'+,/()_@#*"};
@@ -126,6 +126,31 @@ std::string Ago(int64_t when) {
     return days <= 0 ? "played today" : days == 1 ? "played yesterday" : "played " + std::to_string(days) + " days ago";
 }
 
+// ---- the others on this PC. They belong to player 1's character, as in the game's own save: up to eight in one record.
+constexpr size_t kRecord = 0x9C0, kRecords = 8;        // Mc::CharaDat
+uint32_t Number(const std::vector<uint8_t>& d, size_t at, int bytes) { uint32_t v = 0; for (int i = 0; i < bytes; ++i) v = v << 8 | d[at + size_t(i)]; return v; }
+std::vector<Character> Roster() {
+    const Character& own = g_journey.who;
+    std::vector<Character> out;
+    if (own.data.size() == kRecord * kRecords + 16) {
+        for (size_t i = 0; i < kRecords; ++i) {
+            const size_t at = i * kRecord;
+            if (!InRecord(own.data, int(i)) || own.data[at + 0x8C0]) continue;        // 0x8C0: away, on somebody else's memory card
+            Character c;
+            for (size_t n = 0; n < 7 && own.data[at + 0xF0 + n]; ++n) c.name += char(own.data[at + 0xF0 + n]);
+            c.slot = int(i);
+            c.tribe = int(Number(own.data, at + 0x2E, 2)) & 3; c.gender = int(Number(own.data, at + 0x30, 2)) & 1;
+            c.look = int(Number(own.data, at + 0x32, 2)) & 3; c.trade = int(Number(own.data, at + 0x8BC, 4)) & 7;
+            out.push_back(std::move(c));
+        }
+    } else { out.push_back(own); out.back().slot = 0; }
+    for (const Character& m : own.mates) if (!InRecord(own.data, m.slot)) out.push_back(m);
+    return out;
+}
+bool Taken(int slot) { return std::find(g_journey.party.begin(), g_journey.party.end(), slot) != g_journey.party.end(); }
+std::vector<Character> Free() { std::vector<Character> all = Roster(); std::erase_if(all, [](const Character& c) { return Taken(c.slot); }); return all; }
+void ComeAlong(int player, int slot) { g_journey.party[size_t(player)] = slot; CampPlayers(g_journey.Players()); g.sound = 11; }
+
 // ---- steps between the pages
 bool Bundled(const std::string& address) {
     for (const SavedServer& s : BundledServers()) if (s.address == address) return true;
@@ -162,7 +187,13 @@ void EnterCharacters(const Caravan& c) {
     g.characters = LoadCharacters();
     Go(Page::Characters);
 }
-void EnterCamp() { Go(Page::Camp); g.sound = 11; }
+void EnterCamp() {
+    const std::vector<Character> all = Roster();
+    g_journey.party = {all.empty() ? 0 : all.front().slot, -1, -1, -1};
+    CampPlayers(1);
+    Go(Page::Camp);
+    g.sound = 11;
+}
 void Join(const Character& who, const std::string& password) {
     WaitFor("Joining the caravan...", JoinCaravan(g.caravan, who, password), [who](const Result& r) {
         if (r.state == Result::NeedPassword) {
@@ -267,7 +298,8 @@ void InputVersions(uint16_t p) {
     WaitFor("Getting the caravan ready...", ChooseVersion(g.cursor == 0), [](const Result& r) {
         if (r.state != Result::Done) { Say(r.error); return; }
         g.back.pop_back();                             // "Back" from the camp skips this question
-        g.page = Page::Camp; g.cursor = g.top = 0; g.sound = 11;
+        EnterCamp();
+        g.back.pop_back();
     });
 }
 
@@ -306,6 +338,8 @@ void InputCharacters(uint16_t p) {
 void FinishLocal(const Character* c) {
     const auto made = std::move(g.made);
     const int sound = c ? 11 : 3;
+    g.made = nullptr;
+    if (!g.back.empty()) { Back(); g.sound = sound; made(c); return; }     // in camp
     g = State();
     g.sound = sound;
     made(c);
@@ -348,7 +382,6 @@ void InputCamp(uint16_t p) {
     if (!CanJoin()) g.cursor = 0;
     else if (p & (kUp | kDown)) { g.cursor = g.cursor ? 0 : 1; g.sound = 1; return; }
     if (p & kB) { Ask("Leave the caravan's camp?", [] { Leave(); }); return; }
-    if (p & (kLeft | kRight)) { g_journey.together = !g_journey.together; g.sound = 1; return; }
     if (!(p & (kA | kStart))) return;
     g_journey.join = CanJoin() && g.cursor == 0;
     WaitFor("Getting the caravan ready...", SetOut(), [](const Result& r) {
@@ -362,6 +395,52 @@ void InputCamp(uint16_t p) {
         g.dialog.no = [go] { go(false); };
         g.dialog.choice = 0;
     });
+}
+
+void MakeCompanion() {
+    if (Roster().size() >= kRecords) { Say("Eight characters belong to " + g_journey.who.name + "'s party already."); return; }
+    Go(Page::NewCharacter);
+    g.draft = Character();
+    g.others = Roster();
+    const auto taken = [](int trade) { return std::any_of(g.others.begin(), g.others.end(), [&](const Character& o) { return o.trade == trade; }); };
+    while (g.draft.trade < 7 && taken(g.draft.trade)) ++g.draft.trade;
+    g.made = [player = g.player](const Character* c) {
+        if (!c) return;
+        Character who = *c;
+        const std::vector<Character> all = Roster();
+        who.slot = 1;
+        while (std::any_of(all.begin(), all.end(), [&](const Character& o) { return o.slot == who.slot; }) || InRecord(g_journey.who.data, who.slot)) ++who.slot;
+        if (who.slot >= int(kRecords)) { Say("There is no room for another character."); return; }
+        std::erase_if(g_journey.who.mates, [&](const Character& m) { return m.slot == who.slot; });
+        g_journey.who.mates.push_back(who);
+        if (g.page == Page::Companion) Back();
+        ComeAlong(player, who.slot);
+        if (!SaveCharacter(g_journey.who)) Say("The character could not be saved to this PC.");
+    };
+}
+void InputCompanion(uint16_t p) {
+    const std::vector<Character> free = Free();
+    MoveInList(int(free.size()) + 1, p);
+    if (p & kB) { Back(); return; }
+    if (!(p & kA)) return;
+    if (g.cursor == int(free.size())) { MakeCompanion(); return; }
+    const int slot = free[size_t(g.cursor)].slot;
+    Back();
+    ComeAlong(g.player, slot);
+}
+void InputOther(int player, uint16_t p) {
+    int& mine = g_journey.party[size_t(player)];
+    if (p & kB && mine >= 0) { ComeAlong(player, -1); g.sound = 3; return; }
+    if (!(p & (kA | kStart))) return;
+    const std::vector<Character> free = Free();
+    const std::vector<uint8_t>& data = g_journey.who.data;
+    if (mine < 0 && data.size() == kRecord * kRecords + 16) {                 // as last time
+        const int last = int(Number(data, kRecord * kRecords + size_t(player) * 4, 4));
+        if (std::any_of(free.begin(), free.end(), [&](const Character& c) { return c.slot == last; })) { ComeAlong(player, last); return; }
+    }
+    g.player = player;
+    if (free.empty()) MakeCompanion();
+    else Go(Page::Companion);
 }
 
 void InputDialog(uint16_t p) {
@@ -551,9 +630,27 @@ void DrawCharacters(Painter& p) {
     p.Help(g.cursor < count ? "A: Travel as this character   START: Farewell   B: Back" : "A: Create a character   B: Back");
 }
 
+void DrawCompanion(Painter& p) {
+    p.Panel(kPanelX, kPanelY, kPanelW, kPanelH);
+    p.Title("Player " + std::to_string(g.player + 1) + ": Who Will Travel?");
+    const std::vector<Character> free = Free();
+    const int count = int(free.size());
+    for (int i = g.top; i < std::min(count + 1, g.top + kRows); ++i) {
+        const float y = RowY(i);
+        if (i == g.cursor) Mark(p, y);
+        if (i == count) { p.Text(92, y + 10, "New character", i == g.cursor ? kGold : kCream); continue; }
+        const Character& c = free[size_t(i)];
+        p.Face(c.tribe, c.gender, c.look, 88, y - 2, 44);
+        p.Text(144, y + 8, c.name, i == g.cursor ? kGold : kCream);
+        p.Text(286, y + 10, kTribes[c.tribe] + std::string(", ") + TradeName(c.trade) + "'s family", kCream, 0.7f);
+    }
+    Arrows(p, count + 1);
+    p.Help(g.cursor < count ? "A: Travel as this character   B: Back" : "A: Create a character   B: Back");
+}
+
 void DrawNewCharacter(Painter& p) {
     const Character& c = g.draft;
-    if (g.made) p.Shade(0, 0, 640, 448, 0.6f);
+    if (CreatingLocal()) p.Shade(0, 0, 640, 448, 0.6f);
     p.Panel(kPanelX, kPanelY, kPanelW, kPanelH);
     p.Title(g.made ? "Player " + std::to_string(g.player + 1) + ": New Character" : "New Character");
     p.Crest(c.tribe, 412, 100, 140, 0.45f);
@@ -579,16 +676,22 @@ void DrawCamp(Painter& p, const View& v) {
     p.Text(156, 122, v.caravan.out.empty() ? "The caravan is in camp." : v.caravan.party > 1 ? v.caravan.out + " and " + std::to_string(v.caravan.party - 1) + " more are travelling." : v.caravan.out + " is travelling. Set out to join in!", kCream, 0.7f);
     for (size_t i = 0; i < std::min<size_t>(v.members.size(), 8); ++i) {
         const Member& m = v.members[i];
-        const float x = i % 2 ? 330.0f : 90.0f, y = 158 + float(i / 2) * 38;
+        const float x = i % 2 ? 330.0f : 90.0f, y = 148 + float(i / 2) * 33;
         p.Face(m.tribe, m.gender, m.look, x, y, 36, m.online ? 1.0f : 0.4f);
         if (m.out && m.name == v.caravan.out) p.Crown(x + 9, y - 6, 18);
         p.Text(x + 44, y + 6, m.name, m.online ? kCream : kGrey, 0.85f);
-        p.Text(x + 140, y + 10, m.out ? "travelling" : m.online ? "in camp" : "away", m.online ? kGold : kGrey, 0.6f);
+        p.Text(x + 140, y + 10, (m.out ? "travelling" : m.online ? "in camp" : "away") + (m.online && m.players > 1 ? " (" + std::to_string(m.players) + ")" : std::string()), m.online ? kGold : kGrey, 0.6f);
     }
     if (v.members.size() > 8) p.Text(440, 98, "and " + std::to_string(v.members.size() - 8) + " more", kGrey, 0.65f);
-    p.Centered(320, 306, g_journey.together ? "Several players on this PC, a controller each" : "One player on this PC", kCream, 0.7f);
-    p.Text(76, 306, "<", kGold, 0.8f);
-    p.Text(554, 306, ">", kGold, 0.8f);
+    const std::vector<Character> all = Roster();
+    for (int i = 0; i < 4; ++i) {                      // who plays on this PC
+        const float x = 92 + float(i) * 117;
+        const auto c = std::find_if(all.begin(), all.end(), [&](const Character& o) { return o.slot == g_journey.party[size_t(i)]; });
+        p.Shade(x - 5, 285, 113, 26, 0.3f);
+        p.Text(x, 289, std::to_string(i + 1), kGold, 0.7f);
+        if (c != all.end()) { p.Face(c->tribe, c->gender, c->look, x + 14, 285, 25); p.Text(x + 44, 289, c->name, kCream, 0.7f); }
+        else p.Text(x + 18, 290, "A: Join", kGrey, 0.62f);
+    }
     if (!v.caravan.where.empty()) {
         p.Plaque(320, 332, 240, g.cursor == 0, "Join Your Friends");
         p.Plaque(320, 366, 240, g.cursor != 0, "Set Out");
@@ -598,7 +701,7 @@ void DrawCamp(Painter& p, const View& v) {
     }
     p.Plaque(320, 344, 200, true, "Set Out");
     p.Hand(184, 330);
-    p.Help("A: Set out   Left/Right: Players on this PC   B: Leave");
+    p.Help("A: Set out   B: Leave the camp");
 }
 
 void DrawDialog(Painter& p) {
@@ -657,7 +760,13 @@ void CreateLocal(int player, std::vector<Character> others, std::function<void(c
     const auto taken = [](int trade) { return std::any_of(g.others.begin(), g.others.end(), [&](const Character& o) { return o.trade == trade; }); };
     while (g.draft.trade < 7 && taken(g.draft.trade)) ++g.draft.trade;
 }
-bool CreatingLocal() { return bool(g.made); }
+bool CreatingLocal() { return g.made && g.back.empty(); }
+int MenuPlayer() { return g.page == Page::Companion || (g.made && !g.back.empty()) ? g.player : 0; }
+void MenuOther(int player, uint16_t pressed) { if (g.page == Page::Camp && !g.dialog.open && !g.field.open && !g.pending && g.choice == Choice::None) InputOther(player, pressed); }
+bool InRecord(const std::vector<uint8_t>& data, int slot) {
+    if (data.size() != kRecord * kRecords + 16 || slot < 0 || slot >= int(kRecords)) return false;
+    return Number(data, size_t(slot) * kRecord + 0x5B4, 4) != 0;
+}
 void StopCreating() { if (g.made) { CloseField(); g = State(); } }
 bool MenuOpen() { return g.page != Page::Closed; }
 bool Typing() { return g_typing; }
@@ -686,11 +795,12 @@ void MenuInput(uint16_t pressed) {
         for (const SavedServer& s : g.servers) CheckServer(s.address);
         g.nextCheck = now + std::chrono::seconds(5);
     }
-    if (g.page >= Page::Caravans && !g.dialog.open && !g.made) {
+    if (g.page >= Page::Caravans && !g.dialog.open && !CreatingLocal()) {
         const View v = Look();
-        if (!v.connected || ((g.page == Page::Camp || g.page == Page::Versions) && !v.joined)) {
+        if (!v.connected || ((g.page == Page::Camp || g.page == Page::Versions || g.page == Page::Companion || g.made) && !v.joined)) {
             const std::string why = v.trouble.empty() ? "The connection to the server was lost." : v.trouble;
             if (g.field.open) CloseField();
+            g.made = nullptr;
             Disconnect();
             while (g.page != Page::Servers && g.page != Page::Closed) Back();
             EnterServers();
@@ -712,6 +822,7 @@ void MenuInput(uint16_t pressed) {
     case Page::Characters: InputCharacters(pressed); break;
     case Page::NewCharacter: InputNewCharacter(pressed); break;
     case Page::Camp: InputCamp(pressed); break;
+    case Page::Companion: InputCompanion(pressed); break;
     }
 }
 
@@ -731,6 +842,7 @@ void DrawMenu(CpuContext* ctx) {
     case Page::Characters: DrawCharacters(p); break;
     case Page::NewCharacter: DrawNewCharacter(p); break;
     case Page::Camp: DrawCamp(p, v); break;
+    case Page::Companion: DrawCompanion(p); break;
     }
     if (g.field.open) DrawField(p);
     if (g.dialog.open) DrawDialog(p);

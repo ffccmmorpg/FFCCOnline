@@ -649,6 +649,12 @@ std::vector<Character> LoadCharacters() {
         c.look = int(j["look"].Int()) & 3; c.trade = int(j["trade"].Int()) & 7;
         if (c.uid.size() != 32 || !SafeId(c.uid) || c.name.empty() || c.name.size() > 7) continue;
         if (!FromBase64(j["data"].Text(), c.data)) c.data.clear();
+        for (const Json& m : j["mates"].Items()) {
+            Character o;
+            o.name = m["name"].Text(); o.slot = int(m["slot"].Int());
+            o.tribe = int(m["tribe"].Int()) & 3; o.gender = int(m["gender"].Int()) & 1; o.look = int(m["look"].Int()) & 3; o.trade = int(m["trade"].Int()) & 7;
+            if (!o.name.empty() && o.name.size() <= 7 && o.slot > 0 && o.slot < 8) c.mates.push_back(o);
+        }
         found.emplace_back(e.last_write_time(ec), std::move(c));
     }
     std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
@@ -658,9 +664,11 @@ std::vector<Character> LoadCharacters() {
 }
 bool SaveCharacter(const Character& c) {
     if (!SafeId(c.uid)) return false;
+    Json mates = Json::List();
+    for (const Character& m : c.mates) mates.Add(Json().Set("name", m.name).Set("slot", m.slot).Set("tribe", m.tribe).Set("gender", m.gender).Set("look", m.look).Set("trade", m.trade));
     return WriteJson(Folder() / "characters" / (c.uid + ".json"),
                      Json().Set("uid", c.uid).Set("name", c.name).Set("tribe", c.tribe).Set("gender", c.gender)
-                           .Set("look", c.look).Set("trade", c.trade).Set("data", ToBase64(c.data)));
+                           .Set("look", c.look).Set("trade", c.trade).Set("data", ToBase64(c.data)).Set("mates", mates));
 }
 void DeleteCharacter(const std::string& uid) {
     // Kept as a .deleted file: a mistaken press must not cost somebody a whole character.
@@ -827,6 +835,7 @@ void ShowMyself(const std::string& area, int64_t time, const std::vector<Actor>&
     if (s.scene.area != area && !s.scene.others.empty()) { s.scene.others.clear(); ++s.scene.serial; }
     s.wake.notify_all();
 }
+void CampPlayers(int players) { ShowMyself("", 0, {}, players, 0); }      // travelling with nobody in sight: only the number counts
 void Tell(const Json& what) {
     Session& s = Current();
     std::lock_guard g(s.lock);

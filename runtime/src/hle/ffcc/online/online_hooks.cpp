@@ -84,8 +84,8 @@ void SilencePads() {
         for (uint32_t at : {0u, 2u, 4u, 6u, 0xCu, 0xEu, 0x10u}) ::Memory::Write16(pad + at, 0);
     }
 }
-uint16_t Held() {
-    const uint32_t pad = 0x80244140u + 4;
+uint16_t Held(int player, uint16_t before) {
+    const uint32_t pad = 0x80244140u + 4 + uint32_t(player) * 0x54;
     uint16_t held = uint16_t(::Memory::Read16(pad) | ::Memory::Read16(pad + 2));
     const int8_t x = int8_t(::Memory::Read8(pad + 0x14)), y = int8_t(::Memory::Read8(pad + 0x15));
     if (x < -40) held |= kLeft; else if (x > 40) held |= kRight;
@@ -94,7 +94,7 @@ uint16_t Held() {
         // The keyboard is also controller 1: while a key is down, it is typing.
         int count = 0;
         const bool* keys = SDL_GetKeyboardState(&count);
-        if (keys && std::find(keys, keys + count, true) != keys + count) return g_before;
+        if (keys && std::find(keys, keys + count, true) != keys + count) return before;
     }
     return held;
 }
@@ -216,7 +216,7 @@ void PadFrame() {
         if (::Memory::TryRead32(kWorldState, world) && world >= 0x80000000u && ::Memory::Read32(kMenuPcs + 0x740) == 1 &&
             ::Memory::Read16(world + 0x1C) == 6) EndJourney();       // back at the title
     }
-    const uint16_t held = Held(), down = uint16_t(held & ~g_before);
+    const uint16_t held = Held(0, g_before), down = uint16_t(held & ~g_before);
     g_repeat = held && held == g_before ? g_repeat + 1 : 0;
     const uint16_t repeats = g_repeat > 8 && g_repeat % 2 == 0 ? uint16_t(held & (kUp | kDown | kLeft | kRight)) : 0;
     g_before = held;
@@ -241,13 +241,24 @@ void PadFrame() {
     if (g_leaving) return;
 
     if (MenuOpen()) {
-        MenuInput(uint16_t(down | repeats));
+        static std::array<uint16_t, 4> before{};
+        static std::array<int, 4> same{};
+        std::array<uint16_t, 4> pressed{uint16_t(down | repeats)};
+        const int who = MenuPlayer();
+        for (int i = 1; i < 4; ++i) {
+            const uint16_t now = Held(i, before[size_t(i)]);
+            same[size_t(i)] = now && now == before[size_t(i)] ? same[size_t(i)] + 1 : 0;
+            pressed[size_t(i)] = uint16_t((now & ~before[size_t(i)]) | (i == who && same[size_t(i)] > 8 && same[size_t(i)] % 2 == 0 ? now & (kUp | kDown | kLeft | kRight) : 0));
+            before[size_t(i)] = now;
+        }
+        MenuInput(uint16_t(pressed[0] | pressed[size_t(who)]));             // player 1 can always help out
+        if (who == 0) for (int i = 1; i < 4 && MenuPlayer() == 0; ++i) if (pressed[size_t(i)]) MenuOther(i, pressed[size_t(i)]);
         SilencePads();
         const Choice choice = TakeChoice();
         if (choice == Choice::Local) { g_press = 4; g_leaving = true; }
         if (choice == Choice::SetOut) {
             // Into the game's own "load" path: CalcLoadMenu below brings the caravan's progress.
-            const bool together = CurrentJourney().together;
+            const bool together = CurrentJourney().Players() > 1 || std::getenv("WIICOMPILED_ONLINE_PARTY");
             g_travelling = true;
             g_loaded = false;
             g_following = CurrentJourney().join; g_followed = 0;
@@ -294,7 +305,7 @@ void LoadJourney(CpuContext* ctx) {
     const bool known = j.who.data.size() == kCharsSize + 16;
     if (known) {
         WriteGuest(save + kSaveChars, j.who.data.data(), kCharsSize);
-        WriteGuest(save + kSaveParty, j.who.data.data() + kCharsSize, 16);
+        for (uint32_t i = 0; i < 4; ++i) ::Memory::Write32(save + kSaveParty + i * 4, uint32_t(j.party[i]));
     }
     GameCall(ctx, 0x8001458C, kGame);
     GameCall(ctx, 0x800C2DBC, kCardMan);                         // SetLoadData
@@ -312,7 +323,12 @@ void LoadJourney(CpuContext* ctx) {
             MakeCharacter(ctx, c, i);
             g_newcomers |= 1 << i;
         }
-        for (uint32_t i = 0; i < 4; ++i) ::Memory::Write32(kPartySlots + i * 4, i < party ? i : 0xFFFFFFFFu);
+        for (uint32_t i = 0; i < 4; ++i) ::Memory::Write32(kPartySlots + i * 4, more ? i < party ? i : 0xFFFFFFFFu : uint32_t(j.party[i]));
+    }
+    for (const Character& m : j.who.mates) {                      // made in camp a moment ago
+        if (std::find(j.party.begin(), j.party.end(), m.slot) == j.party.end() || InRecord(j.who.data, m.slot)) continue;
+        MakeCharacter(ctx, m, uint32_t(m.slot));
+        g_newcomers |= 1 << m.slot;
     }
     RT_LOG(RT_TAG_OS) << "online: caravan loaded (" << (fresh ? "new" : "stored") << " progress, " << (known ? "known" : "new")
                       << " character, party slot " << int32_t(::Memory::Read32(kPartySlots)) << ")" << std::endl;
@@ -365,6 +381,7 @@ void KeepProgress(CpuContext* ctx) {
     GameCall(ctx, 0x800C1FF0, kCardMan);                         // EncodeData: exactly undoes it
     j.who.data.assign(data.begin() + kSaveChars, data.begin() + kSaveChars + kCharsSize);
     j.who.data.insert(j.who.data.end(), data.begin() + kSaveParty, data.begin() + kSaveParty + 16);
+    std::erase_if(j.who.mates, [&](const Character& m) { return InRecord(j.who.data, m.slot); });
     const bool kept = SaveCharacter(j.who);
     std::memset(data.data() + kSaveChars, 0, kCharsSize);
     std::memset(data.data() + kSaveParty, 0xFF, 16);

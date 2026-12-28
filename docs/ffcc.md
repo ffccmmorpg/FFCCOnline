@@ -178,6 +178,10 @@ waited for.
 
 **New characters** of a local caravan are made one player after the other, full screen.
 
+**Several players on one PC, online.** In the caravan's camp players 2 to 4 press A on their own controller to come along, and
+B to step back. The first time they make a character; later they return as the one they had, and A once more chooses another.
+Their characters are kept with player 1's. The game's own party screen, "Set Out" on the world map, still works too.
+
 **Dungeon starts.** Everybody presses A when they are ready and can open their menu before that. Dialogue choices addressed
 to a player by name ("BBB, how do you reply?") are answered only by that player's controller; the others cannot move the
 pointer. That is the original game's behaviour.
