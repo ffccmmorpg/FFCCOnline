@@ -392,6 +392,12 @@ using namespace FfccOnline;
 extern "C" void online_windowopen_8009b5fc(CpuContext* ctx) {
     using namespace TalkCode;
     const uint32_t window = ctx->gpr[3], text = ctx->gpr[4];
+    // The prize page takes the level's windows away while the moogle may still have something to say (the page stays open as long as
+    // friends choose). Opening a window that is not there wrote over the console's list of threads, and the game stood still.
+    if (window < 0x80000000u) {
+        RT_LOG(RT_TAG_OS) << "online: no window for a text, left out" << std::endl;
+        return;
+    }
     const int flags = int(ctx->gpr[7]), buttons = int(ctx->gpr[8]), face = int(ctx->gpr[9]), name = int(ctx->gpr[10]);
     if (const uint32_t index = Mem::Read32(window + kIndex); index < uint32_t(kWindowCount)) Closed(g_windows[index]);
     ctx->gpr[7] &= ~0x2000u;                               // a picture of a handheld beside the text

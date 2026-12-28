@@ -97,7 +97,7 @@ def compile_all(kit, work, steps, log, jobs):
     first = [w for w in ours if w.endswith('.obj"')]
     (obj / "link.rsp").write_text("\n".join([*first, *map(quote, order), *[w for w in ours if w not in first]]), encoding="utf8")
     exe = work / "WiiCompiled.exe"
-    run([clang, *facts["link_flags"], "@%s" % (obj / "link.rsp"), "-o", exe], log)
+    run([clang, *facts["link_flags"], "@%s" % (obj / "link.rsp"), "-o", exe.name], log, cwd=work)      # by its name only: the linker stumbles over a % in the folder
     return exe
 
 def main():
