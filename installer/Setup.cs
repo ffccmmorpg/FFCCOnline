@@ -290,7 +290,11 @@ static class Program {
             else if (a == "/servers") { w.Servers = File.ReadAllText(next); ++i; }
         }
         string here = Path.GetDirectoryName(Application.ExecutablePath);
-        if (w.To == "") w.To = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Games\\" + Folder);
+        if (w.To == "") {
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            foreach (char c in home) if (c > 126) { home = Path.GetPathRoot(home); break; }       // see Check
+            w.To = Path.Combine(home, "Games\\" + Folder);
+        }
         // A list beside the setup wins over the one that comes with it, so that it can be passed on with another server.
         if (w.Servers == null && File.Exists(Path.Combine(here, "servers.txt"))) w.Servers = File.ReadAllText(Path.Combine(here, "servers.txt"));
         if (quiet) {

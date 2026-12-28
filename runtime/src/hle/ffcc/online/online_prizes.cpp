@@ -260,6 +260,8 @@ void Choose(CpuContext* ctx) {
             g_line = next->name + " is choosing";
             if (const int at = g_friends[next->pc].pointer; at >= 0 && started && Short(state + kPointer) != at) Mem::Write16(state + kPointer, uint16_t(at));
         } else if (turn < count) g_line = next->name + ", choose your prize!";
+    } else if (inTurn && quiet && turn < count && person) {        // back after a lost line, and the others are through
+        for (const Card& c : g_mine.cards) if (c.slot == int(Mem::Read32(person + kSlot))) g_line = c.name + ", choose your prize!";
     }
 
     std::array<std::array<uint16_t, 2>, 5> pads{};

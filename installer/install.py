@@ -61,7 +61,7 @@ def translate(kit, work, steps, log, jobs):
 def sources(work):
     """The files to compile, by the list the translator leaves for cmake."""
     text = (work / "generated/build_shards/shards.cmake").read_text(encoding="utf8")
-    lists = {m[1]: re.findall(r'"([^"]+)"', m[2]) for m in re.finditer(r"set\((\w+)\s([^)]*)\)", text)}
+    lists = {m[1]: re.findall(r'"([^"]+)"', m[2]) for m in re.finditer(r'set\((\w+)((?:\s+"[^"]*")*)\s*\)', text)}      # a folder may have brackets in its name
     game = lists["MKW_BASE_COMMON_SHARDS"] + lists.get("MKW_BASE_PORTABLE_SENSITIVE_SHARDS", [])
     if not game or not lists.get("MKW_BASE_REGISTRATION_SOURCES"): raise Stop("The translator left no list of files.")
     rest = lists["MKW_BASE_REGISTRATION_SOURCES"] + [str(work / "generated" / n) for n in ("data_sections_init.cpp", "guest_symbol_table.cpp", "data_sections_init_blobs.S")]
