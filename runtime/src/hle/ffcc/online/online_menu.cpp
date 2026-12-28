@@ -1,5 +1,6 @@
 // The online menus: Local / Online -> servers -> this PC's caravans (or the open ones) -> characters -> the caravan's camp.
 #include "../ffcc_smooth.h"
+#include "online_make.h"
 #include "online_menu.h"
 #include "online_draw.h"
 
@@ -76,6 +77,8 @@ struct State {
     int player = 0;                                    // local roster: who is making a character, among whom
     std::vector<Character> others;
     std::function<void(const Character*)> made;
+    int gettingReady = 0;                              // what the caravan was told: the player choosing a character
+    uint16_t making = 0;                               // pressed since the game's own creation screen looked
 
 };
 State g;
@@ -149,7 +152,13 @@ std::vector<Character> Roster() {
 }
 bool Taken(int slot) { return std::find(g_journey.party.begin(), g_journey.party.end(), slot) != g_journey.party.end(); }
 std::vector<Character> Free() { std::vector<Character> all = Roster(); std::erase_if(all, [](const Character& c) { return Taken(c.slot); }); return all; }
-void ComeAlong(int player, int slot) { g_journey.party[size_t(player)] = slot; CampPlayers(g_journey.Players()); g.sound = 11; }
+std::vector<Character> Companions() {              // players 2 to 4 of this PC
+    std::vector<Character> out;
+    for (const Character& c : Roster()) for (size_t i = 1; i < 4; ++i) if (g_journey.party[i] == c.slot) out.push_back(c);
+    return out;
+}
+void TellCamp() { g.gettingReady = MenuPlayer(); CampPlayers(Companions(), g.gettingReady); }
+void ComeAlong(int player, int slot) { g_journey.party[size_t(player)] = slot; TellCamp(); g.sound = 11; }
 
 // ---- steps between the pages
 bool Bundled(const std::string& address) {
@@ -190,7 +199,7 @@ void EnterCharacters(const Caravan& c) {
 void EnterCamp() {
     const std::vector<Character> all = Roster();
     g_journey.party = {all.empty() ? 0 : all.front().slot, -1, -1, -1};
-    CampPlayers(1);
+    TellCamp();
     Go(Page::Camp);
     g.sound = 11;
 }
@@ -345,7 +354,17 @@ void FinishLocal(const Character* c) {
     made(c);
 }
 
+void SaveDraft() {
+    g.draft.uid = RandomHex(16);
+    if (!SaveCharacter(g.draft)) { Say("The character could not be saved to this PC."); return; }
+    g.characters = LoadCharacters();
+    const Character who = g.draft;
+    Back();
+    g.cursor = 0;
+    Join(who, g.password);
+}
 void InputNewCharacter(uint16_t p) {
+    if (!CreatingLocal()) { g.making |= p; return; }   // the game's own screen, online_make.cpp
     Step(g.cursor, 6, p, kUp, kDown);
     if (p & kB) { if (g.made) FinishLocal(nullptr); else Back(); return; }
     int* const values[] = {nullptr, &g.draft.tribe, &g.draft.gender, &g.draft.look, &g.draft.trade};
@@ -365,25 +384,26 @@ void InputNewCharacter(uint16_t p) {
         }
         const Character who = g.draft;
         FinishLocal(&who);
-    } else {
-        g.draft.uid = RandomHex(16);
-        if (!SaveCharacter(g.draft)) { Say("The character could not be saved to this PC."); return; }
-        g.characters = LoadCharacters();
-        const Character who = g.draft;
-        Back();
-        g.cursor = 0;
-        Join(who, g.password);
     }
 }
 
 bool CanJoin() { return !Look().caravan.where.empty(); }
 
+void Depart();
 void InputCamp(uint16_t p) {
     if (!CanJoin()) g.cursor = 0;
     else if (p & (kUp | kDown)) { g.cursor = g.cursor ? 0 : 1; g.sound = 1; return; }
     if (p & kB) { Ask("Leave the caravan's camp?", [] { Leave(); }); return; }
     if (!(p & (kA | kStart))) return;
     g_journey.join = CanJoin() && g.cursor == 0;
+    for (const Member& m : Look().members) {
+        if (!m.online || m.ready <= 0) continue;
+        Ask("Player " + std::to_string(m.ready + 1) + " on " + m.name + "'s PC is still getting ready. Set out without them? They can join you on the way.", Depart);
+        return;
+    }
+    Depart();
+}
+void Depart() {
     WaitFor("Getting the caravan ready...", SetOut(), [](const Result& r) {
         if (r.state != Result::Done) { Say(r.error); return; }
         g_journey.caravan = Look().caravan;
@@ -397,8 +417,14 @@ void InputCamp(uint16_t p) {
     });
 }
 
+int FreeSlot() {
+    const std::vector<Character> all = Roster();
+    int slot = 1;
+    while (slot < int(kRecords) && (InRecord(g_journey.who.data, slot) || std::any_of(all.begin(), all.end(), [&](const Character& o) { return o.slot == slot; }))) ++slot;
+    return slot;
+}
 void MakeCompanion() {
-    if (Roster().size() >= kRecords) { Say("Eight characters belong to " + g_journey.who.name + "'s party already."); return; }
+    if (FreeSlot() >= int(kRecords)) { Say("Eight characters belong to " + g_journey.who.name + "'s party already."); return; }
     Go(Page::NewCharacter);
     g.draft = Character();
     g.others = Roster();
@@ -407,9 +433,7 @@ void MakeCompanion() {
     g.made = [player = g.player](const Character* c) {
         if (!c) return;
         Character who = *c;
-        const std::vector<Character> all = Roster();
-        who.slot = 1;
-        while (std::any_of(all.begin(), all.end(), [&](const Character& o) { return o.slot == who.slot; }) || InRecord(g_journey.who.data, who.slot)) ++who.slot;
+        who.slot = FreeSlot();
         if (who.slot >= int(kRecords)) { Say("There is no room for another character."); return; }
         std::erase_if(g_journey.who.mates, [&](const Character& m) { return m.slot == who.slot; });
         g_journey.who.mates.push_back(who);
@@ -673,16 +697,42 @@ void DrawCamp(Painter& p, const View& v) {
     p.Title(v.caravan.name);
     for (int i = 0; i < 2; ++i) p.Crest(v.caravan.crest, 86, 94, 60);
     p.Text(156, 98, "Year " + std::to_string(v.caravan.year) + (v.caravan.prizes == kShared ? ", shared prizes" : ""), kGold, 0.95f);
-    p.Text(156, 122, v.caravan.out.empty() ? "The caravan is in camp." : v.caravan.party > 1 ? v.caravan.out + " and " + std::to_string(v.caravan.party - 1) + " more are travelling." : v.caravan.out + " is travelling. Set out to join in!", kCream, 0.7f);
-    for (size_t i = 0; i < std::min<size_t>(v.members.size(), 8); ++i) {
-        const Member& m = v.members[i];
-        const float x = i % 2 ? 330.0f : 90.0f, y = 148 + float(i / 2) * 33;
-        p.Face(m.tribe, m.gender, m.look, x, y, 36, m.online ? 1.0f : 0.4f);
-        if (m.out && m.name == v.caravan.out) p.Crown(x + 9, y - 6, 18);
-        p.Text(x + 44, y + 6, m.name, m.online ? kCream : kGrey, 0.85f);
-        p.Text(x + 140, y + 10, (m.out ? "travelling" : m.online ? "in camp" : "away") + (m.online && m.players > 1 ? " (" + std::to_string(m.players) + ")" : std::string()), m.online ? kGold : kGrey, 0.6f);
+    // Everybody has a row, those who share a PC below each other.
+    struct Row { const Member* who; const Member* of; int hidden; };
+    std::vector<Row> rows;
+    std::vector<Member> own;
+    int out = 0;
+    const Character& me = g_journey.who;
+    for (const Character& c : Companions()) own.push_back({c.name, c.tribe, c.gender, c.look, c.trade});
+    bool found = false;
+    for (const Member& m : v.members) {
+        const bool mine = !found && m.online && m.name == me.name && m.tribe == me.tribe && m.gender == me.gender && m.look == me.look && m.trade == me.trade;
+        found = found || mine;
+        const std::vector<Member>& more = mine ? own : m.mates;
+        const size_t shown = !m.online ? 0 : mine ? more.size() : std::min(more.size(), size_t(m.players - 1));
+        if (m.out) out += m.players;
+        rows.push_back({&m, &m, m.online && !mine ? m.players - 1 - int(shown) : 0});
+        for (size_t i = 0; i < shown; ++i) rows.push_back({&more[i], &m, 0});
+        if (m.online && !mine && m.ready > 0) rows.push_back({nullptr, &m, 0});
     }
-    if (v.members.size() > 8) p.Text(440, 98, "and " + std::to_string(v.members.size() - 8) + " more", kGrey, 0.65f);
+    p.Text(156, 122, v.caravan.out.empty() ? "The caravan is in camp." : out > 1 ? v.caravan.out + " and " + std::to_string(out - 1) + " more are travelling." : v.caravan.out + " is travelling. Set out to join in!", kCream, 0.7f);
+    const size_t down = rows.size() > 8 ? 6 : 4;            // rows in each of the two columns
+    const float step = 132 / float(down), face = step + 3, size = down > 4 ? 0.7f : 0.85f;
+    for (size_t i = 0; i < std::min(rows.size(), down * 2); ++i) {
+        const Member& m = *rows[i].of;
+        const float x = i >= down ? 330.0f : 90.0f, y = 148 + float(i % down) * step;
+        if (!rows[i].who) {                                  // still at the creation screen
+            p.Text(x + 44, y + face / 2 - 14 * size, "Player " + std::to_string(m.ready + 1), kGrey, size);
+            p.Text(x + 140, y + face / 2 - 8, "getting ready", kGold, 0.6f);
+            continue;
+        }
+        const Member& who = *rows[i].who;
+        p.Face(who.tribe, who.gender, who.look, x, y, face, m.online ? 1.0f : 0.4f);
+        if (m.out && &who == &m && m.name == v.caravan.out) p.Crown(x + face / 4, y - 6, face / 2);
+        p.Text(x + 44, y + face / 2 - 14 * size, who.name, m.online ? kCream : kGrey, size);
+        p.Text(x + 140, y + face / 2 - 8, (m.out ? "travelling" : m.online ? "in camp" : "away") + (rows[i].hidden > 0 ? " (+" + std::to_string(rows[i].hidden) + ")" : std::string()), m.online ? kGold : kGrey, 0.6f);
+    }
+    if (rows.size() > down * 2) p.Text(440, 98, "and " + std::to_string(rows.size() - down * 2) + " more", kGrey, 0.65f);
     const std::vector<Character> all = Roster();
     for (int i = 0; i < 4; ++i) {                      // who plays on this PC
         const float x = 92 + float(i) * 117;
@@ -770,6 +820,21 @@ bool InRecord(const std::vector<uint8_t>& data, int slot) {
 void StopCreating() { if (g.made) { CloseField(); g = State(); } }
 bool MenuOpen() { return g.page != Page::Closed; }
 bool Typing() { return g_typing; }
+MakeOrder MakeWanted() {
+    MakeOrder o;
+    if (g.page != Page::NewCharacter || CreatingLocal() || g.dialog.open || g.pending) return o;
+    o.wanted = true;
+    if (g.made) { o.slot = FreeSlot(); o.player = g.player; o.others = Roster(); }
+    return o;
+}
+uint16_t TakeMakeButtons() { return std::exchange(g.making, uint16_t(0)); }
+void MakeDone(const Character* c) {
+    if (g.made) FinishLocal(c);
+    else if (!c) Back();
+    else { g.draft = *c; g.draft.slot = 0; SaveDraft(); }
+}
+void TypeName(bool on) { if (!g.field.open) g_typing = on; }
+std::vector<std::pair<int, uint32_t>> TakeKeys() { std::lock_guard lock(g_keyLock); return std::exchange(g_keys, {}); }
 Choice TakeChoice() { return std::exchange(g.choice, Choice::None); }
 Journey& CurrentJourney() { return g_journey; }
 
@@ -780,6 +845,7 @@ void TypeKey(int scancode, uint32_t character) {
 
 void MenuInput(uint16_t pressed) {
     if (!MenuOpen()) return;
+    if (MenuPlayer() != g.gettingReady) TellCamp();
     if (g.pending) {
         const Result r = Poll(g.pending);
         if (r.state == Result::Waiting) return;
@@ -840,7 +906,9 @@ void DrawMenu(CpuContext* ctx) {
     case Page::Versions: DrawVersions(p); break;
     case Page::NewCaravan: DrawNewCaravan(p); break;
     case Page::Characters: DrawCharacters(p); break;
-    case Page::NewCharacter: DrawNewCharacter(p); break;
+    case Page::NewCharacter:
+        if (CreatingLocal()) DrawNewCharacter(p);
+        break;
     case Page::Camp: DrawCamp(p, v); break;
     case Page::Companion: DrawCompanion(p); break;
     }

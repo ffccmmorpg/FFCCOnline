@@ -145,10 +145,11 @@ void Painter::Plaque(float cx, float cy, float w, bool lit, const std::string& t
     Centered(cx, cy - 11, text, lit ? kGold : kCream, 1.1f, lit ? 1.0f : 0.8f);
 }
 
-void Painter::Help(const std::string& text) {
+void Painter::Help(const std::string& text, bool left) {
     Shade(0, 384, 640, 40, 1);
     Image(kArtHelpBar, 0, 384, 640, 40, 0, 0);
     const std::string words = FfccControls::Hint(text);
+    if (left) { Text(44, 394, words, kCream, std::min(0.7f, 0.7f * 410 / std::max(1.0f, Width(words, 0.7f)))); return; }
     Centered(320, 392, words, kCream, std::min(0.85f, 0.85f * 600 / std::max(1.0f, Width(words, 0.85f))));
 }
 

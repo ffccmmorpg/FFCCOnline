@@ -134,6 +134,30 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
         m = [e for e in a.events if e["ev"] == "members"][-1]
         self.assertEqual({x["name"]: (x["n"], x["out"]) for x in m["members"]}, {"Mira": (1, False), "Rolf": (3, False)})
 
+    async def test_everybody_in_camp_is_known_by_name(self):
+        cid, a, b = await self.together()
+        lys = {"name": "Lys", "tribe": 2, "gender": 1, "look": 3}
+        b.tell("at", a="", t=0, p=[], n=2, s=0, w=[lys])
+        await b.ask("status"); await a.ask("status")
+        rows = lambda: {x["name"]: x["mates"] for x in [e for e in a.events if e["ev"] == "members"][-1]["members"]}
+        self.assertEqual(rows(), {"Mira": [], "Rolf": [lys]})
+        for bad in ("x", [1], [dict(lys, name="")], [dict(lys, tribe=9)], [lys] * 4):
+            b.tell("at", a="", t=0, p=[], n=2, s=0, w=bad)
+        b.tell("at", a="", t=0, p=[], n=2, s=0)             # says nothing of them: as before
+        await b.ask("status"); await a.ask("status")
+        self.assertEqual(rows()["Rolf"], [lys])
+        b.tell("at", a="", t=0, p=[], n=1, s=0, w=[])
+        await b.ask("status"); await a.ask("status")
+        self.assertEqual(rows()["Rolf"], [])
+
+    async def test_the_camp_knows_who_is_getting_ready(self):
+        cid, a, b = await self.together()
+        for told, seen in ((2, 2), (0, 0), (3, 3), ("x", 0), (9, 0)):
+            b.tell("at", a="", t=0, p=[], n=1, s=0, w=[], b=told)
+            await b.ask("status"); await a.ask("status")
+            m = [e for e in a.events if e["ev"] == "members"][-1]
+            self.assertEqual({x["name"]: x["b"] for x in m["members"]}, {"Mira": 0, "Rolf": seen})
+
     async def test_the_rule_for_prizes_travels_with_the_caravan(self):
         a, b = await self.peer(), await self.peer()
         for n, copy, rule in ((1, caravan(1), 0), (2, caravan(2, prizes=1), 1)):

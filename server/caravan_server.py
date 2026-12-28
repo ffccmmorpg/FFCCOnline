@@ -30,7 +30,7 @@ MAX_MEMBERS = 64
 MAX_HISTORY = 1000       # stamps of earlier saves in a copy
 HOLD = 600               # seconds a caravan stays here after its last member has gone
 IDLE_SECONDS = 25          # clients ping every 8 s; a silent one must not keep the monsters frozen for its friends
-BUILD = "6"
+BUILD = "7"
 TICK = 0.08
 MAX_AT = 2048             # bytes of one "at"
 HOST_GRACE = 15           # seconds: a leader who comes later than this does not take over an area
@@ -121,6 +121,19 @@ def member(m):
     return out
 
 
+def companions(listed):
+    """The other players on somebody's PC: what the camp shows of them."""
+    if not isinstance(listed, list) or len(listed) > 3:
+        raise Refused("The players are damaged.")
+    out = []
+    for m in listed:
+        m = m if isinstance(m, dict) else {}
+        out.append({"name": text(m.get("name"), 1, 7, "The character's name")})
+        for k, high in (("tribe", 3), ("gender", 1), ("look", 3)):
+            out[-1][k] = number(m.get(k), high, "The character")
+    return out
+
+
 def progress(m):
     """The part of a copy that a save replaces."""
     stamp, history, data = m.get("stamp"), m.get("history"), m.get("data")
@@ -172,6 +185,8 @@ class Client:
         self.saw = ""
         self.size = 1                    # characters on this PC
         self.players = 1                 # the same, on the map too
+        self.mates = []                  # who the others are, from the camp
+        self.ready = 0                   # 1 to 3: that player is still choosing a character
         self.level = 0                   # for how many the level was filled with monsters
 
     def send_text(self, line):
@@ -227,9 +242,9 @@ class Server:
     def members(self, cid):
         here = {c.uid for c in self.online(cid)}
         out = {c.uid for c in self.travelling.get(cid, [])}
-        players = {c.uid: c.players for c in self.online(cid)}
+        players = {c.uid: (c.players, c.mates, c.ready) for c in self.online(cid)}
         return [{"name": m["name"], "tribe": m["tribe"], "gender": m["gender"], "look": m["look"], "trade": m["trade"],
-                 "online": m["uid"] in here, "out": m["uid"] in out, "n": players.get(m["uid"], 1)}
+                 "online": m["uid"] in here, "out": m["uid"] in out, **dict(zip(("n", "mates", "b"), players.get(m["uid"], (1, [], 0))))}
                 for m in sorted(self.caravan(cid)["members"], key=lambda m: (m["uid"] not in here, -m["seen"]))]
 
     def new_progress(self, cid, got, client):
@@ -397,10 +412,21 @@ class Server:
         cid = client.caravan
         if cid is None:
             return None
-        if client not in self.travelling.get(cid, []):      # in camp: how many are ready on this PC
+        changed = False
+        if "w" in m:
+            try:
+                mates = companions(m["w"])
+            except Refused:
+                return None
+            ready = m.get("b") if type(m.get("b")) is int and 0 <= m.get("b") <= 3 else 0
+            changed = (mates, ready) != (client.mates, client.ready)
+            client.mates, client.ready = mates, ready
+        if client not in self.travelling.get(cid, []):      # in camp: who is ready on this PC
             n = m.get("n")
             if type(n) is int and 1 <= n <= 4 and n != client.players:
                 client.players = client.size = n
+                changed = True
+            if changed:
                 self.announce(cid)
             return None
         area, people = m.get("a"), m.get("p")
@@ -413,8 +439,9 @@ class Server:
         players, level = (m.get(k) if type(m.get(k)) is int and 0 <= m.get(k) <= 4 else 0 for k in ("n", "s"))
         if (max(1, players), level) != (client.players, client.level):
             client.players, client.level = max(1, players), level
-            if area and area == client.area:
-                self.announce(cid)
+            changed = changed or bool(area and area == client.area)
+        if changed:
+            self.announce(cid)
         if not area or area != client.area:
             moved = area.split("/")[0] != client.area.split("/")[0]
             client.area, client.since, client.saw = area, time.monotonic(), ""

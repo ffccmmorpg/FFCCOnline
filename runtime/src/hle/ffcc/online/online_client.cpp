@@ -231,9 +231,13 @@ Caravan ReadCaravan(const Json& j) {
 }
 std::vector<Member> ReadMembers(const Json& j) {
     std::vector<Member> out;
-    for (const Json& m : j.Items())
+    for (const Json& m : j.Items()) {
         out.push_back({m["name"].Text(), int(m["tribe"].Int()) & 3, int(m["gender"].Int()) & 1, int(m["look"].Int()) & 3,
-                       int(m["trade"].Int()) & 7, m["online"].True(), m["out"].True(), int(std::clamp<int64_t>(m["n"].Int(1), 1, 4))});
+                       int(m["trade"].Int()) & 7, m["online"].True(), m["out"].True(), int(std::clamp<int64_t>(m["n"].Int(1), 1, 4)), {}});
+        out.back().ready = int(std::clamp<int64_t>(m["b"].Int(), 0, 3));
+        for (const Json& o : m["mates"].Items())
+            if (out.back().mates.size() < 3) out.back().mates.push_back({o["name"].Text(), int(o["tribe"].Int()) & 3, int(o["gender"].Int()) & 1, int(o["look"].Int()) & 3});
+    }
     return out;
 }
 
@@ -374,6 +378,9 @@ struct Session {
     bool out = false;                 // this player is travelling with the caravan
     Json myself;                      // under the lock: the next "at"
     bool myselfNew = false;
+    Json mates;                       // under the lock: the other players on this PC, told once and after coming back
+    int ready = 0;
+    bool matesNew = false;
     Scene scene;                      // under the lock
     std::deque<Json> tells;           // under the lock
     std::vector<Told> told;           // under the lock
@@ -475,6 +482,7 @@ struct Session {
         who = c;
         std::lock_guard g(lock);
         view.joined = true;
+        matesNew = true;
         view.trouble.clear();
         view.caravan = ReadCaravan(reply["caravan"]);
         view.caravan.id = id;
@@ -549,7 +557,7 @@ struct Session {
             for (int i = 0; i < 100 && (got = line.Receive(m, 0)) > 0; ++i) { Heard(); Notice(m); }
             Json at;
             std::deque<Json> send;
-            { std::lock_guard g(lock); if (std::exchange(myselfNew, false)) at = myself; send.swap(tells); }
+            { std::lock_guard g(lock); if (std::exchange(myselfNew, false)) { at = myself; if (std::exchange(matesNew, false)) at.Set("w", mates).Set("b", ready); } send.swap(tells); }
             for (const Json& t : send) if (got >= 0 && !line.Send(Json().Set("op", "tell").Set("m", t))) got = -1;     // first: they belong to where we still are
             if (got >= 0 && at.IsObject() && !line.Send(at)) got = -1;
             if (got < 0) Lost();
@@ -835,7 +843,12 @@ void ShowMyself(const std::string& area, int64_t time, const std::vector<Actor>&
     if (s.scene.area != area && !s.scene.others.empty()) { s.scene.others.clear(); ++s.scene.serial; }
     s.wake.notify_all();
 }
-void CampPlayers(int players) { ShowMyself("", 0, {}, players, 0); }      // travelling with nobody in sight: only the number counts
+void CampPlayers(std::vector<Character> mates, int ready) {
+    Json list = Json::List();
+    for (const Character& c : mates) list.Add(Json().Set("name", c.name).Set("tribe", c.tribe).Set("gender", c.gender).Set("look", c.look));
+    { Session& s = Current(); std::lock_guard g(s.lock); s.mates = std::move(list); s.ready = ready; s.matesNew = true; }
+    ShowMyself("", 0, {}, int(mates.size()) + 1, 0);      // travelling with nobody in sight: only who is here counts
+}
 void Tell(const Json& what) {
     Session& s = Current();
     std::lock_guard g(s.lock);

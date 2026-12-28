@@ -180,7 +180,10 @@ waited for.
 
 **Several players on one PC, online.** In the caravan's camp players 2 to 4 press A on their own controller to come along, and
 B to step back. The first time they make a character; later they return as the one they had, and A once more chooses another.
-Their characters are kept with player 1's. The game's own party screen, "Set Out" on the world map, still works too.
+Their characters are kept with player 1's. The game's own creation screen is used, with
+the character shown while looking through them, and letters can be typed on the keyboard. The camp gives everybody a row and shows
+who is still getting ready; setting out meanwhile asks first. "Set Out" on the world map does not ask again who plays, but going
+back to that page from the map still allows a change. "Bring a Friend" is closed online: characters are managed in the camp.
 
 **Dungeon starts.** Everybody presses A when they are ready and can open their menu before that. Dialogue choices addressed
 to a player by name ("BBB, how do you reply?") are answered only by that player's controller; the others cannot move the

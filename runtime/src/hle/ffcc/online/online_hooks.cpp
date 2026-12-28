@@ -6,6 +6,7 @@
 #include "../ffcc_controls.h"
 #include "../ffcc_menus.h"
 #include "online_map.h"
+#include "online_make.h"
 #include "online_menu.h"
 #include "online_people.h"
 #include "online_prizes.h"
@@ -29,6 +30,8 @@ extern "C" void func_8006A764(CpuContext* ctx);   // CFlatRuntime2::drawLayer
 extern "C" void func_80020494(CpuContext* ctx);   // CPad::Frame
 extern "C" void func_8009631C(CpuContext* ctx);   // CMenuPcs::draw
 extern "C" void func_800FCFB4(CpuContext* ctx);   // CMenuPcs::CalcLoadMenu
+extern "C" void func_800ED94C(CpuContext* ctx);   // CMenuPcs::CalcMainMenuSub: the wheel of the world map's menu
+extern "C" void func_800EEEA0(CpuContext* ctx);   // CMenuPcs::WMChgMenu: from one page to the next
 extern "C" void func_800F7EFC(CpuContext* ctx);   // CMenuPcs::DrawLoadMenu
 extern "C" void func_80100B00(CpuContext* ctx);   // CMenuPcs::CalcDiaryMenu: every page of the world map's menus
 extern "C" void func_8011C9C8(CpuContext* ctx);   // CGPartyObj::CheckGameOver
@@ -50,6 +53,7 @@ bool g_swallow = false;          // after the menu closes, until every button is
 int g_press = 0;                 // frames until the held-back A press goes to the game
 bool g_leaving = false;          // the mode screen is fading out after a choice
 bool g_travelling = false, g_loaded = false;
+bool g_settled = false;          // who plays was decided in camp, and the game has been told
 int g_newcomers = 0;             // party slots whose families the world script has yet to set up
 uint16_t g_before = 0;
 int g_repeat = 0;
@@ -260,7 +264,7 @@ void PadFrame() {
             // Into the game's own "load" path: CalcLoadMenu below brings the caravan's progress.
             const bool together = CurrentJourney().Players() > 1 || std::getenv("WIICOMPILED_ONLINE_PARTY");
             g_travelling = true;
-            g_loaded = false;
+            g_loaded = g_settled = false;
             g_following = CurrentJourney().join; g_followed = 0;
             ::Memory::Write32(ScriptVariable(2010), together ? 1 : 0);
             ::Memory::Write32(ScriptVariable(2011), CurrentJourney().opening ? 0 : 1);     // 0: the game's own new game, opening included
@@ -273,7 +277,8 @@ void PadFrame() {
 }
 
 // ---- the caravan's progress into the game
-void MakeCharacter(CpuContext* ctx, const Character& c, uint32_t slot = 0) {       // CMenuPcs::SetSingMakeChara
+} // namespace
+void MakeCharacter(CpuContext* ctx, const Character& c, uint32_t slot) {       // CMenuPcs::SetSingMakeChara
     const uint32_t work = kCaravanWork + slot * 0xC30;
     const int base = c.gender + c.tribe * 2;
     GameCall(ctx, 0x800A29DC, work);                             // LoadInit
@@ -288,6 +293,12 @@ void MakeCharacter(CpuContext* ctx, const Character& c, uint32_t slot = 0) {    
     GameCall(ctx, 0x800A27B0, work, uint32_t(base), ::Memory::Read32(kCharaRomTable) + uint32_t(base) * 0x1D0, uint32_t(c.look));   // Init
     GameCall(ctx, 0x800A293C, work);                             // LoadFinished
 }
+void PressPads(uint16_t buttons) {                               // CPad::PadInput: held, newly pressed, repeated
+    SilencePads();
+    if (buttons) for (const uint32_t pad : {0x80244140u + 4, 0x80244140u + 4 + 4 * 0x54})
+        for (const uint32_t at : {0u, 4u, 0x10u}) ::Memory::Write16(pad + at, buttons);
+}
+namespace {
 
 void LoadJourney(CpuContext* ctx) {
     Journey& j = CurrentJourney();
@@ -312,7 +323,7 @@ void LoadJourney(CpuContext* ctx) {
     GameCall(ctx, 0x80014540, kGame);                            // LoadFinished
     GameCall(ctx, 0x800C46F8, kCardMan);                         // DestroyMcBuff
     if (!known) {
-        MakeCharacter(ctx, j.who);
+        MakeCharacter(ctx, j.who, 0);
         g_newcomers = 1;
         // For tests: a caravan of several from the start.
         static const char* const more = std::getenv("WIICOMPILED_ONLINE_PARTY");
@@ -474,6 +485,7 @@ extern "C" void online_draw_8009631c(CpuContext* ctx) {
     if (g_travelling && g_loaded && !PrizesOpen()) MapDraw(ctx);
     FfccMenus::Draw(ctx);
     if (CreatingLocal()) DrawMenu(ctx);
+    MakeFrame(ctx);
     DrawNotice(ctx);
     FfccControls::Draw(ctx, ModeScreen() && !MenuOpen());
 }
@@ -555,6 +567,71 @@ extern "C" void online_world_80100b00(CpuContext* ctx) {
     func_80100B00(ctx);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x80100B00, online_world_80100b00, "online_world_80100b00");
+
+std::vector<Character> PartyMates() {                            // players 2 to 4 of this PC, as the game knows them
+    std::vector<Character> out;
+    for (uint32_t i = 1; i < 4; ++i) {
+        const uint32_t slot = ::Memory::Read32(kPartySlots + i * 4), work = kCaravanWork + slot * 0xC30;
+        if (slot >= 8 || !::Memory::Read32(work + 0x3A4)) continue;
+        Character c;
+        for (uint32_t n = 0; n < 7; ++n) if (const char l = char(::Memory::Read8(work + 0x3CA + n))) c.name += l; else break;
+        c.tribe = ::Memory::Read16(work + 0x3E0) & 3; c.gender = ::Memory::Read16(work + 0x3E2) & 1; c.look = ::Memory::Read16(work + 0x3E4) & 3;
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
+// "Manage Friends" moves characters to other memory cards and deletes them; an online character lives in this PC's files.
+extern "C" void online_wheel_800ed94c(CpuContext* ctx) {
+    const uint32_t world = ::Memory::Read32(kWorldState);
+    if (g_travelling && g_loaded && ::Memory::Read16(world + 0x1C) == 0 && ::Memory::Read16(world + 0x10) == 2 && ::Memory::Read16(world + 0x26) == 2) {
+        bool pressed = false;
+        for (const uint32_t pad : {0x80244140u + 4, 0x80244140u + 4 + 4 * 0x54}) {
+            const uint16_t down = ::Memory::Read16(pad + 4);
+            if (!(down & kA)) continue;
+            ::Memory::Write16(pad + 4, uint16_t(down & ~kA));
+            pressed = true;
+        }
+        if (pressed) {
+            const CpuContext saved = *ctx;
+            PlaySound(ctx, 4);
+            *ctx = saved;
+            Notice("Characters are managed in the caravan's camp while you play online.", 4);
+        }
+    }
+    func_800ED94C(ctx);
+}
+REGISTER_NATIVE_FUNCTION_AS(0x800ED94C, online_wheel_800ed94c, "online_wheel_800ed94c");
+
+// The page after "Set Out" asks who plays. The camp has asked that already, so the game goes on at once; whoever comes
+// back to that page from the map can still change it.
+extern "C" void online_page_800eeea0(CpuContext* ctx) {
+    const uint32_t world = ::Memory::Read32(kWorldState), from = ::Memory::Read16(world + 0x1C), request = ::Memory::Read16(world + 0x20);
+    const uint64_t menu = ctx->gpr[3];
+    func_800EEEA0(ctx);
+    if (!g_travelling || !g_loaded || !request) return;
+    uint32_t page = ::Memory::Read16(world + 0x1C);
+    static const bool ask = std::getenv("WIICOMPILED_ONLINE_ASK_PARTY") != nullptr;      // for tests: the game's own page
+    if (!g_settled && !ask && from == 0 && page == 3) {
+        int players = 0;
+        for (uint32_t i = 0; i < 4; ++i) {                       // WmCharaSelectEntry: m_currentSlot, m_confirmed
+            const uint32_t slot = ::Memory::Read32(kPartySlots + i * 4), entry = RosterEntry(i);
+            const bool plays = slot < 8 && ::Memory::Read32(kCaravanWork + slot * 0xC30 + 0x3A4) != 0;
+            if (plays) { ::Memory::Write16(entry + 4, uint16_t(slot)); ++players; }
+            ::Memory::Write8(entry + 0xA, plays);
+        }
+        if (!players) return;
+        ::Memory::Write16(world + 0x20, 1);                      // m_changeRequest: on
+        ctx->gpr[3] = menu;
+        func_800EEEA0(ctx);
+        page = ::Memory::Read16(world + 0x1C);
+        RT_LOG(RT_TAG_OS) << "online: " << players << " from the camp set out" << std::endl;
+    }
+    if (page != 4) return;
+    g_settled = true;
+    if (from == 3 || from == 0) CampPlayers(PartyMates());       // somebody else may play from here on
+}
+REGISTER_NATIVE_FUNCTION_AS(0x800EEEA0, online_page_800eeea0, "online_page_800eeea0");
 
 extern "C" void online_drawload_800f7efc(CpuContext* ctx) {
     func_800F7EFC(ctx);

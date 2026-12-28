@@ -57,7 +57,7 @@ enum Prizes : int { kOneEach = 0, kShared = 1 };
 // Every member's PC keeps a copy of the caravan, its progress included, in UserData/online/caravans.
 std::vector<Caravan> LoadCaravans();        // the ones on this PC, the last played first
 bool DeleteCaravan(const std::string& id);
-struct Member { std::string name; int tribe = 0, gender = 0, look = 0, trade = 0; bool online = false, out = false; int players = 1; };      // players: on that member's PC
+struct Member { std::string name; int tribe = 0, gender = 0, look = 0, trade = 0; bool online = false, out = false; int players = 1; std::vector<Member> mates; int ready = 0; };      // players: on that member's PC; mates: the others there; ready: 1 to 3, a player there is choosing a character
 
 struct View {
     bool connected = false, listed = false, joined = false;
@@ -92,7 +92,7 @@ Pending CreateCaravan(const std::string& name, int crest, int prizes, const std:
 Pending JoinCaravan(const Caravan& caravan, const Character& who, const std::string& password);
 Pending ChooseVersion(bool mine);           // after TwoVersions; the other one is put away in caravans/backup
 Pending SetOut();
-void CampPlayers(int players);                 // how many are ready on this PC
+void CampPlayers(std::vector<Character> mates, int ready = 0);      // who else plays on this PC, and who is still choosing
 void LeaveCaravan();
 // Progress is on this PC's disk when this returns (false: it could not be written), and sent as soon as the connection allows.
 bool StoreProgress(const std::vector<uint8_t>& data, int year);

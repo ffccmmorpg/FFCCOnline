@@ -30,7 +30,7 @@ public:
     void Panel(float x, float y, float w, float h);      // the ornate parchment
     void Window(float x, float y, float w, float h);     // the framed window of the memory card messages
     void Plaque(float cx, float cy, float w, bool lit, const std::string& text);
-    void Help(const std::string& text);
+    void Help(const std::string& text, bool left = false);       // left: there is something at the right
     void Glow(float x, float y, float w, float h);
     void Hand(float x, float y);
     void Face(int tribe, int gender, int look, float x, float y, float size, float alpha = 1);
