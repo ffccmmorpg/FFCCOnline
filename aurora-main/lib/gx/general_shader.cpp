@@ -235,7 +235,7 @@ fn lit(cw: u32, amb: vec4f, mat: vec4f, mask: u32, mv_pos: vec3f, mv_nrm: vec3f)
         let cosine = max(0.0, dot(ldir, light.dir));
         let cos_attn = dot(light.cos_att, vec3f(1.0, cosine, cosine * cosine));
         let dist_attn = dot(light.dist_att, vec3f(1.0, dist, dist2));
-        attn = max(0.0, cos_attn / dist_attn);
+        attn = clamp(max(0.0, cos_attn) / dist_attn, -100000.0, 100000.0);
       } else {
         attn = select(0.0, max(0.0, dot(mv_nrm, light.dir)), dot(mv_nrm, ldir) >= 0.0);
         let powers = vec3f(1.0, attn, attn * attn);
