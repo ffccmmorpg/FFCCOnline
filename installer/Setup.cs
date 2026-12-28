@@ -95,9 +95,18 @@ class Work {
             Python(Path.Combine(kit, "python\\python.exe"), args);
             if (w.Shortcut) Link();
         } finally {
-            for (int i = 0; i < 10 && Directory.Exists(kit); ++i) { try { Directory.Delete(kit, true); } catch (Exception) { Thread.Sleep(300); } }
+            Clear(kit);
+            if (Exe == "") foreach (string left in new string[] { "setup.tmp", "game.unpacking" }) Clear(Path.Combine(w.To, left));
+            if (ours && stopped && Exe == "") {                      // the player changed their mind: as if nothing had been
+                Clear(Path.Combine(w.To, "game"));
+                try { File.Delete(Path.Combine(w.To, "setup.log")); } catch (Exception) { }
+            }
             if (ours && Exe == "") try { Directory.Delete(w.To); } catch (Exception) { }       // only when nothing is in it
         }
+    }
+
+    static void Clear(string folder) {                               // a program that was just stopped may hold a file for a moment
+        for (int i = 0; i < 10 && Directory.Exists(folder); ++i) { try { Directory.Delete(folder, true); } catch (Exception) { Thread.Sleep(300); } }
     }
 
     void Unpack(string to) {
