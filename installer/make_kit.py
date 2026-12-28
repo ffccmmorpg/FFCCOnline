@@ -64,7 +64,8 @@ def main():
     edge = Edge(build)
     print("compiling our own code ...", flush=True)
     ours = [n for n in edge.objects + edge.needs if not pathlib.Path(n).is_absolute() or str(pathlib.Path(n)).lower().startswith(str(build).lower())]
-    subprocess.check_call(["ninja", "-C", str(build), "-j", a.jobs, *ours], stdout=subprocess.DEVNULL if not os.environ.get("CI") else None)
+    done = subprocess.run(["ninja", "-C", str(build), "-j", a.jobs, *ours], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace")
+    if done.returncode: sys.exit(done.stdout[-6000:] + "\ncompiling failed")
 
     # ---- our objects and libraries, by short names
     link, names = [], set()

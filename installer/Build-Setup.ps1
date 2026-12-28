@@ -28,6 +28,10 @@ foreach ($d in Get-ChildItem -LiteralPath $Dependencies -Directory) {
     if ($d.Name -eq 'cppwinrt') { $flags += "-DMKW_CPPWINRT_INCLUDE_DIR=$(& $slash $d.FullName)" }
     elseif (-not $d.Name.StartsWith('.')) { $flags += "-DFETCHCONTENT_SOURCE_DIR_$($d.Name.ToUpperInvariant())=$(& $slash $d.FullName)" }
 }
+if (-not ($flags -match 'MKW_CPPWINRT')) {                      # else those of an installed Windows SDK
+    $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include\*\cppwinrt" -Directory -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1
+    if ($sdk) { $flags += "-DMKW_CPPWINRT_INCLUDE_DIR=$(& $slash $sdk.FullName)" }
+}
 Run cmake @flags
 if (Test-Path -LiteralPath "$Work\kit") { Remove-Item -LiteralPath "$Work\kit" -Recurse -Force }
 Run python "$PSScriptRoot\make_kit.py" "$Work\build" "$Work\kit" --toolchain "$Tools\llvm-mingw" --dotnet $Dotnet --jobs $Jobs

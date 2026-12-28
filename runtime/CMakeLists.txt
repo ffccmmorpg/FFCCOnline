@@ -356,6 +356,23 @@ endif()
 option(FFCC_KIT "Build the parts that do not come from the game, for the installer" OFF)
 
 if(FFCC_KIT)
+    # The one generated header our own code needs; the translator writes the same from the same two lines.
+    file(READ "${CMAKE_CURRENT_LIST_DIR}/../projects/ffcc/recomp.yml" FFCC_PROJECT)
+    foreach(base sda_base sda2_base)
+        if(NOT FFCC_PROJECT MATCHES "${base}: *(0x[0-9A-Fa-f]+)")
+            message(FATAL_ERROR "projects/ffcc/recomp.yml has no ${base}")
+        endif()
+        set(FFCC_${base} "${CMAKE_MATCH_1}")
+    endforeach()
+    file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/kit/generated/RuntimeConfig.h" CONTENT
+"#pragma once
+#include <cstdint>
+namespace RuntimeConfig {
+constexpr uint32_t SDA1_BASE = @FFCC_sda_base@u;
+constexpr uint32_t SDA2_BASE = @FFCC_sda2_base@u;
+}
+" @ONLY)
+    include_directories(BEFORE "${CMAKE_BINARY_DIR}/kit")
     set(MKW_RUNTIME_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}")
     include("${CMAKE_CURRENT_LIST_DIR}/cmake/PublicProducts.cmake")
 elseif(MKW_BUILD_PRODUCTS)
