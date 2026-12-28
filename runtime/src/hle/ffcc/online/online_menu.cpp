@@ -412,7 +412,7 @@ void Depart() {
         g_journey.progress = r.data;
         const auto go = [](bool opening) { g_journey.opening = opening; g.choice = Choice::SetOut; g.sound = 11; };
         if (!r.data.empty() || g_journey.join) { go(false); return; }
-        Ask("A new caravan sets out for the first time. Watch the opening?", [go] { go(true); });
+        Ask("This caravan has no saved progress yet and starts from the beginning. Watch the opening?", [go] { go(true); });
         g.dialog.no = [go] { go(false); };
         g.dialog.choice = 0;
     });
@@ -594,7 +594,7 @@ void DrawCaravans(Painter& p, const View& v) {
         if (!open) if (const auto it = std::find_if(v.caravans.begin(), v.caravans.end(), same); it != v.caravans.end()) { c.online = it->online; c.out = it->out; }
         for (int k = 0; k < 2; ++k) p.Crest(c.crest, 88, y, 42);
         p.Line(140, y + kUpper, c.name, i == g.cursor ? kGold : kCream, 0.95f);
-        p.Line(140, y + kLower, c.members ? "Year " + std::to_string(c.year) + ", " + Count(c.members, "member", "members") + ", " + Ago(c.played) : "Has not set out yet", kCream, 0.7f, 0, 0.85f);
+        p.Line(140, y + kLower, c.unsaved ? "No saved progress yet" : c.members ? "Year " + std::to_string(c.year) + ", " + Count(c.members, "member", "members") + ", " + Ago(c.played) : "Has not set out yet", kCream, 0.7f, 0, 0.85f);
         p.Line(416, y + kUpper, open && mine ? "You are a member" : c.locked ? "Password" : "Open to all", open && mine ? kGold : c.locked ? kGrey : kCream, 0.75f);
         p.Line(416, y + kLower, !c.out.empty() ? c.out + " is travelling" : c.online ? std::to_string(c.online) + " in camp" : "Nobody in camp", c.online ? kGold : kCream, 0.7f);
     }

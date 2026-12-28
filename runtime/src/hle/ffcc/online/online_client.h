@@ -50,6 +50,7 @@ struct Caravan {
     int prizes = 0;                 // kOneEach, kShared
     int64_t played = 0;
     bool locked = false;
+    bool unsaved = false;           // this PC's copy has no progress in it yet
 };
 // The choice at the end of a level. OneEach, as in the original: every prize goes to one player only, and the caravan
 // chooses one after the other. Shared: everybody has the same prizes to choose from.

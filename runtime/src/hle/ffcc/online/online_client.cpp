@@ -263,7 +263,7 @@ Caravan FromCopy(const Json& copy) {
     Caravan c;
     c.id = copy["id"].Text(); c.door = DoorOf(c.id); c.name = copy["name"].Text(); c.crest = int(copy["crest"].Int()) & 3;
     c.prizes = int(copy["prizes"].Int()) & 1;
-    c.members = int(copy["members"].Items().size()); c.year = int(copy["year"].Int(1)); c.played = copy["played"].Int();
+    c.members = int(copy["members"].Items().size()); c.year = int(copy["year"].Int(1)); c.played = copy["played"].Int(); c.unsaved = copy["data"].Text().empty();
     c.locked = !copy["key"].Text().empty();
     return c;
 }

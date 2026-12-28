@@ -2,6 +2,7 @@
 //
 // A caravan's journey uses the game's single-player path. The world's progress comes from the caravan's copy in place
 // of a memory card; the characters come from this PC and never leave it.
+#include "../ffcc_sound_files.h"
 #include "online_draw.h"
 #include "../ffcc_controls.h"
 #include "../ffcc_menus.h"
@@ -104,6 +105,7 @@ uint16_t Held(int player, uint16_t before) {
     return held;
 }
 
+bool g_skipped = false;          // the opening was left early
 bool Opening() { return !g_loaded && SceneName() == "ff44_1"; }
 
 bool g_following = false;
@@ -220,7 +222,11 @@ void PadFrame() {
     const uint16_t repeats = g_repeat > 8 && g_repeat % 2 == 0 ? uint16_t(held & (kUp | kDown | kLeft | kRight)) : 0;
     g_before = held;
 
-    if (Opening() && down & kStart) {                            // what the script does at the end: loadCFlat('ffcc_5')
+    static const int test = std::getenv("WIICOMPILED_SKIP_OPENING") ? std::atoi(std::getenv("WIICOMPILED_SKIP_OPENING")) : 0;     // for tests: in this frame of it
+    static int openingFor = 0;
+    openingFor = Opening() ? openingFor + 1 : 0;
+    if (Opening() && (down & kStart || (test && openingFor == test))) {
+        g_skipped = true;                                        // what the script does at the end: loadCFlat('ffcc_5')
         PutString(kGame + 0xCB30, "ffcc_5", 16);
         ::Memory::Write32(kGame + 0xCB28, 1);
     }
@@ -367,6 +373,7 @@ void SceneChange(CpuContext* ctx, uint32_t name) {
     std::string next;
     for (uint32_t i = 0; i < 15; ++i) { const char c = char(::Memory::Read8(name + i)); if (!c) break; next += c; }
     if (g_travelling && g_loaded) MapLeaving(next);
+    if (next == "ffcc_5" && (std::exchange(g_skipped, false) || (g_travelling && !g_loaded))) FfccSoundFiles::LeaveOpening(ctx);
     if (!g_travelling || g_loaded || next != "ffcc_5") return;
     PutString(name, "world", 16);
     LoadJourney(ctx);
