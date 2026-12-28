@@ -233,7 +233,7 @@ std::vector<Member> ReadMembers(const Json& j) {
     std::vector<Member> out;
     for (const Json& m : j.Items())
         out.push_back({m["name"].Text(), int(m["tribe"].Int()) & 3, int(m["gender"].Int()) & 1, int(m["look"].Int()) & 3,
-                       int(m["trade"].Int()) & 7, m["online"].True(), m["out"].True()});
+                       int(m["trade"].Int()) & 7, m["online"].True(), m["out"].True(), int(std::clamp<int64_t>(m["n"].Int(1), 1, 4))});
     return out;
 }
 
@@ -401,7 +401,9 @@ struct Session {
             return;
         }
         std::lock_guard g(lock);
-        if (m["ev"].Text() == "members") { view.members = ReadMembers(m["members"]); view.caravan = ReadCaravan(m["caravan"]); view.caravan.id = caravanId; }
+        if (m["ev"].Text() == "members") { view.members = ReadMembers(m["members"]); view.levels.clear();
+            for (const Json& l : m["levels"].Items()) if (const std::vector<Json>& v = l.Items(); v.size() >= 2) view.levels[v[0].Text()] = int(std::clamp<int64_t>(v[1].Int(), 1, 4));
+            view.caravan = ReadCaravan(m["caravan"]); view.caravan.id = caravanId; }
         if (m["ev"].Text() == "seen") {
             scene.area = m["a"].Text(); scene.me = m["me"].Text(); scene.host = m["host"].Text(); scene.caravan = door;
             scene.hostName = m["hn"].Text(); scene.friends = int(m["n"].Int(1));
@@ -814,13 +816,13 @@ Pending SetOut() {
         r.state = Result::Done;
     });
 }
-void ShowMyself(const std::string& area, int64_t time, const std::vector<Actor>& actors) {
+void ShowMyself(const std::string& area, int64_t time, const std::vector<Actor>& actors, int players, int level) {
     Json people = Json::List();
     for (const Actor& a : actors) people.Add(WriteActor(a));
     Session& s = Current();
     std::lock_guard g(s.lock);
     if (!s.view.connected) return;
-    s.myself = Json().Set("op", "at").Set("a", area).Set("t", time).Set("p", people);
+    s.myself = Json().Set("op", "at").Set("a", area).Set("t", time).Set("p", people).Set("n", players).Set("s", level);
     s.myselfNew = true;
     if (s.scene.area != area && !s.scene.others.empty()) { s.scene.others.clear(); ++s.scene.serial; }
     s.wake.notify_all();

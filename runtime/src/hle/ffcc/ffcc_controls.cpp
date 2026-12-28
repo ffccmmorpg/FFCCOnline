@@ -4,13 +4,17 @@
 
 #include "hle_stubs.h"
 
+#include <SDL3/SDL_error.h>
 #include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_joystick.h>
 #include <SDL3/SDL_keyboard.h>
 #include <dolphin/pad.h>
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstdlib>
+#include <utility>
 #include <vector>
 
 #if defined(RECOMP_PROJECT_FFCC)
@@ -148,7 +152,26 @@ std::string Holding(uint32_t port) {
 
 namespace FfccControls {
 
+// For tests without a controller at hand: WIICOMPILED_TEST_GAMEPAD=<maker> <model>, both hexadecimal.
+void PretendGamepad() {
+    static bool done = false;
+    if (std::exchange(done, true)) return;
+    const char* const ids = std::getenv("WIICOMPILED_TEST_GAMEPAD");
+    unsigned vendor = 0, product = 0;
+    if (!ids || std::sscanf(ids, "%x %x", &vendor, &product) != 2) return;
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.vendor_id = Uint16(vendor);
+    desc.product_id = Uint16(product);
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.name = "Test gamepad";
+    if (!SDL_AttachVirtualJoystick(&desc)) std::fprintf(stderr, "test gamepad: %s\n", SDL_GetError());
+}
+
 void Watch() {
+    PretendGamepad();
     int count = 0;
     const bool* const keys = SDL_GetKeyboardState(&count);
     const bool focus = SDL_GetKeyboardFocus() != nullptr;
@@ -220,7 +243,7 @@ void Draw(CpuContext* ctx, bool invite) {
     };
     std::vector<uint32_t> ports;
     for (uint32_t i = 0; i < kPorts; ++i) if (FfccPadConnected(i)) ports.push_back(i);
-    p.Shade(0, 0, 640, 448, 0.8f);
+    p.Shade(0, 0, 640, 448, 0.93f);
     p.Centered(320, 34, "Controls", kGold, 1.1f);
     const float left = 278, width = (616 - left) / float(ports.size()), size = ports.size() > 2 ? 0.5f : 0.65f;
     const auto fit = [&](float x, float y, const std::string& s, int tint) { p.Centered(x, y, s, tint, std::min(size, size * (width - 8) / std::max(1.0f, p.Width(s, size)))); };

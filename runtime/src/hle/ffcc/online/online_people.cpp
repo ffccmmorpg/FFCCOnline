@@ -6,6 +6,7 @@
 
 #include "online_client.h"
 #include "online_monsters.h"
+#include "online_scale.h"
 #include "online_share.h"
 #include "online_draw.h"
 
@@ -450,8 +451,8 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
     if (scene == "world") {
         static const std::string map = "world/0";
         g_shown = true;
-        if (g_area != map) { PeopleGone(ctx); g_area = map; ShowMyself(map, g_time, {}); RT_LOG(RT_TAG_OS) << "online: scene " << map << std::endl; }
-        else if (g_time % 25 == 0) ShowMyself(map, g_time, {});
+        if (g_area != map) { PeopleGone(ctx); g_area = map; ShowMyself(map, g_time, {}, LocalPlayers(), LevelPlayers()); RT_LOG(RT_TAG_OS) << "online: scene " << map << std::endl; }
+        else if (g_time % 25 == 0) ShowMyself(map, g_time, {}, LocalPlayers(), LevelPlayers());
         const Scene around = Around();
         if (around.area == map && around.friends < 2) TalkApart();
         MapFrame(ctx, around, map, true);
@@ -459,18 +460,19 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
     }
     if (area.empty()) {
         if (!g_area.empty()) PeopleGone(ctx);
-        if (std::exchange(g_shown, false)) { ShowMyself("", g_time, {}); MapAway(scene); }
+        if (std::exchange(g_shown, false)) { ShowMyself("", g_time, {}, LocalPlayers(), LevelPlayers()); MapAway(scene); }
         return;
     }
     g_shown = true;
     if (area != g_area && !g_area.empty()) PeopleGone(ctx);            // its last news go out before we do
-    if (area != g_area || g_time % 2 == 0) ShowMyself(area, g_time, mine);
+    if (area != g_area || g_time % 2 == 0) ShowMyself(area, g_time, mine, int(mine.size()), LevelPlayers());
     if (area != g_area) { RT_LOG(RT_TAG_OS) << "online: scene " << area << std::endl; PeopleGone(ctx); g_area = area; g_serial = 0; return; }
 
     const Scene around = Around();
     if (around.area == area && around.serial != g_serial) { g_serial = around.serial; Meet(around); }
     if (around.area == area) Spread(around, mine);
     MapFrame(ctx, around, area, false);
+    ScaleFrame(around, area, int(mine.size()));
     MonstersFrame(ctx, around, area);
 
     // Our calls run in the middle of the game's own frame: leave no trace in its registers.
@@ -513,7 +515,7 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
 
 void PeopleWaiting() {
     if (g_area.empty() || g_area.rfind("world/", 0) == 0) return;
-    if (++g_time % 2 == 0) if (const std::vector<Actor> mine = MyParty(); !mine.empty()) ShowMyself(g_area, g_time, mine);
+    if (++g_time % 2 == 0) if (const std::vector<Actor> mine = MyParty(); !mine.empty()) ShowMyself(g_area, g_time, mine, int(mine.size()), LevelPlayers());
 }
 
 uint32_t g_poseBlocks = 0;             // used this game frame

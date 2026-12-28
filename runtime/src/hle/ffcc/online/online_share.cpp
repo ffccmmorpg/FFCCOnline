@@ -894,6 +894,15 @@ void ShareTest(CpuContext* ctx) {
             RT_LOG(RT_TAG_OS) << "test:   near " << ClassName(int16_t(Mem::Read16(o + kClass))) << " " << GetF(o + kAt) << " " << GetF(o + kAt + 4) << " " << GetF(o + kAt + 8) << " turn " << GetF(o + kTurnAt) << std::endl; });
         if (what == "shown" && in >> n) Mem::Write32(kFlat + 0x12A0, uint32_t(n));       // 2 a scene, 31 play
         if (what == "window" && in >> n) Call(ctx, 0x8009B5FC, {Mem::Read32(0x802EA1C0u + 0x10C + 9 * 4), Mem::Read32(kGameAt + 0xE1E0 + uint32_t(n) * 4), 320, 224, 168, 15, 0xFFFFFFFFu, 0xFFFFFFFFu});
+        if (what == "dead") {                   // which monsters are remembered as dead, and which stand
+            std::ostringstream line;
+            for (uint32_t i = 0; i < 9; ++i) line << std::hex << Mem::Read32(0x80299F60u + 0x12F0 + i * 8) << ':' << Mem::Read32(0x80299F60u + 0x12F4 + i * 8) << ' ';
+            line << std::dec << "part " << int16_t(Mem::Read16(kGameAt + 8 + 0x13CE)) << " alive";
+            for (uint32_t i = 0; i < 64; ++i) if (const uint32_t o = Mem::Read32(kMonsters + i * 4); Valid(o) && Alive(o) && Mem::Read16(Mem::Read32(o + kWorkOf) + 0x1C)) line << ' ' << i << '=' << Mem::Read16(Mem::Read32(o + kWorkOf) + 0x1C) << '/' << Mem::Read16(Mem::Read32(o + kWorkOf) + 0x1A);
+            RT_LOG(RT_TAG_OS) << "test:   dead " << line.str() << std::endl;
+        }
+        if (what == "revive") Call(ctx, 0x80069D20, {kFlat, 0xFFFFFFFFu});              // CFlatRuntime2::resetSpawnBit: as the scripts do after a level
+        if (what == "exit" && in >> n) { if (n >= 0) Leave(n, ""); else EveryObject([&](uint32_t o) { if (int16_t(Mem::Read16(o + kClass)) == ClassNumber("MapJump")) RT_LOG(RT_TAG_OS) << "test:   exit " << int32_t(Mem::Read32(Var(o, 0))) << " at " << GetF(o + kAt) << " " << GetF(o + kAt + 8) << std::endl; }); }
         if (what == "by") {                     // by <class> <gap>: in front of somebody, looking at them
             std::string name; in >> name >> x;
             bool done = false;

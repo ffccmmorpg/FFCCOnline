@@ -49,11 +49,16 @@ The server only passes on what the games tell it; it does not run the game itsel
 where its characters are and what they do, and hears about everyone else in the same area:
 
 - `at`: the area and up to four characters (one per player on that PC). The answer, `seen`, lists the people there, and which
-  game should look after monsters that two games claim.
+  game should look after monsters that two games claim. It also says how many play on that PC and for how many the level was
+  filled with monsters; `members` passes that on, so that whoever comes later places the same ones.
 - `tell`: something that happened (a hit, a fallen monster, helping a friend up), passed on as `told` to the travellers of the
   same caravan in the same area. Strangers see each other but never affect each other.
   At most 16 characters see each other in one place; when more come, they are split into groups. The members of a caravan
   always end up in the same group, and at most 16 can be out with one caravan.
+
+Enemies are for everybody who travels with the caravan, four at most, as in the original with that many players: more of them,
+with more health. Their health follows when somebody joins or leaves in the middle of a level, and wounds stay in proportion;
+their number stays as it was when the level was entered.
 
 At the end of a level the caravan chooses its prizes. All PCs show the same ones: up to four artifacts that somebody found, and
 the boss's rewards, which depend on everybody's score. Whoever creates a caravan picks the rule:

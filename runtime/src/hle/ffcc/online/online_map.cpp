@@ -1,4 +1,5 @@
 #include "online_map.h"
+#include "online_monsters.h"
 #include "online_level.h"
 
 #include "online_draw.h"
@@ -229,6 +230,7 @@ bool TakeTravel(std::string& scene) {
     for (size_t i = 0; i < std::size(kCarry) && i < g_carried.size(); ++i) Mem::Write32(ScriptGlobal(kCarry[i]), uint32_t(g_carried[i]));
     scene = g_next;
     g_goAt = 0;
+    if (!g_world && scene.substr(0, scene.find('_')) != g_area.substr(0, g_area.find_first_of("_/"))) ForgetLevel();
     RT_LOG(RT_TAG_OS) << "online: going to " << scene << " with the caravan" << std::endl;
     return true;
 }

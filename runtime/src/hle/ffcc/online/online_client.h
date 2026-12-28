@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -54,13 +55,14 @@ enum Prizes : int { kOneEach = 0, kShared = 1 };
 // Every member's PC keeps a copy of the caravan, its progress included, in UserData/online/caravans.
 std::vector<Caravan> LoadCaravans();        // the ones on this PC, the last played first
 bool DeleteCaravan(const std::string& id);
-struct Member { std::string name; int tribe = 0, gender = 0, look = 0, trade = 0; bool online = false, out = false; };
+struct Member { std::string name; int tribe = 0, gender = 0, look = 0, trade = 0; bool online = false, out = false; int players = 1; };
 
 struct View {
     bool connected = false, listed = false, joined = false;
     std::vector<Caravan> caravans;
     Caravan caravan;                // the joined one
     std::vector<Member> members;
+    std::map<std::string, int> levels;      // where friends are, and for how many that level was filled with monsters
     int unsent = 0;                 // progress waiting for the connection
     int stored = 0;                 // how often the server has taken progress in
     std::string trouble;            // why progress was refused
@@ -113,7 +115,7 @@ struct Scene {
     uint64_t serial = 0;                    // grows with every update from the server
     std::vector<Traveller> others;
 };
-void ShowMyself(const std::string& area, int64_t time, const std::vector<Actor>& actors);   // empty area: nowhere
+void ShowMyself(const std::string& area, int64_t time, const std::vector<Actor>& actors, int players, int level);   // players: on this PC; level: see online_scale.h; empty area: nowhere
 Scene Around();
 // Things that happen, for the members of this caravan in the same scene.
 class Json;

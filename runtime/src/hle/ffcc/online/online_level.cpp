@@ -1,4 +1,5 @@
 #include "online_level.h"
+#include "online_monsters.h"
 
 #include "online_draw.h"
 #include "online_json.h"
@@ -366,6 +367,8 @@ int LevelDice(int below) {
     return int((h >> 8) % uint32_t(below));
 }
 
+void LevelForget() { for (int i = 0; i < 8; ++i) LevelCode::SetStage(i, 0); }
+
 void LevelGone() {
     using namespace LevelCode;
     g_scene.clear(); g_classes.clear(); g_on.clear(); g_said.clear(); g_friends.clear(); g_fired.clear(); g_rides.clear(); g_was.clear();
@@ -376,7 +379,7 @@ void LevelGone() {
 void LevelHear(CpuContext* ctx, const Told& told) {
     using namespace LevelCode;
     const Json& m = (*told.what)["lv"];
-    if (!g_shared || (m["n"].Int() == 0 && m["t"].Items().empty() && m["r"].Items().empty() && m["v"].Items().empty() && m["s"].Items().empty() && m["g"].Int() == 0 && m["q"].Items().empty())) return;
+    if (!g_shared || LevelEnding() || (m["n"].Int() == 0 && m["t"].Items().empty() && m["r"].Items().empty() && m["v"].Items().empty() && m["s"].Items().empty() && m["g"].Int() == 0 && m["q"].Items().empty())) return;
     Friend& f = g_friends[told.from];
     if (m["n"].Int() > 0) {
         f.on.clear(); f.heard = g_now; f.alive = int(std::clamp<int64_t>(m["n"].Int() - 1, 0, 4));
@@ -401,6 +404,7 @@ void LevelHear(CpuContext* ctx, const Told& told) {
 void LevelFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     using namespace LevelCode;
     ++g_now;
+    if (LevelEnding()) return;
     if (!g_shared) {
         const std::string scene = SceneName(), thrown = g_diceScene;
         LevelGone();

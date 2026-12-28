@@ -28,6 +28,7 @@
 extern "C" void func_8011A290(CpuContext* ctx);   // CGMonObj::onFramePreCalc: where a monster decides
 extern "C" void func_80127838(CpuContext* ctx);   // CGPrgObj::changeStat(state, subState, arg)
 extern "C" void func_8010F5BC(CpuContext* ctx);   // CGCharaObj::addHp(delta, source)
+extern "C" void func_80069D20(CpuContext* ctx);   // CFlatRuntime2::resetSpawnBit(part): the dead may come back
 extern "C" void func_801105D0(CpuContext* ctx);   // CGCharaObj::setSta(status, frames)
 
 namespace FfccOnline {
@@ -55,7 +56,7 @@ struct Monster {
     float sentX = 0, sentZ = 0;
 };
 Monster g_monsters[kCount];
-int g_now = 0, g_entered = 0;
+int g_now = 0, g_entered = 0, g_endAt = -1000;
 bool g_shared = false;              // somebody of the caravan is here too
 bool g_replaying = false;           // what happens now was told by somebody else
 std::string g_where;
@@ -132,7 +133,7 @@ uint64_t Dead() {
 void KeepDead(CpuContext* ctx, uint64_t theirs) {
     const int part = int16_t(Mem::Read16(kDungeonPart));
     const uint64_t mine = Dead();
-    if (part < 0 || part >= 9 || (theirs & ~mine) == 0) return;
+    if (LevelEnding() || part < 0 || part >= 9 || (theirs & ~mine) == 0) return;
     for (int i = 0; i < kCount; ++i) {
         if (!((theirs & ~mine) >> i & 1)) continue;
         const uint32_t object = Object(i);
@@ -232,7 +233,7 @@ void Decide(CpuContext* ctx, const Scene& around) {
     const uint64_t dead = Dead();
     static uint64_t toldDead = 0;
     static int toldAt = 0;
-    const bool tellDead = dead && (dead != toldDead || g_now - toldAt > 50 || g_now < toldAt);
+    const bool tellDead = dead && !LevelEnding() && (dead != toldDead || g_now - toldAt > 50 || g_now < toldAt);
     if (!count && !g_eventCount && !tellDead) return;
     Json m;
     m.Set("a", g_where).Set("o", std::move(rows)).Set("e", std::exchange(g_events, Json::List()));
@@ -306,6 +307,14 @@ int MonsterSlot(int64_t name) {
         if (twin ? gap < kSame && twin-- == 0 : gap < best) { found = i; best = gap; }
     }
     return found;
+}
+
+bool LevelEnding() { return MonsterCode::g_now - MonsterCode::g_endAt < 100; }
+void ForgetLevel() {
+    using namespace MonsterCode;
+    for (uint32_t i = 0; i < 9 * 8; i += 4) Mem::Write32(kSpawnBits + i, 0);
+    LevelForget();
+    g_endAt = g_now;
 }
 
 void MonstersGone() {
@@ -419,5 +428,11 @@ extern "C" void online_setsta_801105d0(CpuContext* ctx) {
     func_801105D0(ctx);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x801105D0, online_setsta_801105d0, "online_setsta_801105d0");
+
+extern "C" void online_revive_80069d20(CpuContext* ctx) {
+    if (int32_t(ctx->gpr[4]) == -1) MonsterCode::g_endAt = MonsterCode::g_now;
+    func_80069D20(ctx);
+}
+REGISTER_NATIVE_FUNCTION_AS(0x80069D20, online_revive_80069d20, "online_revive_80069d20");
 
 #endif // RECOMP_PROJECT_FFCC

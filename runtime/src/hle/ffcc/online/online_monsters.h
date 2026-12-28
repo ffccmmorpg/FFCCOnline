@@ -16,5 +16,9 @@ void MonstersGone();
 // from PC to PC; where they stood at first does not.
 int64_t MonsterName(int slot);
 int MonsterSlot(int64_t name);      // -1: there is none here
+// Before the caravan leaves a level, its script lets the dead come back and puts gates and switches back. From then on
+// nothing about them is told or believed, or the next visit would begin with a friend's memory of this one.
+bool LevelEnding();
+void ForgetLevel();                 // the same for whoever is taken along without that script
 
 } // namespace FfccOnline

@@ -12,6 +12,7 @@ namespace FfccOnline {
 void LevelHear(CpuContext* ctx, const Told& told);
 void LevelFrame(CpuContext* ctx, const Scene& around, const std::string& area);
 void LevelGone();
+void LevelForget();                 // gates and switches as if nobody had been here
 int LevelDice(int below);           // what a throw has to come to, the same on every PC; -1: any
 
 } // namespace FfccOnline

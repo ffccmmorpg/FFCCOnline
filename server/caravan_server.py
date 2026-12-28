@@ -30,7 +30,7 @@ MAX_MEMBERS = 64
 MAX_HISTORY = 1000       # stamps of earlier saves in a copy
 HOLD = 600               # seconds a caravan stays here after its last member has gone
 IDLE_SECONDS = 25          # clients ping every 8 s; a silent one must not keep the monsters frozen for its friends
-BUILD = "5"
+BUILD = "6"
 TICK = 0.08
 MAX_AT = 2048             # bytes of one "at"
 HOST_GRACE = 15           # seconds: a leader who comes later than this does not take over an area
@@ -171,6 +171,8 @@ class Client:
         self.at = ""                     # this player's entry in "seen", ready to send
         self.saw = ""
         self.size = 1                    # characters on this PC
+        self.players = 1                 # the same, on the map too
+        self.level = 0                   # for how many the level was filled with monsters
 
     def send_text(self, line):
         # Positions are worthless once late: skip them for a client that cannot keep up.
@@ -224,9 +226,9 @@ class Server:
 
     def members(self, cid):
         here = {c.uid for c in self.online(cid)}
-        out = {c.uid for c in self.travelling.get(cid, [])}
+        out = {c.uid: c.players for c in self.travelling.get(cid, [])}
         return [{"name": m["name"], "tribe": m["tribe"], "gender": m["gender"], "look": m["look"], "trade": m["trade"],
-                 "online": m["uid"] in here, "out": m["uid"] in out}
+                 "online": m["uid"] in here, "out": m["uid"] in out, "n": out.get(m["uid"], 1)}
                 for m in sorted(self.caravan(cid)["members"], key=lambda m: (m["uid"] not in here, -m["seen"]))]
 
     def new_progress(self, cid, got, client):
@@ -238,7 +240,11 @@ class Server:
         self.announce(cid)
 
     def announce(self, cid):
-        message = {"ev": "members", "members": self.members(cid), "caravan": self.summary(cid)}
+        levels = {}
+        for c in sorted(self.travelling.get(cid, []), key=lambda c: c.since):
+            if c.area and c.level and not on_map(c.area):
+                levels.setdefault(c.area.split("/")[0], c.level)
+        message = {"ev": "members", "members": self.members(cid), "caravan": self.summary(cid), "levels": list(levels.items())}
         for c in self.online(cid):
             c.send(message)
 
@@ -396,12 +402,18 @@ class Server:
         if type(m.get("t")) is not int or not passable(m["t"]) or not passable(people):
             return None
         people = people[:max(1, CROWD - sum(c.size for c in self.travelling[cid] if c is not client))]
+        # How many play on this PC, and for how many the level was filled with monsters: whoever comes later needs the same.
+        players, level = (m.get(k) if type(m.get(k)) is int and 0 <= m.get(k) <= 4 else 0 for k in ("n", "s"))
+        if (max(1, players), level) != (client.players, client.level):
+            client.players, client.level = max(1, players), level
+            if area and area == client.area:
+                self.announce(cid)
         if not area or area != client.area:
             moved = area.split("/")[0] != client.area.split("/")[0]
             client.area, client.since, client.saw = area, time.monotonic(), ""
             if moved:                      # friends in camp can follow
                 self.announce(cid)
-        client.size = max(1, len(people))
+        client.size = max(1, len(people), client.players)
         entry = json.dumps({"id": client.id, "c": cid, "t": m.get("t"), "p": people}, separators=(",", ":"))
         client.at = entry if area and people and len(entry) <= MAX_AT else ""
         return None

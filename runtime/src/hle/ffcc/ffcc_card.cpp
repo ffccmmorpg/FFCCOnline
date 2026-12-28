@@ -44,9 +44,8 @@ namespace {
     fs::path GetMemcardDir() {
         const fs::path online = FfccOnlineCardFolder();
         fs::path p = online.empty() ? RuntimeConfigFile::ApplicationDataDirectory() / "memcard_a" : online;
-        if (!fs::exists(p)) {
-            fs::create_directories(p);
-        }
+        std::error_code ec;                                    // no folder: opening finds nothing and saving fails, and the game says so
+        fs::create_directories(p, ec);
         return p;
     }
 
@@ -90,8 +89,9 @@ namespace {
     std::vector<FileEntry> GetFiles() {
         std::vector<FileEntry> files;
         fs::path dir = GetMemcardDir();
-        if (!fs::exists(dir)) return files;
-        for (auto& p : fs::directory_iterator(dir)) {
+        std::error_code ec;
+        for (fs::directory_iterator at(dir, ec), end; !ec && at != end; at.increment(ec)) {
+            const fs::directory_entry& p = *at;
             if (p.path().extension() == ".stat") {
                 FileEntry e;
                 e.safeName = p.path().stem().string();
@@ -310,9 +310,11 @@ namespace {
         fs::path binPath = dir / (safeName + ".bin");
         fs::path statPath = dir / (safeName + ".stat");
         
-        if (fs::exists(binPath) || fs::exists(statPath)) {
-            if (fs::exists(binPath)) fs::remove(binPath);
-            if (fs::exists(statPath)) fs::remove(statPath);
+        std::error_code ec;
+        if (fs::exists(binPath, ec) || fs::exists(statPath, ec)) {
+            fs::remove(statPath, ec);                          // this one makes it a file
+            if (!ec) { std::error_code rest; fs::remove(binPath, rest); }
+            if (ec) { SetResult(chan, CARD_RESULT_IOERROR); return CARD_RESULT_IOERROR; }
             SetResult(chan, CARD_RESULT_READY);
             return CARD_RESULT_READY;
         }
@@ -323,11 +325,11 @@ namespace {
     int32_t DoFormat(uint32_t chan) {
         if (chan != 0) return CARD_RESULT_NOCARD;
         fs::path dir = GetMemcardDir();
-        if (fs::exists(dir)) {
-            for (auto& p : fs::directory_iterator(dir)) {
-                fs::remove(p.path());
-            }
-        }
+        std::error_code ec;
+        std::vector<fs::path> old;
+        for (fs::directory_iterator at(dir, ec), end; !ec && at != end; at.increment(ec)) old.push_back(at->path());
+        for (const fs::path& p : old) if (!ec) fs::remove(p, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory) { SetResult(chan, CARD_RESULT_IOERROR); return CARD_RESULT_IOERROR; }
         SetResult(chan, CARD_RESULT_READY);
         return CARD_RESULT_READY;
     }
