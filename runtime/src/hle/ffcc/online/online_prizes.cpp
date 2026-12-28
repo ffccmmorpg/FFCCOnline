@@ -363,6 +363,8 @@ void PrizesFrame(CpuContext* ctx, const Scene& around, const std::string& area) 
     ++g_now;
     g_area = area;
     const int stage = Short(kStage);
+    // Ours is over, a friend still chooses: he may have missed what we took while he was gone, and would wait for us.
+    if (g_over && g_together && g_now - g_toldAt > 25 && std::any_of(g_friends.begin(), g_friends.end(), [](const auto& f) { return f.second.ring; })) Say();
     if (g_over || stage < 0 || stage >= 15) return;
     if (!g_ring && g_now % 25 == 0) {
         std::vector<Card> cards = MyCards();
@@ -451,7 +453,7 @@ extern "C" void online_destroybonus_8013d410(CpuContext* ctx) {
     using namespace PrizeCode;
     func_8013D410(ctx);
     if (!g_ring) return;
-    g_ring = false;
+    g_ring = g_mine.ring = false;
     g_over = true;                                                 // nothing more to tell until the next level
     g_line.clear();
 }
