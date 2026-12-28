@@ -203,3 +203,7 @@ pointer. That is the original game's behaviour.
 
 AI assistance: the port was developed with Anthropic's Claude (Claude Code); every change was
 verified against the game's behaviour or the decompilation.
+**Shaders** are built by each player's own game when it starts: in the background, about ten seconds the first time and half a
+second after that. Until one is ready, or when a combination turns up that nobody has seen before, one general shader draws in
+its place with the same result (`WIICOMPILED_SHADERS=general` uses it for everything).
+

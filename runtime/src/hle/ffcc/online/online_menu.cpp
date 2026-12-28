@@ -876,7 +876,7 @@ void DrawMenu(CpuContext* ctx) {
         p.Window(150, 172, 340, 96);
         const int frame = int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count() / 90 % 8);
         p.Image(kArtCrystal, 172, 196, 32, 48, float(frame * 32), 0);
-        p.Text(212, 209, g.busy, kCream, 0.8f);
+        p.Line(212, 220, g.busy, kCream, 0.8f);
     }
 }
 
