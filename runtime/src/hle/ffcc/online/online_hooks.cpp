@@ -3,6 +3,7 @@
 // A caravan's journey uses the game's single-player path. The world's progress comes from the caravan's copy in place
 // of a memory card; the characters come from this PC and never leave it.
 #include "../ffcc_sound_files.h"
+#include "online_skip.h"
 #include "online_draw.h"
 #include "../ffcc_controls.h"
 #include "../ffcc_menus.h"
@@ -120,6 +121,7 @@ void EndJourney() {
 }
 
 void Load(const std::string& scene) {
+    if (scene == "world" && SceneName() == scene) return;        // the map does not survive being loaded over itself
     PutString(kGame + 0xCB30, scene, 16);
     ::Memory::Write32(kGame + 0xCB28, 1);
 }
@@ -509,6 +511,7 @@ extern "C" void online_draw_8009631c(CpuContext* ctx) {
     SlotsFrame(ctx);
     MakeFrame(ctx);
     DrawNotice(ctx);
+    SkipDraw(ctx);
     FfccControls::Draw(ctx, ModeScreen() && !MenuOpen());
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8009631C, online_draw_8009631c, "online_draw_8009631c");
@@ -524,9 +527,11 @@ extern "C" void online_pad_80020494(CpuContext* ctx) {
         alone = false;
         menus &= std::any_of(t.actors.begin(), t.actors.end(), [](const Actor& a) { return a.menu; });
     }
+    SkipPads(g_travelling && g_loaded);
     FfccMenus::Frame(ctx, menus, alone);
     if (FfccMenus::Paused() && g_travelling && g_loaded) PeopleWaiting();
     PadFrame();
+    SkipPress();
 }
 REGISTER_NATIVE_FUNCTION_AS(0x80020494, online_pad_80020494, "online_pad_80020494");
 

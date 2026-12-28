@@ -176,6 +176,9 @@ in the same place.
 PC in the same place has at least one player in a menu; somebody who is still loading or has lost the connection is not
 waited for.
 
+**Skipping a level's opening.** Start skips it, as in the original, but with company only once everybody has pressed it, on this
+PC and on the others; the bottom of the screen counts, "1/4". Who leaves or has lost the connection is not waited for.
+
 **New characters** of a local caravan are made one player after the other, full screen.
 
 **Several players on one PC, online.** In the caravan's camp players 2 to 4 press A on their own controller to come along, and

@@ -7,6 +7,7 @@
 #include "online_client.h"
 #include "online_monsters.h"
 #include "online_scale.h"
+#include "online_skip.h"
 #include "online_share.h"
 #include "online_draw.h"
 
@@ -460,7 +461,11 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
     }
     if (area.empty()) {
         if (!g_area.empty()) PeopleGone(ctx);
-        if (std::exchange(g_shown, false)) { ShowMyself("", g_time, {}, LocalPlayers(), LevelPlayers()); MapAway(scene); }
+        if (std::exchange(g_shown, false)) { ShowMyself("", g_time, {}, LocalPlayers(), LevelPlayers()); MapAway(scene); return; }
+        static std::string intro;                                        // the flight over the level: nobody stands there yet
+        const std::string flight = scene.empty() ? std::string() : SkipArea(scene);
+        if (flight != intro || (!flight.empty() && g_time % 25 == 0)) ShowMyself(flight, g_time, {}, LocalPlayers(), LevelPlayers());
+        intro = flight;
         return;
     }
     g_shown = true;
