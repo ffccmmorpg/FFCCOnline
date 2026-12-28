@@ -1612,6 +1612,11 @@ bool run_frame_worker_cycle(gfx::SealedFrame& sealedFrame) noexcept {
     std::lock_guard gpuLock(g_rendererGpuMutex);
     seal_frame_locked(sealedFrame, ctx);
     overlapEncode = ctx.interpolationActive;
+#if defined(RECOMP_PROJECT_FFCC)
+    // The game may record its next picture meanwhile, also without interpolation. WIICOMPILED_OVERLAP=0: not, to compare.
+    static const char* const overlap = std::getenv("WIICOMPILED_OVERLAP");
+    overlapEncode = overlapEncode || overlap == nullptr || *overlap != '0';
+#endif
     if (!overlapEncode) {
       presentationJobs = encode_sealed_frame(sealedFrame, ctx);
     }

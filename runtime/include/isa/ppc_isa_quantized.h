@@ -152,6 +152,15 @@ inline void PpcStorePairPsqFloatToHostInline(uint8_t* host, double value)
 #endif
 }
 
+// 2 to the power of -32..32, as every quantization scale is.
+inline float PpcPowerOfTwo(int power)
+{
+    const uint32_t bits = static_cast<uint32_t>(127 + power) << 23;
+    float value;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
 template <typename SignedType>
 inline SignedType PpcScaleAndClampPsqInline(float value, uint32_t scale)
 {
@@ -163,8 +172,8 @@ inline SignedType PpcScaleAndClampPsqInline(float value, uint32_t scale)
     }
 
     const float factor = scale < 32u
-        ? std::ldexp(1.0f, static_cast<int>(scale))
-        : std::ldexp(1.0f, -(64 - static_cast<int>(scale)));
+        ? PpcPowerOfTwo(static_cast<int>(scale))
+        : PpcPowerOfTwo(static_cast<int>(scale) - 64);
     const float scaled = value * factor;
     constexpr float kMin = static_cast<float>(std::numeric_limits<SignedType>::min());
     constexpr float kMax = static_cast<float>(std::numeric_limits<SignedType>::max());
@@ -180,8 +189,8 @@ inline float PpcDequantizePsqInline(SignedType value, uint32_t scale)
     }
 
     const float factor = scale < 32u
-        ? std::ldexp(1.0f, -static_cast<int>(scale))
-        : std::ldexp(1.0f, static_cast<int>(64u - scale));
+        ? PpcPowerOfTwo(-static_cast<int>(scale))
+        : PpcPowerOfTwo(static_cast<int>(64u - scale));
     return static_cast<float>(value) * factor;
 }
 

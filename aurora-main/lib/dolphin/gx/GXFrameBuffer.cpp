@@ -180,13 +180,20 @@ struct CopyTexturePoolEntry {
   u32 scaledWidth = 0;
   u32 scaledHeight = 0;
   aurora::gfx::TextureHandle handle;
+  u32 lastUsed = 0;
 };
 std::vector<CopyTexturePoolEntry> g_copyTexturePool;
   // Keep only a few reusable copy targets per destination.
 constexpr size_t kCopyTexturePoolPerKey = 3;
+  // ... and none that was not needed for a while.
+constexpr u32 kCopyTextureIdleFrames = 600;
 
 aurora::gfx::TextureHandle acquire_copy_texture(const aurora::gx::GXState::CopyTextureKey& key, u32 width, u32 height,
                                                 GXTexFmt texCopyFmt) {
+  const u32 frame = aurora::gfx::current_frame();
+  std::erase_if(g_copyTexturePool, [frame](const CopyTexturePoolEntry& entry) {
+    return frame - entry.lastUsed > kCopyTextureIdleFrames && entry.handle.use_count() <= 1;
+  });
   size_t sameKey = 0;
   for (auto it = g_copyTexturePool.begin(); it != g_copyTexturePool.end();) {
     if (!(it->key == key)) {
@@ -200,6 +207,7 @@ aurora::gfx::TextureHandle acquire_copy_texture(const aurora::gx::GXState::CopyT
     }
     ++sameKey;
     if (it->scaledWidth == width && it->scaledHeight == height && it->handle.use_count() == 1) {
+      it->lastUsed = frame;
       return it->handle;
     }
     ++it;
@@ -207,7 +215,7 @@ aurora::gfx::TextureHandle acquire_copy_texture(const aurora::gx::GXState::CopyT
 
   auto handle = create_copy_texture(width, height, texCopyFmt);
   if (sameKey < kCopyTexturePoolPerKey) {
-    g_copyTexturePool.push_back({key, width, height, handle});
+    g_copyTexturePool.push_back({key, width, height, handle, frame});
   }
   return handle;
 }

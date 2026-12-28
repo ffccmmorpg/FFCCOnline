@@ -4,6 +4,7 @@
 // out, its movement is played out over the 40 ms it lasts: before each picture in between, everything that moves is
 // taken to where it is at that moment, the game's own drawing functions run, and memory is put back as it was. The last
 // picture of a game frame is the original one, shown when the original showed it, and the game never notices the others.
+#include "guest_flat_memory.h"
 #include "ffcc_smooth.h"
 #include "ffcc_menus.h"
 #include "ffcc_stats.h"
@@ -115,6 +116,13 @@ private:
 Helpers& Help() { static Helpers* const h = new Helpers; return *h; }
 
 // Makes one side the same as the other, memory or the snapshot, and calls changed(address, size) for every piece that was not.
+// Most of the memory is models, pictures and sound that never change: a piece that has been the same for a few seconds is
+// made still, and then needs neither looking at nor putting back. The first write to it wakes it (guest_flat_memory.h);
+// both snapshots hold what was there before.
+constexpr uint32_t kStillAfter = 75;
+std::vector<uint32_t> g_pieceMoved(At(kHigh + kHighSize) / kChunk, 0);     // when it last changed
+std::vector<uint8_t> g_pieceStill(kRamSize / kChunk, 0);
+static_assert(kChunk == GuestFlat::kStillPiece);
 template <class F> size_t Copy(bool toMemory, F&& changed) {
     constexpr size_t kPage = 4096, kLine = 64;
     static std::vector<std::vector<uint32_t>> found;
@@ -122,6 +130,7 @@ template <class F> size_t Copy(bool toMemory, F&& changed) {
     Help().Run(uint32_t(g_chunks.size()), [&](uint32_t part) {
         found[part].clear();
         const uint32_t at = g_chunks[part];
+        if (GuestFlat::IsStill(at)) return;
         uint8_t* const live = ::Memory::GetPointer(at, kChunk); uint8_t* const kept = &g_now[At(at)];
         uint8_t* const to = toMemory ? live : kept; const uint8_t* const from = toMemory ? kept : live;
         for (size_t p = 0; p < kChunk; p += kPage) {
@@ -134,8 +143,30 @@ template <class F> size_t Copy(bool toMemory, F&& changed) {
         }
     });
     size_t lines = 0;
-    for (size_t part = 0; part < g_chunks.size(); ++part) for (const uint32_t at : found[part]) { changed(at, kLine); ++lines; }
+    for (size_t part = 0; part < g_chunks.size(); ++part) {
+        if (!found[part].empty()) g_pieceMoved[At(g_chunks[part]) / kChunk] = g_tick;
+        for (const uint32_t at : found[part]) { changed(at, kLine); ++lines; }
+    }
     return lines;
+}
+
+// Once per game frame, when both snapshots were just made.
+void MakeStill() {
+    static const char* const set = std::getenv("WIICOMPILED_SMOOTH_STILL");      // 0: never, to compare
+    static const bool never = set && *set == '0';
+    int left = never ? 0 : 6;                                                   // a few at a time
+    for (uint32_t c = 0; c < kRamSize / kChunk; ++c) {
+        const uint32_t at = kRam + c * kChunk;
+        if (GuestFlat::IsStill(at)) continue;
+        if (g_pieceStill[c]) { g_pieceStill[c] = 0; g_pieceMoved[c] = g_tick; continue; }   // somebody woke it
+        if (left == 0 || g_tick - g_pieceMoved[c] <= kStillAfter) continue;
+        --left;
+        if (!GuestFlat::MakeStill(at)) { g_pieceMoved[c] = g_tick; continue; }
+        g_pieceStill[c] = 1;
+        // Another thread may have written just before.
+        const uint8_t* const live = ::Memory::GetPointer(at, kChunk);
+        if (std::memcmp(live, &g_now[At(at)], kChunk) != 0 || std::memcmp(live, &g_before[At(at)], kChunk) != 0) GuestFlat::Wake(at, kChunk);
+    }
 }
 
 // Once per game frame: what to keep.
@@ -156,6 +187,7 @@ void ChooseChunks() {
         }
     }
     // Not kept a game frame ago: as if nothing in it had moved.
+    for (const uint32_t c : fresh) g_pieceMoved[At(kHigh + c * kChunk) / kChunk] = g_tick;
     for (const uint32_t c : fresh) std::memcpy(&g_before[At(kHigh + c * kChunk)], ::Memory::GetPointer(kHigh + c * kChunk, kChunk), kChunk);
 }
 
@@ -225,7 +257,6 @@ void DrawBetween(CpuContext* ctx, double part, Clock::time_point showAt, bool ch
     aurora_wait_for_frame_worker();
     settings_overlay::Draw();
     VI_HLE_PresentAt(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(showAt.time_since_epoch()).count()));
-    aurora_wait_for_frame_worker();
     }
     g_times.show += Since(t);
     g_times.pages += Copy(true, [](uint32_t at, size_t size) { GxGuestWrite::NotifyWrite(at, uint32_t(size)); });
@@ -322,6 +353,7 @@ void AfterFlip(CpuContext* ctx) {
     std::swap(g_now, g_before);
     ChooseChunks();
     Copy(false, [](uint32_t, size_t) {});
+    MakeStill();
     if (!g_known) { g_known = true; g_next = {}; return; }
     LookAtCamera();
     const auto start = VI_HLE_LastRetrace();
@@ -365,7 +397,7 @@ void AfterFlip(CpuContext* ctx) {
             AuroraPresentTiming shown{};
             aurora_get_present_timing(&shown);
             if (g_chunks.size() > kRamSize / kChunk) RT_LOGF(RT_TAG_GX, "smooth: menus and friends use %zu KB\n", (g_chunks.size() - kRamSize / kChunk) * kChunk / 1024);
-            RT_LOGF(RT_TAG_GX, "smooth: screen %.1f Hz, showing %.1f a second (measured %.1f, uneven by %.2f ms, slow ones %.1f ms); %.1f ms each, the game itself %.1f, starts at %.1f, left out %d\n", refresh, rate, shown.framesPerSecond, shown.jitterMs, shown.p95FrameTimeMs, g_ours, g_games, late, g_dropped);
+            RT_LOGF(RT_TAG_GX, "smooth: %d of %d pieces of memory in use; screen %.1f Hz, showing %.1f a second (measured %.1f, uneven by %.2f ms, slow ones %.1f ms); %.1f ms each, the game itself %.1f, starts at %.1f, left out %d\n", int(std::count_if(g_chunks.begin(), g_chunks.end(), [](uint32_t c) { return !GuestFlat::IsStill(c); })), int(g_chunks.size()), refresh, rate, shown.framesPerSecond, shown.jitterMs, shown.p95FrameTimeMs, g_ours, g_games, late, g_dropped);
         }
     }
     static const bool check = std::getenv("WIICOMPILED_SMOOTH_CHECK") != nullptr;

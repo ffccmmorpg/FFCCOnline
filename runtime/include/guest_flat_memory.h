@@ -126,4 +126,12 @@ void LogFaultSummary() noexcept;
 // done that extraction - this function only ever works with the parsed pair.
 bool HandleAccessViolation(void* faultAddress, bool isWrite) noexcept;
 
+// Still pieces of the main memory: write-protected in every view, until the first write from anywhere wakes the piece.
+// So whoever keeps copies of the memory knows without looking that nothing changed there.
+inline constexpr uint32_t kStillPiece = 0x20000u;
+bool MakeStill(uint32_t guestAddress);      // false: not possible, something in it is protected for another reason
+bool IsStill(uint32_t guestAddress) noexcept;
+// For writes that do not fault but fail, as when the system itself writes there (reading a file straight into it).
+void Wake(uint32_t guestAddress, size_t length) noexcept;
+
 } // namespace GuestFlat

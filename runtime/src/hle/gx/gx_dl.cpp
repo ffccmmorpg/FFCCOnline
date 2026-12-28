@@ -3,6 +3,7 @@
 #include "gx_cp_decode.h"
 #include "isa/big_endian.h"
 
+#include <optional>
 #include <cstdlib>
 #include <unordered_map>
 
@@ -1331,7 +1332,7 @@ extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes)
         bool dlHasArrayStateWrites = false;
         bool dlHasCpWrites = false;
 
-        HleGxVertexStateSnapshot stateBeforeScan;
+        std::optional<HleGxVertexStateSnapshot> stateBeforeScan;      // 3 KB, and most lists need none
         bool haveStateBeforeScan = false;
 
         bool scanOk = false;
@@ -1386,7 +1387,7 @@ extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes)
             bool flattenVerbatim = true;
             auto& flattened = FlattenDisplayListScratch();
             if (needsFlatten) {
-                RestoreGxVertexState(stateBeforeScan);
+                RestoreGxVertexState(*stateBeforeScan);
                 flattened.clear();
                 flattenOk = FlattenDisplayListForAurora(list, nbytes, flattened, dlHasArrayStateWrites,
                                                         &flattenVerbatim);
@@ -1476,7 +1477,7 @@ extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes)
         }
 
         if (haveStateBeforeScan) {
-            RestoreGxVertexState(stateBeforeScan);
+            RestoreGxVertexState(*stateBeforeScan);
         }
         EnsureAuroraFrameActive();
         GXMarkFrameWork();

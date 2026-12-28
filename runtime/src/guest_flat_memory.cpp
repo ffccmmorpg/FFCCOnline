@@ -650,6 +650,7 @@ void ProtectDeferredRange(uint32_t address, size_t length) {
     const uint64_t end = static_cast<uint64_t>(address) + length;
     if (end > kGuestSpaceSize) return;
     std::lock_guard<std::mutex> lock(StateMutex());
+    Wake(address, length);
     const uint64_t first = static_cast<uint64_t>(address) & ~(kHostPageSize - 1u);
     const uint64_t last = RoundUp(end, kHostPageSize);
     if (!ProtectRange(g_base + first, last - first, kProtNone)) {
@@ -685,6 +686,7 @@ void RegisterExecutableRange(uint32_t start, uint32_t end) {
         return;
     }
     ranges.push_back(GuardedRange{start, end});
+    Wake(start, end - start);
     ApplyExecutableProtectionLocked();
 }
 
@@ -720,8 +722,82 @@ void LogFaultSummary() noexcept {
     std::cerr.flush();
 }
 
+namespace {
+constexpr uint32_t kStillPieces = 24u * 1024u * 1024u / kStillPiece;
+std::atomic<uint8_t> g_still[kStillPieces];
+std::atomic_flag g_stillLock = ATOMIC_FLAG_INIT;
+struct StillLock {
+    StillLock() { while (g_stillLock.test_and_set(std::memory_order_acquire)) {} }
+    ~StillLock() { g_stillLock.clear(std::memory_order_release); }
+};
+struct StillView { uint8_t* start; };
+StillView g_stillViews[4];
+int g_stillViewCount = 0;
+
+// Every place the main memory is mapped at.
+void FindStillViews() {
+    if (g_stillViewCount != 0) return;
+    const uint8_t* host = nullptr;
+    for (const auto& region : MappedRegions()) if (region.guestBase == 0x80000000u) host = region.hostView;
+    if (host == nullptr) return;
+    int n = 0;
+    g_stillViews[n++].start = const_cast<uint8_t*>(host);
+    for (const auto& region : MappedRegions())
+        if (region.hostView == host && region.sectionOffset == 0 && region.mappedSize >= uint64_t(kStillPieces) * kStillPiece && n < 4) g_stillViews[n++].start = g_base + region.guestBase;
+    g_stillViewCount = n;
+}
+void WakePiece(uint32_t piece) noexcept {
+    StillLock lock;
+    if (!g_still[piece].load(std::memory_order_relaxed)) return;
+    for (int i = 0; i < g_stillViewCount; ++i) ProtectRange(g_stillViews[i].start + uint64_t(piece) * kStillPiece, kStillPiece, kProtReadWrite);
+    g_still[piece].store(0, std::memory_order_release);
+}
+bool Writable(const uint8_t* at, size_t size) noexcept {
+#if defined(_WIN32)
+    MEMORY_BASIC_INFORMATION info{};
+    return VirtualQuery(at, &info, sizeof info) != 0 && info.Protect == PAGE_READWRITE && static_cast<const uint8_t*>(info.BaseAddress) + info.RegionSize >= at + size;
+#else
+    return false;
+#endif
+}
+bool WakeFault(const void* at) noexcept {
+    for (int i = 0; i < g_stillViewCount; ++i) {
+        const uint64_t offset = uint64_t(reinterpret_cast<uintptr_t>(at) - reinterpret_cast<uintptr_t>(g_stillViews[i].start));
+        if (offset >= uint64_t(kStillPieces) * kStillPiece) continue;
+        const uint32_t piece = uint32_t(offset / kStillPiece);
+        if (g_still[piece].load(std::memory_order_acquire)) { WakePiece(piece); return true; }
+        return Writable(static_cast<const uint8_t*>(at), 1);          // another thread woke it just now: try again
+    }
+    return false;
+}
+} // namespace
+
+bool MakeStill(uint32_t guestAddress) {
+    const uint32_t piece = (guestAddress - 0x80000000u) / kStillPiece;
+    if (!g_initialized || piece >= kStillPieces) return false;
+    std::lock_guard<std::mutex> state(StateMutex());
+    FindStillViews();
+    StillLock lock;
+    if (g_stillViewCount < 2 || g_still[piece].load(std::memory_order_relaxed)) return false;
+    const uint64_t at = uint64_t(piece) * kStillPiece;
+    for (int i = 0; i < g_stillViewCount; ++i) if (!Writable(g_stillViews[i].start + at, kStillPiece)) return false;
+    g_still[piece].store(1, std::memory_order_release);
+    for (int i = 0; i < g_stillViewCount; ++i) ProtectRange(g_stillViews[i].start + at, kStillPiece, kProtRead);
+    return true;
+}
+bool IsStill(uint32_t guestAddress) noexcept {
+    const uint32_t piece = (guestAddress - 0x80000000u) / kStillPiece;
+    return piece < kStillPieces && g_still[piece].load(std::memory_order_acquire) != 0;
+}
+void Wake(uint32_t guestAddress, size_t length) noexcept {
+    const uint64_t from = guestAddress & 0x3FFFFFFFu;
+    if (length == 0 || from >= uint64_t(kStillPieces) * kStillPiece) return;
+    for (uint64_t piece = from / kStillPiece; piece <= (from + length - 1) / kStillPiece && piece < kStillPieces; ++piece) WakePiece(uint32_t(piece));
+}
+
 bool HandleAccessViolation(void* faultAddress, bool isWrite) noexcept {
     if (!g_initialized || faultAddress == nullptr) return false;
+    if (isWrite && WakeFault(faultAddress)) return true;
 
     const uintptr_t fault = reinterpret_cast<uintptr_t>(faultAddress);
     const uintptr_t base = reinterpret_cast<uintptr_t>(g_base);

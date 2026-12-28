@@ -1237,7 +1237,7 @@ void evict_copy_texture(const void* dest) noexcept {
       }
     }
   }
-  prune_copy_texture_pool(dest);
+  // The pool of spare targets stays: they are drawn anew before use, and a buffer the game reuses comes here every frame.
   if (changed) {
     mark_copy_texture_cache_changed();
   }

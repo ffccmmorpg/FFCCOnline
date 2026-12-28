@@ -1,3 +1,4 @@
+#include "guest_flat_memory.h"
 #include "runtime_config.h"
 #include "hle_stubs.h"
 #include "abi_bridge.h"
@@ -253,6 +254,7 @@ namespace {
         binF.seekg(offset, std::ios::beg);
         uint8_t* guestPtr = Memory::GetPointer(bufPtr, length);
         if (guestPtr) {
+            GuestFlat::Wake(bufPtr, length);
             binF.read(reinterpret_cast<char*>(guestPtr), length);
         } else {
             std::vector<uint8_t> tmp(length);
