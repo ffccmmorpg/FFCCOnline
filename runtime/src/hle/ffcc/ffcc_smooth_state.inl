@@ -340,9 +340,9 @@ constexpr Swarm kSwarms[] = {
     {"pppRyjMegaBirth.cpp", 0x60, 0x22, 0x58, 0x1C, 0x28}, {"pppRyjMegaBirthModel.cpp", 0xA0, 0x30, 0x9C, 0x30, 0x5C},
     {"pppYmMegaBirthShpTail2.cpp", 0x1B8, 0x22, 0x34, 0x1C, 0x28}, {"pppYmMegaBirthShpTail3.cpp", 0x1F8, 0x22, 0x34, 0x1C, 0x28},
     {"pppYmBreath.cpp", 0x60, 0x20, 0x54, 0x18, 0x28}, {"pppBreathModel.cpp", 0x98, 0x50, 0x90, 0x48, 0x58}, {"pppYmMiasma.cpp", 0x50, 0x28, 0x44, 0x20, 0x3C},
-    {"pppRain.cpp", 0x20, 0x1C, 0x1C, 0, 0}, {"pppEmission.cpp", 0x10, 0x0A, 4, 0, 0}, {"pppYmTracer.cpp", 0x28, 0x20, 0x1C, 0, 0},
+    {"pppRain.cpp", 0x20, 0x1C, 0x1C, 0, 0}, {"pppEmission.cpp", 0x10, 0x0A, 4, 0, 0},
 };
-constexpr const char* kPlainBlocks[] = {"pppYmTracer2.cpp", "pppLaser.cpp", "pppYmLaser.cpp", "pppColum.cpp", "pppLocationTitle.cpp", "pppYmMelt.cpp",
+constexpr const char* kPlainBlocks[] = {"pppLaser.cpp", "pppYmLaser.cpp", "pppColum.cpp", "pppYmMelt.cpp",
                                         "pppVtMime.cpp", "pppScreenBreak.cpp", "pppCharaBreak.cpp"};
 std::unordered_map<const Swarm*, uint32_t> g_swarmLine;                // where in that file the particles are made: the first of its blocks
 
@@ -361,6 +361,82 @@ void MixWords(uint32_t at, uint32_t end) {
     }
 }
 
+// The places something was at in its last n steps, in a ring: the newest at `head`. The game takes one step in most of
+// its frames, and now and then two. Each place moves along the way to where it is now.
+bool MoveTail(uint32_t places, uint32_t n, uint32_t head, uint32_t headWas) {
+    if (head >= n || headWas >= n) return false;
+    const uint32_t steps = (headWas + n - head) % n;
+    if (steps == 0 || steps > 8) return false;
+    const auto at = [&](uint32_t age) { return places + (head + age) % n * 12; };
+    for (uint32_t age = steps; age < n; ++age) if (!Same(at(age), 12)) return false;
+    const float back = float(steps) * (1 - g_part);
+    const auto was = [&](uint32_t age, uint32_t k) { return age < n ? Now(at(age) + k) : Was(at(age - n) + k); };
+    for (uint32_t age = 0; age < n; ++age) for (uint32_t k = 0; k < 12; k += 4) {
+        const uint32_t whole = uint32_t(back), b = was(age + whole, k), a = back > float(whole) ? was(age + whole + 1, k) : b;
+        if (Plain(a) && Plain(b)) Put(at(age) + k, AsFloat(b) + (AsFloat(a) - AsFloat(b)) * (back - float(whole)));
+    }
+    return true;
+}
+// A ribbon behind a moving thing (pppYmTracer, pppYmTracer2): the newest place first, the others pushed on by as many as
+// were added. Each has two ends, at +0 and +0x10.
+void MoveRibbon(uint32_t data, uint32_t n, uint32_t size, uint32_t lit, bool curved) {
+    const auto live = [&](uint32_t i, bool now) { const uint32_t p = data + i * size + lit; return (now ? Now16(p) : Was16(p)) != 0 && (now ? Now(data + i * size) : Was(data + i * size)) != 0; };
+    const auto same = [&](uint32_t was, uint32_t now) { return std::memcmp(&g_before[At(data + was * size)], &g_now[At(data + now * size)], 12) == 0 && std::memcmp(&g_before[At(data + was * size + 0x10)], &g_now[At(data + now * size + 0x10)], 12) == 0; };
+    uint32_t alive = 0, before = 0, added = 0;
+    while (alive < n && live(alive, true)) ++alive;
+    while (before < n && live(before, false)) ++before;
+    const uint32_t from = curved ? 1 : 0;                              // a curve is put in behind the newest two
+    if (alive < 2 || before <= from) return;
+    for (uint32_t s = 1; s <= 16 && s + from < alive && added == 0; ++s) {
+        uint32_t hits = 0;
+        bool all = true;
+        for (uint32_t i = from; i < before && i + s < alive && all; ++i) { all = same(i, i + s); ++hits; }
+        if (all && hits != 0) added = s;
+    }
+    if (added == 0) return;
+    for (uint32_t i = 0; i < alive; ++i) {
+        const float back = float(curved && i == 0 ? 1 : added) * (1 - g_part);
+        const uint32_t whole = uint32_t(back), b = std::min(i + whole, alive - 1), a = std::min(b + 1, alive - 1);
+        for (uint32_t k = 0; k < 0x1C; k += 4) {
+            if (k == 12) continue;
+            const uint32_t to = Now(data + b * size + k), older = Now(data + a * size + k);
+            if (Plain(to) && Plain(older)) Put(data + i * size + k, AsFloat(to) + (AsFloat(older) - AsFloat(to)) * (back - float(whole)));
+        }
+    }
+}
+// A ring among a particle's own data (pppKeShpTail, 2X, 3X); gives its size, or 0 if there is none here.
+uint32_t MoveOwnTail(uint32_t w, uint32_t end) {
+    if (w + 0x17C <= end && Now8(w) == 31 && g_before[At(w)] == 31 && MoveTail(w + 8, 31, Now8(w + 1), g_before[At(w + 1)])) return 0x17C;
+    if (w + 0x1C4 <= end && Now8(w + 0x1C3) == 1 && g_before[At(w + 0x1C3)] == 1 && MoveTail(w + 0x30, 28, Now8(w + 0x1C2), g_before[At(w + 0x1C2)])) return 0x1C4;
+    return 0;
+}
+// A level's name is written by a pen: its ink ends where the pen is.
+void MoveInk(uint32_t w, uint32_t graph, uint32_t graphWas) {
+    const uint32_t ink = Now(w);
+    if (!In(ink, 0x40) || ink < kRam + 0x4000 || Was(w) != ink || Now16(ink - 0x40) != kBlockMark || !Same(ink - 0x40 + 0x18, 0x26)) return;
+    const char* const file = reinterpret_cast<const char*>(&g_now[At(ink - 0x40 + 0x1A)]);
+    const uint32_t size = Now(ink - 0x40 + 0x10), n = Now16(w + 4), was = Was16(w + 4);
+    if (std::strncmp(file, "pppLocationTitle.cpp", 0x24) == 0) {       // points are added at the end
+        if (was > n || n * 0x1C > size || !In(ink, n * 0x1C)) return;
+        for (uint32_t i = 0; i < was; ++i) { MixBytes(ink + i * 0x1C + 0xC, 4); MixFloats(ink + i * 0x1C + 0x10, 1); }
+        ::Memory::Write16(w + 4, uint16_t(was + uint32_t(std::lround(float(n - was) * g_part))));
+    } else if (std::strncmp(file, "LocationTitle2.cpp", 0x24) == 0) {  // points before this frame's are gone
+        if (n * 0x24 > size || !In(ink, n * 0x24) || graph <= graphWas) return;
+        std::vector<uint32_t> going;
+        for (uint32_t i = 0; i < n; ++i) if (const uint32_t f = Now16(ink + i * 0x24 + 0x1C); f >= graphWas && f < graph) going.push_back(ink + i * 0x24 + 0x1C);
+        for (size_t i = size_t(std::lround(float(going.size()) * g_part)); i < going.size(); ++i) ::Memory::Write16(going[i], uint16_t(graph));
+    }
+}
+
+// What bends the picture behind it (pppYmDeformationMdl, Shp, Screen) turns to and fro by whole degrees: the angle and
+// which way, how strongly, and at +0x10 how many degrees a step.
+void MoveBend(uint32_t w) {
+    if (Same(w, 4) || Now8(w + 2) > 1 || Now8(w + 3) != g_before[At(w + 3)] || Plain(Now(w))) return;
+    const int a = int16_t(Was16(w)), b = int16_t(Now16(w));
+    const float turn = std::fabs(NowF(w + 0x10));
+    if (a != b && turn >= 1 && turn < 180 && std::abs(b - a) <= 2 * int(turn) + 1) ::Memory::Write16(w, uint16_t(int16_t(std::lround(a + (b - a) * g_part))));
+}
+
 void MoveParticle(uint32_t o, uint32_t size) {        // one _pppPObject
     const uint32_t owner = Now(o + 8);
     if (!In(owner, 0x10) || Now8(o + 0x7C) != 0) return;
@@ -369,7 +445,16 @@ void MoveParticle(uint32_t o, uint32_t size) {        // one _pppPObject
     const bool known = Was(o + 8) == owner && Was(owner) == kind && age >= 0 && age <= 0x8000 && g_before[At(o + 0x7C)] == 0;
     if (known && In(kind, 0x28)) {
         MixMatrix(o + 0x10);
-        MixWords(o + 0x80, o + std::min(Now(kind + 0x20), size));
+        const uint32_t end = o + std::min(Now(kind + 0x20), size);
+        uint32_t from = o + 0x80;
+        for (uint32_t w = from; w + 4 <= end;) {
+            const uint32_t tail = MoveOwnTail(w, end);
+            if (!tail) { w += 4; continue; }
+            MixWords(from, w);
+            from = w += tail;
+        }
+        MixWords(from, end);
+        for (uint32_t w = o + 0x80; w + 0x14 <= end; w += 4) { MoveInk(w, Now(o + 0xC) >> 12, Was(o + 0xC) >> 12); MoveBend(w); }
         if (!Same(o + 0x40, 48) && !g_cut) MixMatrix(o + 0x40);       // as the camera sees it
     } else if (!g_cut) Store(o + 0x40, Join(g_view, Join(g_placeNow, Load(g_now, o + 0x40))));
 }
@@ -394,6 +479,7 @@ void MoveBlock(uint32_t block) {
             const uint32_t stop = s.leaveTo ? s.leaveFrom : s.mixed;
             MixFloats(p, stop / 4);
             if (s.leaveTo) MixFloats(p + s.leaveTo, (s.mixed - s.leaveTo) / 4);
+            if (s.size == 0x1B8 || s.size == 0x1F8) MoveTail(p + (s.size == 0x1B8 ? 0x40 : 0x80), 31, Now8(p + 0x38), g_before[At(p + 0x38)]);
             if (s.size == 0xA0) for (uint32_t i = 0; i < 3; ++i) {      // turned by whole numbers
                 const int32_t from = int32_t(Was(p + 0x38 + i * 4)), to = int32_t(Now(p + 0x38 + i * 4));
                 if (std::abs(to - from) < 0x8000) ::Memory::Write32(p + 0x38 + i * 4, uint32_t(int32_t(std::lround(from + (to - from) * double(g_part)))));
@@ -401,6 +487,8 @@ void MoveBlock(uint32_t block) {
         }
         return;
     }
+    if (std::strncmp(file, "pppYmTracer.cpp", 0x24) == 0) { MoveRibbon(data, size / 0x28, 0x28, 0x20, true); return; }
+    if (std::strncmp(file, "pppYmTracer2.cpp", 0x24) == 0) { MoveRibbon(data, size / 0x30, 0x30, 0x20, false); return; }
     for (const char* plain : kPlainBlocks) if (std::strncmp(file, plain, 0x24) == 0) { MixFloats(data, size / 4); return; }
     if (std::strncmp(file, "pppMana2.cpp", 0x24) == 0 || std::strncmp(file, "pppYmMana.cpp", 0x24) == 0)          // water in the chalice
         if (size == 0xDC0 || size == 0x940 || size == 0x4C0) MixFloats(data, size / 4);

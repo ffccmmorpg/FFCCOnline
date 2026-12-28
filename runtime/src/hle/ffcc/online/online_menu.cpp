@@ -669,7 +669,7 @@ void DrawCamp(Painter& p, const View& v) {
         found = found || mine;
         const std::vector<Member>& more = mine ? own : m.mates;
         const size_t shown = !m.online ? 0 : mine ? more.size() : std::min(more.size(), size_t(m.players - 1));
-        if (m.out) out += m.players;
+        if (m.out && !mine) out += m.players;
         rows.push_back({&m, &m, m.online && !mine ? m.players - 1 - int(shown) : 0});
         for (size_t i = 0; i < shown; ++i) rows.push_back({&more[i], &m, 0});
         if (m.online && !mine && m.ready > 0) rows.push_back({nullptr, &m, 0});
@@ -687,7 +687,7 @@ void DrawCamp(Painter& p, const View& v) {
         }
         const Member& who = *rows[i].who;
         p.Face(who.tribe, who.gender, who.look, x, y, face, m.online ? 1.0f : 0.4f);
-        if (m.out && &who == &m && m.name == v.caravan.out) p.Crown(x + face / 4, y - 6, face / 2);
+        if (m.out && &who == &m && m.name == v.caravan.out) p.Crown(x + 124, middle - 4, 13);
         p.Line(x + 44, middle, who.name, m.online ? kCream : kGrey, size);
         p.Line(x + 140, middle, (m.out ? "travelling" : m.online ? "in camp" : "away") + (rows[i].hidden > 0 ? " (+" + std::to_string(rows[i].hidden) + ")" : std::string()), m.online ? kGold : kGrey, 0.6f);
     }
