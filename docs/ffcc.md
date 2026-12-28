@@ -93,6 +93,27 @@ hair, scenery and menus placed for its own moment, and then the game's memory is
 online play come out the same. If there is no time for all of them it draws every second or third. F10 > Graphics > "Smooth
 motion" (`dynamic_framerate` under `[video]`) turns it off for the original 25; it can be switched during play.
 
+### Sharper textures (optional)
+
+Owners of the Android version of the remaster can have its scenery textures in the port. River Belle Path gains the most;
+in many other levels the remaster kept the original size. A pack is made on your own PC from your own files (Python with
+numpy):
+
+```
+python scripts/ffcc/remaster_textures.py <the remaster's .obb> <disc folder> <folder with Config.toml>
+```
+
+`--area river-belle` (repeatable) limits it to some levels.
+
+Eight levels also get the remaster's repainted look, such as an autumn River Belle Path or a snowed-in Veo Lu Sluice, for
+when the caravan returns in a later year. The game chooses by itself: a level looks normal until its myrrh has grown back
+for the first time, and has its other season from then on. Only textures change, not sky or lighting. Pieces of ground
+that the remaster dropped are the disc's own, recoloured to match; what it left unpainted stays as it is. `--no-seasons`
+leaves these looks out.
+
+After a restart, F10 > Graphics > "Sharper textures" switches between the pack and the disc's textures at any time. Without
+a pack, or for a texture that is not in it, the game uses its own. Do not share packs: they are the game's artwork.
+
 ### First start, and moving the game to another PC
 
 Without a disc folder the game looks for a `.iso`/`.gcm` of the PAL disc beside `WiiCompiled.exe`, or asks for one, and
@@ -188,6 +209,10 @@ the character shown while looking through them, and letters can be typed on the 
 who is still getting ready; setting out meanwhile asks first. "Set Out" on the world map does not ask again who plays, but going
 back to that page from the map still allows a change. "Bring a Friend" is closed online: characters are managed in the camp.
 
+**Shaders** are built by each player's own game when it starts: in the background, about ten seconds the first time and half a
+second after that. Until one is ready, or when a combination turns up that nobody has seen before, one general shader draws in
+its place with the same result (`WIICOMPILED_SHADERS=general` uses it for everything).
+
 **Dungeon starts.** Everybody presses A when they are ready and can open their menu before that. Dialogue choices addressed
 to a player by name ("BBB, how do you reply?") are answered only by that player's controller; the others cannot move the
 pointer. That is the original game's behaviour.
@@ -206,7 +231,3 @@ pointer. That is the original game's behaviour.
 
 AI assistance: the port was developed with Anthropic's Claude (Claude Code); every change was
 verified against the game's behaviour or the decompilation.
-**Shaders** are built by each player's own game when it starts: in the background, about ten seconds the first time and half a
-second after that. Until one is ready, or when a combination turns up that nobody has seen before, one general shader draws in
-its place with the same result (`WIICOMPILED_SHADERS=general` uses it for everything).
-

@@ -13,10 +13,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <cstring>
 #include <filesystem>
 #include <list>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -67,7 +69,13 @@ struct ReplacementIndexEntry {
   std::filesystem::path path;
 };
 
-absl::flat_hash_map<RuntimeTextureKey, ReplacementIndexEntry> s_replacementIndex;
+using ReplacementIndex = absl::flat_hash_map<RuntimeTextureKey, ReplacementIndexEntry>;
+ReplacementIndex s_replacementIndex;
+// Other looks by folder name, from <texture_replacements>/variants/<name>. The chosen one goes before the rest.
+constexpr std::string_view kVariantsFolder = "variants";
+std::map<std::string, ReplacementIndex, std::less<>> s_variants;
+std::atomic<const ReplacementIndex*> s_chosenVariant = nullptr;
+const ReplacementIndex* s_variant = nullptr;
 absl::flat_hash_map<RuntimeTextureKey, CachedReplacement> s_replacementCache;
 absl::flat_hash_set<RuntimeTextureKey> s_failedKeys;
 absl::flat_hash_set<RuntimeTextureKey> s_reportedMisses;
@@ -411,6 +419,10 @@ std::optional<ConvertedTexture> load_replacement(const ReplacementIndexEntry& en
     return std::nullopt;
   }
 
+  if (base->mips > 1) {
+    return base;
+  }
+
   std::vector<ConvertedTexture> more;
   std::error_code ec;
   for (uint32_t mipLevel = 1;; ++mipLevel) {
@@ -501,11 +513,11 @@ void evict_replacement_cache_if_needed() noexcept {
   }
 }
 
-void build_index() noexcept {
-  if (!g_config.allowTextureReplacements) {
-    return;
-  }
+// Whether there is anything to do at all; without a pack or dumps the lookups are skipped altogether.
+bool has_work() noexcept { return !s_replacementIndex.empty() || !s_variants.empty() || g_config.allowTextureDumps; }
 
+// Built even when replacements are off, so that they can be turned on during play.
+void build_index() noexcept {
   auto userPath = fs_path_from_string(g_config.userPath);
   auto cachePath = fs_path_from_string(g_config.cachePath);
 
@@ -553,32 +565,47 @@ void build_index() noexcept {
       continue;
     }
 
-    s_replacementIndex.try_emplace(*parsed, path);
+    const auto relative = path.lexically_relative(s_replacementRoot);
+    auto part = relative.begin();
+    if (std::distance(relative.begin(), relative.end()) > 2 && iequals_ascii(fs_path_to_string(*part), kVariantsFolder)) {
+      s_variants[fs_path_to_string(*++part)].try_emplace(*parsed, path);
+    } else {
+      s_replacementIndex.try_emplace(*parsed, path);
+    }
   }
 
-  Log.info("Indexed {} texture replacements", s_replacementIndex.size());
+  Log.info("Indexed {} texture replacements in {} variants", replacement_count(), s_variants.size());
 }
 
-const ReplacementIndexEntry* find_replacement_path(const RuntimeTextureKey& key) noexcept {
-  if (const auto it = s_replacementIndex.find(key); it != s_replacementIndex.end()) {
+const ReplacementIndexEntry* find_in(const ReplacementIndex& index, const RuntimeTextureKey& key) noexcept {
+  if (const auto it = index.find(key); it != index.end()) {
     return &it->second;
   }
 
   if (key.hasTlut) {
     RuntimeTextureKey tlutWildcardKey = key;
     tlutWildcardKey.tlutHash = kReplacementWildcardTlutHash;
-    if (const auto it = s_replacementIndex.find(tlutWildcardKey); it != s_replacementIndex.end()) {
+    if (const auto it = index.find(tlutWildcardKey); it != index.end()) {
       return &it->second;
     }
   }
 
   RuntimeTextureKey textureWildcardKey = key;
   textureWildcardKey.textureHash = kReplacementWildcardTextureHash;
-  if (const auto it = s_replacementIndex.find(textureWildcardKey); it != s_replacementIndex.end()) {
+  if (const auto it = index.find(textureWildcardKey); it != index.end()) {
     return &it->second;
   }
 
   return nullptr;
+}
+
+const ReplacementIndexEntry* find_replacement_path(const RuntimeTextureKey& key) noexcept {
+  if (s_variant != nullptr) {
+    if (const auto* entry = find_in(*s_variant, key); entry != nullptr) {
+      return entry;
+    }
+  }
+  return find_in(s_replacementIndex, key);
 }
 
 const gfx::TextureHandle* find_cached_replacement(const RuntimeTextureKey& key) noexcept {
@@ -681,6 +708,9 @@ bool report_missing_key(const RuntimeTextureKey& key, const GXTexObj_& obj) noex
 void initialize() noexcept { build_index(); }
 
 void shutdown() noexcept {
+  s_chosenVariant = nullptr;
+  s_variant = nullptr;
+  s_variants.clear();
   s_replacementIndex.clear();
   s_replacementCache.clear();
   s_failedKeys.clear();
@@ -696,9 +726,9 @@ void shutdown() noexcept {
 }
 
 // Mirrors of the guest palettes, kept only so find_replacement can hash and the DDS dump decode a
-// CI palette. The renderer uploads from the guest pointer, so skip this work when replacement is off.
+// CI palette. The renderer uploads from the guest pointer, so skip this work when there are no replacements.
 void register_tlut(const GXTlutObj* obj, const void* data, GXTlutFmt format, uint16_t entries) noexcept {
-  if (!g_config.allowTextureReplacements) {
+  if (!has_work()) {
     return;
   }
   if (obj == nullptr || data == nullptr) {
@@ -726,7 +756,7 @@ void register_tlut(const GXTlutObj* obj, const void* data, GXTlutFmt format, uin
 }
 
 void load_tlut(const GXTlutObj* obj, uint32_t idx) noexcept {
-  if (!g_config.allowTextureReplacements) {
+  if (!has_work()) {
     return;
   }
   if (idx >= s_loadedTluts.size()) {
@@ -764,7 +794,7 @@ void load_tlut(const GXTlutObj* obj, uint32_t idx) noexcept {
 std::optional<TextureHandle> find_replacement(const GXTexObj_& obj) noexcept {
   ZoneScoped;
 
-  if (!g_config.allowTextureReplacements) {
+  if (!g_config.allowTextureReplacements || !has_work()) {
     return std::nullopt;
   }
 
@@ -790,6 +820,32 @@ std::optional<TextureHandle> find_replacement(const GXTexObj_& obj) noexcept {
 
   cache_replacement(key, handle);
   return handle;
+}
+
+size_t replacement_count() noexcept {
+  size_t count = s_replacementIndex.size();
+  for (const auto& [name, index] : s_variants) {
+    count += index.size();
+  }
+  return count;
+}
+
+bool choose_variant(std::string_view name) noexcept {
+  const auto it = s_variants.find(name);
+  const ReplacementIndex* variant = it != s_variants.end() ? &it->second : nullptr;
+  return s_chosenVariant.exchange(variant, std::memory_order_release) != variant;
+}
+
+void apply_variant() noexcept {
+  const auto* variant = s_chosenVariant.load(std::memory_order_acquire);
+  if (variant == s_variant) {
+    return;
+  }
+  s_variant = variant;
+  s_replacementCache.clear();
+  s_replacementLru.clear();
+  s_replacementCacheBytes = 0;
+  s_failedKeys.clear();
 }
 
 std::string build_texture_replacement_name(const GXTexObj_& obj) noexcept {

@@ -1,5 +1,7 @@
 #include "dds_io.hpp"
 
+#include <algorithm>
+#include <bit>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -197,8 +199,14 @@ std::optional<ConvertedTexture> parse_dds_bytes(ArrayRef<uint8_t> bytes) noexcep
     return std::nullopt;
   }
 
-  const uint32_t mipCount = 1u;
-  const auto expectedSize = calc_texture_size(parsedLayout->format, header->width, header->height, mipCount);
+  // Smaller levels follow the picture in the same file. Use them only when they are all there.
+  const uint32_t fullChain = static_cast<uint32_t>(std::bit_width(std::max(header->width, header->height)));
+  uint32_t mipCount = std::clamp(header->mipMapCount, 1u, fullChain);
+  auto expectedSize = calc_texture_size(parsedLayout->format, header->width, header->height, mipCount);
+  if (parsedLayout->dataOffset + expectedSize > bytes.size()) {
+    mipCount = 1u;
+    expectedSize = calc_texture_size(parsedLayout->format, header->width, header->height, mipCount);
+  }
   if (expectedSize == 0 || parsedLayout->dataOffset + expectedSize > bytes.size()) {
     return std::nullopt;
   }

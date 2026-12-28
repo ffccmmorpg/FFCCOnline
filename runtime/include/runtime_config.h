@@ -320,8 +320,8 @@ inline void EnsureConfigFile() {
               "# any tex1_<W>x<H>_<hash>[_<tlut hash>]_<format>.dds or .png it finds\n"
               "# there for the matching game texture. texture_dumps writes every\n"
               "# unmatched texture to Cache/texture_dumps under the name a\n"
-              "# replacement would need. Both are read once, at startup.\n"
-              "texture_replacements = false\n"
+              "# replacement would need. The folder is read once, at startup.\n"
+              "texture_replacements = true\n"
               "texture_dumps = false\n\n"
               "[audio]\n"
               "volume = 1.0\n"
@@ -696,6 +696,11 @@ inline bool SetSkipUnreadyPipelines(bool value) {
 inline bool SetDisableCopyFilter(bool value) {
     Mutable().disableCopyFilter = value;
     return WriteSetting("video", "disable_copy_filter", value ? "true" : "false");
+}
+
+inline bool SetTextureReplacements(bool value) {
+    Mutable().textureReplacements = value;
+    return WriteSetting("video", "texture_replacements", value ? "true" : "false");
 }
 
 inline bool SetDynamicFramerate(bool value) {

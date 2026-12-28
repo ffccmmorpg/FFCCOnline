@@ -1395,10 +1395,10 @@ int RuntimeMain(int argc, char** argv) {
         auroraConfig.allowJoystickBackgroundEvents = true;
         auroraConfig.disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
         // Dolphin-style custom textures. Aurora indexes <userPath>/texture_replacements
-        // once during aurora_initialize, so both knobs only take effect on the next launch.
+        // once during aurora_initialize; the F10 menu can switch between them and the disc's textures.
         // Dumps name each unmatched texture the way its replacement would have to be named,
         // which is only useful while the index is live - hence the conjunction.
-        auroraConfig.allowTextureReplacements = RuntimeConfigFile::TextureReplacements(false);
+        auroraConfig.allowTextureReplacements = RuntimeConfigFile::TextureReplacements(true);
         auroraConfig.allowTextureDumps = auroraConfig.allowTextureReplacements &&
                                          RuntimeConfigFile::TextureDumps(false);
         // No vsync knob: aurora always configures a non-blocking present mode.

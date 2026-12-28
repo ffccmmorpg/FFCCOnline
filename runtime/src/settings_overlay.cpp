@@ -116,6 +116,7 @@ int g_displayMode = [] {
 }();
 bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
 bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
+bool g_textureReplacements = RuntimeConfigFile::TextureReplacements(true);
 bool g_showFps = RuntimeConfigFile::ShowFps(true);
 uint32_t g_disabledPostProcessingPaths = RuntimeConfigFile::DisabledPostProcessingPaths(0);
 std::array<int32_t, PAD_MAX_CONTROLLERS> g_configuredControllerIndices = [] {
@@ -1106,6 +1107,17 @@ void DrawGraphicsSettings() {
     if (ImGui::Checkbox("Disable copy filter", &g_disableCopyFilter)) {
         aurora_set_disable_copy_filter(g_disableCopyFilter);
         RuntimeConfigFile::SetDisableCopyFilter(g_disableCopyFilter);
+    }
+    if (aurora_get_texture_replacement_count() != 0) {
+        if (ImGui::Checkbox("Sharper textures", &g_textureReplacements)) {
+            aurora_set_texture_replacements(g_textureReplacements);
+            RuntimeConfigFile::SetTextureReplacements(g_textureReplacements);
+        }
+    } else {
+        bool none = false;
+        ImGui::BeginDisabled();
+        ImGui::Checkbox("Sharper textures (no pack installed)", &none);
+        ImGui::EndDisabled();
     }
     if (ImGui::Checkbox("Skip draws while shaders compile", &g_skipUnreadyPipelines)) {
         aurora_set_skip_unready_pipelines(g_skipUnreadyPipelines);

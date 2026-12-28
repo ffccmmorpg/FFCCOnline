@@ -7,9 +7,12 @@
 //       WIICOMPILED_SHOT_DIR set, capture every n-th one.
 //   WIICOMPILED_SKIP=<hexaddr>[,...] - leave out one of the drawing functions hooked below, to find
 //       which one draws something.
-//   WIICOMPILED_POKE8=<hexaddr>=<hexbyte>[,...] - hold guest bytes at a value (applied once per scene frame).
+//   WIICOMPILED_POKE8=<hexaddr>=<hexbyte>[@<n>][,...] - hold guest bytes at a value (applied once per scene
+//       frame; @n: from that scene frame on).
 //   WIICOMPILED_RECORD=<first>,<last>[,<step>] - with WIICOMPILED_SHOT_DIR set, capture consecutive scene
 //       frames as n<number>.png, to see flicker.
+//   WIICOMPILED_TEXTURE_FLIP=<n> - switch between the disc's and the replacement textures every n scene
+//       frames (disc first), to compare them from the same spot.
 #include "hle_stubs.h"
 #include "ffcc_smooth.h"
 #include "abi_bridge.h"
@@ -28,6 +31,8 @@
 
 #if defined(RECOMP_PROJECT_FFCC)
 
+namespace FfccSeasons { void Tick(); }
+
 namespace aurora::gfx { uint32_t current_frame() noexcept; }
 
 namespace {
@@ -35,20 +40,25 @@ constexpr uint32_t kGame = 0x8021EEC0u;
 constexpr uint32_t kStartScriptName = kGame + 0xC8F4u;   // char[256]
 constexpr size_t kMaxScriptName = 64;
 
+struct Poke { uint32_t address; uint8_t value; uint32_t from; };
+
 void ApplyPokes() {
     static const auto pokes = [] {
-        std::vector<std::pair<uint32_t, uint8_t>> out;
+        std::vector<Poke> out;
         if (const char* e = std::getenv("WIICOMPILED_POKE8")) {
             for (char* p = const_cast<char*>(e); *p != 0;) {
                 const uint32_t addr = std::strtoul(p, &p, 16);
                 if (*p != '=') break;
-                out.emplace_back(addr, uint8_t(std::strtoul(p + 1, &p, 16)));
+                const uint8_t value = uint8_t(std::strtoul(p + 1, &p, 16));
+                out.push_back({addr, value, *p == '@' ? uint32_t(std::strtoul(p + 1, &p, 10)) : 0u});
                 if (*p == ',') ++p;
             }
         }
         return out;
     }();
-    for (const auto& [addr, value] : pokes) ::Memory::Write8(addr, value);
+    static uint32_t frame = 0;
+    for (const Poke& poke : pokes) if (frame >= poke.from) ::Memory::Write8(poke.address, poke.value);
+    ++frame;
 }
 
 void Record() {
@@ -70,6 +80,15 @@ void Record() {
         const std::string path = std::string(dir) + "/n" + std::to_string(n) + ".png";
         aurora_request_frame_capture(aurora::gfx::current_frame() + 1u, path.c_str());
     }
+}
+
+void FlipTextures() {
+    static const uint32_t every = [] {
+        const char* e = std::getenv("WIICOMPILED_TEXTURE_FLIP");
+        return e != nullptr ? uint32_t(std::strtoul(e, nullptr, 10)) : 0u;
+    }();
+    static uint32_t frame = 0;
+    if (every != 0) aurora_set_texture_replacements((frame++ / every) % 2 != 0);
 }
 
 bool Skipped(uint32_t address) {
@@ -116,7 +135,7 @@ extern "C" void create_start_script_80015610(CpuContext* ctx) {
 REGISTER_NATIVE_FUNCTION_AS(0x80015610, create_start_script_80015610, "create_start_script_80015610");
 
 extern "C" void func_800148F4(CpuContext* ctx);   // CGame::Draw
-extern "C" void draw_pokes_800148f4(CpuContext* ctx) { if (!FfccSmooth::Drawing()) ApplyPokes(); Record(); func_800148F4(ctx); }
+extern "C" void draw_pokes_800148f4(CpuContext* ctx) { if (!FfccSmooth::Drawing()) { ApplyPokes(); FfccSeasons::Tick(); FlipTextures(); } Record(); func_800148F4(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800148F4, draw_pokes_800148f4, "draw_pokes_800148f4");
 
 // Registered one by one: the translator finds overrides by scanning for literal addresses.

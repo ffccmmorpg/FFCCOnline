@@ -85,6 +85,13 @@ void aurora_set_disable_copy_filter(bool disabled);
 void aurora_set_unscaled_copies(bool enabled);
 bool aurora_get_disable_copy_filter();
 
+// Uses the files in <userPath>/texture_replacements, or the game's own textures; can change during
+// play. The count is how many files were found at startup.
+void aurora_set_texture_replacements(bool enabled);
+size_t aurora_get_texture_replacement_count();
+// Puts the files in texture_replacements/variants/<name> before the others. Empty or unknown: only the others.
+void aurora_set_texture_replacement_variant(const char* name);
+
 // Guest-RAM write tracking. `generation` changes whenever guest RAM covering a host range was
 // written (or returns AURORA_GUEST_WRITE_UNTRACKED); `notify` reports writes aurora made itself.
 #define AURORA_GUEST_WRITE_UNTRACKED UINT64_MAX

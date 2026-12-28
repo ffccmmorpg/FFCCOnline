@@ -17,6 +17,7 @@
 #include <tracy/Tracy.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
 #include <chrono>
 #include <cstdint>
@@ -1139,7 +1140,34 @@ static void prune_idle_texture_caches() noexcept {
   }
 }
 
+static void clear_static_texture_caches() noexcept {
+  s_textureObjectCaches.clear();
+  s_tlutObjectCaches.clear();
+  s_staticTextureSourceCache.clear();
+  s_staticPaletteTextureSourceCache.clear();
+  s_paletteContentCache.clear();
+  s_texObjSourceKeys.clear();
+  s_texObjPaletteSourceKeys.clear();
+  s_texObjSourceKeyMemo.reset();
+  s_texObjPaletteSourceKeyMemo.reset();
+  clear_static_source_front_cache();
+  for (auto& entry : s_textureResolveIdentityCache) {
+    entry.valid = false;
+    entry.binding.reset();
+  }
+}
+
+static std::atomic<bool> s_textureReloadRequested = false;
+
+void request_static_texture_reload() noexcept { s_textureReloadRequested.store(true, std::memory_order_release); }
+
 void invalidate_static_texture_cache() noexcept {
+  if (s_textureReloadRequested.load(std::memory_order_relaxed) &&
+      s_textureReloadRequested.exchange(false, std::memory_order_acquire)) {
+    gfx::texture_replacement::apply_variant();
+    clear_static_texture_caches();
+    ++s_textureCacheStamps;
+  }
   // Nothing has been marked reusable since the last bump, so every entry in every tier is already stale at the current revision.
   if (s_textureCacheStamps == 0) {
     return;
@@ -1150,20 +1178,7 @@ void invalidate_static_texture_cache() noexcept {
   if (s_staticTextureCacheValidationRevision == 0) {
     // Unreachable with a 64-bit counter, but if it ever wraps, no stamped revision may survive into the reused revision.
     s_staticTextureCacheValidationRevision = 1;
-    s_textureObjectCaches.clear();
-    s_tlutObjectCaches.clear();
-    s_staticTextureSourceCache.clear();
-    s_staticPaletteTextureSourceCache.clear();
-    s_paletteContentCache.clear();
-    s_texObjSourceKeys.clear();
-    s_texObjPaletteSourceKeys.clear();
-    s_texObjSourceKeyMemo.reset();
-    s_texObjPaletteSourceKeyMemo.reset();
-    clear_static_source_front_cache();
-    for (auto& entry : s_textureResolveIdentityCache) {
-      entry.valid = false;
-      entry.binding.reset();
-    }
+    clear_static_texture_caches();
   }
 
   // Everything else is revision-gated: the texture object memo, the TLUT textures (re-proved by palette digest), the static source front cache and the resolve identity cache all miss on the new revision without being torn down, so the bump costs one increment instead of dropping GPU textures and rebuilding hash tables.
@@ -2201,6 +2216,10 @@ wgpu::SamplerDescriptor aurora::gfx::TextureBind::get_descriptor() const noexcep
     maxLod = 0.f;
   }
   u16 maxAnisotropy = wgpu_aniso(texObj.max_aniso());
+  if (ref && ref->isReplacement) {
+    // The extra detail would otherwise blur away on ground seen at a low angle.
+    maxAnisotropy = std::max<u16>(aurora::webgpu::g_graphicsConfig.textureAnisotropy, 1);
+  }
   if (maxAnisotropy > 1 && !supports_wgpu_aniso(magFilter, minFilter, mipFilter)) {
     maxAnisotropy = 1;
   }
