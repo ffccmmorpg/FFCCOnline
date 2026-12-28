@@ -96,7 +96,7 @@ PPC_NATIVE_OVERRIDE_VOID(801a3880, GX__SetChanAmbColor_8017039c, (uint32_t c, ui
 extern "C" void GX__SetChanCtrl_80170570(uint32_t ch, uint32_t en, uint32_t as, uint32_t ms, uint32_t lm, uint32_t df, uint32_t af);
 PPC_NATIVE_OVERRIDE_VOID(801a3aac, GX__SetChanCtrl_80170570, (uint32_t ch, uint32_t en, uint32_t as, uint32_t ms, uint32_t lm, uint32_t df, uint32_t af), (ch, en, as, ms, lm, df, af));
 extern "C" void GX__SetChanMatColor_80170474(uint32_t c, uint32_t cp);
-PPC_NATIVE_OVERRIDE_VOID(801a3974, GX__SetChanMatColor_80170474, (uint32_t c, uint32_t cp), (c, cp));
+// 801a3974 (GXSetChanMatColor) is in ffcc_smooth_world.cpp
 extern "C" void GX__SetNumChans_8017054c(uint32_t n);
 PPC_NATIVE_OVERRIDE_VOID(801a3a68, GX__SetNumChans_8017054c, (uint32_t n), (n));
 extern "C" void GX__SetAlphaCompare_80172088(uint32_t c0, uint32_t r0, uint32_t op, uint32_t c1, uint32_t r1);

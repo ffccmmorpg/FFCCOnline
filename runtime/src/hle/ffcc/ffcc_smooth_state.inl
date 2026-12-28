@@ -130,7 +130,7 @@ void MoveCamera() {
 
 // ---- characters and everything else with a model
 struct Posed { uint32_t tick = 0, anim = 0; float start = 0, time = 0; };
-struct Poses { Posed now, was; };
+struct Poses { Posed now, was; uint32_t drawn = 0, drawnBefore = 0; };
 std::unordered_map<uint32_t, Poses> g_poses;          // by CChara::CModel: when and at which moment of its animation it was posed
 uint32_t g_posing = 0;                                // the model being posed for a picture in between
 
@@ -138,6 +138,14 @@ void NotePose(uint32_t model) {
     Poses& p = g_poses[model];
     if (p.now.tick != g_tick) p.was = p.now;
     p.now = {g_tick, R32(model + 0xD0), ::Memory::ReadFloat32(model + 0xBC), ::Memory::ReadFloat32(model + 0xB4)};
+}
+
+void NoteDrawn(uint32_t handle) {                     // as in CCharaPcs::CHandle::draw
+    const uint32_t model = R32(handle + 0x168), flags = R32(handle + 8);
+    if (model == 0 || !(flags & 1) || (flags & 0x400000) || (::Memory::ReadFloat32(model + 0x9C) == 0 && !(flags & 0x80))) return;
+    Poses& p = g_poses[model];
+    if (p.drawn != g_tick) p.drawnBefore = p.drawn;
+    p.drawn = g_tick;
 }
 
 struct Model { uint32_t at, data, nodes, count; };
@@ -181,6 +189,8 @@ bool PoseModel(CpuContext* ctx, uint32_t at) {
     if (found == g_poses.end() || found->second.now.tick != g_tick) return false;
     const Posed &now = found->second.now, &was = found->second.was;
     if (was.tick + 1 != g_tick || Length(Column(Load(g_now, at + 0x68), 3) - Column(Load(g_before, at + 0x68), 3)) > kFar) return false;
+    // Out of sight a game frame ago: it may not have had its size and place yet (what a goblin throws was as big as its model).
+    if (found->second.drawn == g_tick && found->second.drawnBefore + 1 != g_tick) return false;
     MixMatrix(at + 0x38); MixMatrix(at + 0x68); MixMatrix(at + 8);
     Put(at + 0x9C, Mix(WasF(at + 0x9C), NowF(at + 0x9C)));
     MixFloats(at + 0x110, 4);
@@ -256,6 +266,10 @@ void MoveCharacters(CpuContext* ctx) {
     if (In(head)) for (uint32_t h = Now(head + 0x160); In(h, 0x190) && h != head && ++guard < 1000; h = Now(h + 0x160)) {
         const uint32_t model = Now(h + 0x168);
         if (model != 0 && Was(h + 0x168) == model && PoseModel(ctx, model)) moved.push_back(model);
+    }
+    for (uint32_t i = 0; i < 0x28; ++i) {                              // what the world map's menus show
+        const uint32_t h = Now(0x802EA1C0u + 0x774 + i * 4), model = ModelOf(h);
+        if (model != 0 && Was(0x802EA1C0u + 0x774 + i * 4) == h && Was(h + 0x168) == model && std::find(moved.begin(), moved.end(), model) == moved.end() && PoseModel(ctx, model)) moved.push_back(model);
     }
     const auto has = [&](uint32_t m) { return std::find(moved.begin(), moved.end(), m) != moved.end(); };
     for (const Held& h : held) if (has(h.part) && has(h.whole)) {
@@ -437,6 +451,16 @@ void MoveBend(uint32_t w) {
     if (a != b && turn >= 1 && turn < 180 && std::abs(b - a) <= 2 * int(turn) + 1) ::Memory::Write16(w, uint16_t(int16_t(std::lround(a + (b - a) * g_part))));
 }
 
+// Where an effect is on the screen is worked out when it is drawn. One that was not drawn a game frame ago, as in its first
+// steps, has something there that was never meant to be seen: another effect's place, or any size at all.
+bool SeenBefore(uint32_t o) {
+    const Mtx34 a = Load(g_before, o + 0x40), b = Load(g_now, o + 0x40);
+    const bool young = Was(o + 0xC) <= 0x2000;
+    const float was = Length(Column(a, 0)) + Length(Column(a, 1)) + Length(Column(a, 2)), now = Length(Column(b, 0)) + Length(Column(b, 1)) + Length(Column(b, 2));
+    const float most = young ? 1.3f : 3.0f;
+    return was <= now * most && now <= was * most && Length(Column(b, 3) - Column(a, 3)) < (young ? 15.0f : 100.0f);
+}
+
 void MoveParticle(uint32_t o, uint32_t size) {        // one _pppPObject
     const uint32_t owner = Now(o + 8);
     if (!In(owner, 0x10) || Now8(o + 0x7C) != 0) return;
@@ -447,15 +471,24 @@ void MoveParticle(uint32_t o, uint32_t size) {        // one _pppPObject
         MixMatrix(o + 0x10);
         const uint32_t end = o + std::min(Now(kind + 0x20), size);
         uint32_t from = o + 0x80;
+        std::vector<std::pair<uint32_t, uint32_t>> tails;
         for (uint32_t w = from; w + 4 <= end;) {
             const uint32_t tail = MoveOwnTail(w, end);
             if (!tail) { w += 4; continue; }
             MixWords(from, w);
+            tails.push_back({w, w + tail});
             from = w += tail;
         }
         MixWords(from, end);
-        for (uint32_t w = o + 0x80; w + 0x14 <= end; w += 4) { MoveInk(w, Now(o + 0xC) >> 12, Was(o + 0xC) >> 12); MoveBend(w); }
-        if (!Same(o + 0x40, 48) && !g_cut) MixMatrix(o + 0x40);       // as the camera sees it
+        for (uint32_t w = o + 0x80; w + 0x14 <= end; w += 4) { 
+            // The numbers of a tail look like an angle: turning those chose another place as its newest, and its light jumped.
+            if (std::any_of(tails.begin(), tails.end(), [&](const auto& t) { return w + 0x14 > t.first && w < t.second; })) continue;
+            MoveInk(w, Now(o + 0xC) >> 12, Was(o + 0xC) >> 12);
+            MoveBend(w);
+        }
+        if (!Same(o + 0x40, 48) && !g_cut) {                          // as the camera sees it
+            if (SeenBefore(o)) MixMatrix(o + 0x40); else Store(o + 0x40, Join(g_view, Join(g_placeNow, Load(g_now, o + 0x40))));
+        }
     } else if (!g_cut) Store(o + 0x40, Join(g_view, Join(g_placeNow, Load(g_now, o + 0x40))));
 }
 
@@ -535,7 +568,13 @@ void MoveFades() {
     for (uint32_t i = 0; i < 4; ++i) {
         const uint32_t f = 0x80268E90u + 4 + i * 0x2C;
         const int now = int(Now(f)), was = int(Was(f)), all = int(Now(f + 4));
-        if (i == 1 || was != now + 1 || !Same(f + 4, 0x18) || all <= 0 || all > 100000 || (i == 0 && was >= all - 1)) continue;
+        if (i == 1) {                                 // the script says every game frame how dark it is, in two colours
+            const bool on = now != 0 || Now(f + 0x10) != 0, wasOn = was != 0 || Was(f + 0x10) != 0;
+            if (on && wasOn && Same(f + 0x10, 8)) MixBytes(f + 8, 8);
+            else if (on && !wasOn) for (const uint32_t alpha : {f + 0xB, f + 0xF}) ::Memory::Write8(alpha, uint8_t(std::lround(Now8(alpha) * g_part)));
+            continue;
+        }
+        if (was != now + 1 || !Same(f + 4, 0x18) || all <= 0 || all > 100000 || (i == 0 && was >= all - 1)) continue;
         ::Memory::Write32(f, uint32_t(std::lround((float(now) + 1 - g_part) * 256))); ::Memory::Write32(f + 4, uint32_t(all * 256));
         MixFloats(f + 0x1C, 4);
     }
@@ -587,6 +626,7 @@ void MoveEverything(CpuContext* ctx, float part) {
     }
     MoveFades();
     MoveMenus();
+    MixFloats(0x802FF414u, 15);                       // the wheel of the world map's menu: where its things and their names are
 }
 
 // WIICOMPILED_SMOOTH_CHECK=1: taken all the way to this game frame, everything has to be where the game put it.

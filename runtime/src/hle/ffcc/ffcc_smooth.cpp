@@ -49,6 +49,7 @@ extern "C" void func_80047528(CpuContext* ctx);   // CGraphicPcs::drawFlip
 extern "C" void func_80102FB4(CpuContext* ctx);   // _InitGxFunc
 extern "C" void func_80071B64(CpuContext* ctx);   // CChara::CModel::calcMatrix
 extern "C" void func_80071078(CpuContext* ctx);   // CChara::CModel::dynamics
+extern "C" void func_80074598(CpuContext* ctx);   // CCharaPcs::CHandle::draw
 extern "C" void func_800722F4(CpuContext* ctx);   // CChara::CModel::CalcSkin
 extern "C" void func_8002FDB0(CpuContext* ctx);   // CMapMng::SetViewMtx
 extern "C" void func_8002E1C0(CpuContext* ctx);   // COctTree::SetDrawFlag
@@ -356,6 +357,7 @@ void AfterFlip(CpuContext* ctx) {
     MakeStill();
     if (!g_known) { g_known = true; g_next = {}; return; }
     LookAtCamera();
+    if (FfccSmooth::WorldTurned()) return;
     const auto start = VI_HLE_LastRetrace();
     const auto after = [](double ms) { return std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(ms)); };
     constexpr double kTickMs = kTick * 1000, kShown = 6.5;             // the game's own pictures appear this long after the retrace
@@ -414,5 +416,8 @@ extern "C" void smooth_pose_80071b64(CpuContext* ctx) { if (!SmoothImpl::g_drawi
 REGISTER_NATIVE_FUNCTION_AS(0x80071B64, smooth_pose_80071b64, "smooth_pose_80071b64");
 extern "C" void smooth_swing_80071078(CpuContext* ctx) { if (!SmoothImpl::Swing(ctx)) func_80071078(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x80071078, smooth_swing_80071078, "smooth_swing_80071078");
+
+extern "C" void smooth_model_80074598(CpuContext* ctx) { if (!SmoothImpl::g_drawing) SmoothImpl::NoteDrawn(ctx->gpr[3]); func_80074598(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x80074598, smooth_model_80074598, "smooth_model_80074598");
 
 #endif
