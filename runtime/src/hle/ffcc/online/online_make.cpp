@@ -15,6 +15,9 @@
 #if defined(RECOMP_PROJECT_FFCC)
 
 extern "C" void func_800F6AB0(CpuContext* ctx);   // CMenuPcs::CallWorldParam
+extern "C" void func_800F0A70(CpuContext* ctx);   // CMenuPcs::CalcCharaSelect: the world map's page "who plays"
+extern "C" void func_800F2B00(CpuContext* ctx);   // CMenuPcs::CalcChara
+extern "C" void func_800F98BC(CpuContext* ctx);   // CMenuPcs::DrawCMakeMenu
 extern "C" void func_800EEB1C(CpuContext* ctx);   // CMenuPcs::ChgModel(place, tribe, look, gender)
 
 namespace FfccOnline {
@@ -28,11 +31,12 @@ constexpr uint32_t kStateSize = 0x48, kWindowSize = 0xC, kInfo = 0x8030BB58u, kN
 constexpr uint32_t kCalc = 0x80173BA4u, kDraw = 0x80173794u, kModel = 0x800EEB1Cu, kLoaded = 0x80073D64u, kDrawInit = 0x80096148u, kLoadInit = 0x800A29DCu;
 constexpr uint32_t kWorks = 0x8021EEC0u + 0x13F0, kWorkSize = 0xC30;
 constexpr uint32_t kStepMode = 0x10, kStep = 0x16, kRow = 0x28, kSelect = 0x26;
-constexpr uint32_t kHandles = kMenu + 0x774 + 0x20 * 4, kModels = kMenu + 0x824, kModelSize = 0x34;       // CMenuPcs::m_wm: m_handles, m_charaModelData
+constexpr uint32_t kHandles = kMenu + 0x774 + 0x20 * 4, kObjects = kMenu + 0x814, kObjectSize = 0x50, kModels = kMenu + 0x824, kModelSize = 0x34;       // CMenuPcs::m_wm: m_handles, m_worldObjData, m_charaModelData
 constexpr int kNobody = 999, kLongest = 7, kNaming = 1, kGender = 2, kTribe = 3;      // the last three: steps
 
-bool g_open = false;
-int g_slot = 0;
+bool g_open = false, g_map = false;             // g_map: from the world map's page, which waits below
+int g_slot = 0, g_spare = 0;                    // g_spare: a place nobody has, or -1
+std::vector<std::pair<uint32_t, uint8_t>> g_before;     // what the page had where this screen works
 std::array<int, 3> g_shown{-1, -1, -1};         // who stands there: tribe, look, gender
 std::array<int, 3> g_coming{-1, -1, -1};        // who is loaded meanwhile, in a place nobody sees
 bool g_loading = false;
@@ -49,8 +53,6 @@ template <size_t N> std::array<uint8_t, N> Swap(uint32_t at, const std::array<ui
     return was;
 }
 int Short(uint32_t at) { return int16_t(uint16_t(g_state[at] << 8 | g_state[at + 1])); }
-
-int Spare() { return g_slot ? 0 : 1; }
 
 // Names travel to other PCs and into files, where only plain letters are safe.
 std::string Plain(const std::string& name) {
@@ -70,15 +72,28 @@ void Open(CpuContext* ctx, const MakeOrder& order) {
     g_state.fill(0); g_window.fill(0);
     g_shown = g_wish = {-1, -1, -1};
     g_loading = false;
+    g_map = order.map; g_before.clear();
+    RT_LOG(RT_TAG_OS) << "online: the game's own creation, place " << g_slot << (g_map ? " on the map" : "") << std::endl;
+    g_spare = g_slot ? 0 : 1;
+    if (g_map) {
+        g_spare = -1;
+        for (int i = 0; i < 8; ++i) if (i != g_slot && Mem::Read32(kWorks + uint32_t(i) * kWorkSize + 0x3A4) == 0) g_spare = i;
+        const auto keep = [](uint32_t at, uint32_t size) { for (uint32_t i = 0; i < size; ++i) g_before.emplace_back(at + i, Mem::Read8(at + i)); };
+        keep(kWorks + uint32_t(g_slot) * kWorkSize, kWorkSize);
+        for (const uint32_t object : {22u, 32u + uint32_t(g_slot)}) keep(Mem::Read32(kObjects) + object * kObjectSize, kObjectSize);
+        return;
+    }
     for (uint32_t i = 0; i < 8; ++i) GameCall(ctx, kLoadInit, kWorks + i * kWorkSize);     // setting out writes them anew
     for (uint32_t i = 0; i < 8; ++i) Mem::Write32(kWorks + i * kWorkSize + 0x3A4, 0);
     for (const Character& c : order.others) MakeCharacter(ctx, c, uint32_t(c.slot));       // nobody twice in one caravan
-    RT_LOG(RT_TAG_OS) << "online: the game's own creation, place " << g_slot << std::endl;
 }
-void Close(CpuContext* ctx) {
+void Close(CpuContext* ctx, bool stay = false) {       // stay: the character that was made, for the map's page
     g_open = false;
     TypeName(false);
-    for (const int place : {g_slot, Spare()}) GameCall(ctx, kModel, kMenu, uint32_t(place), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);     // ChgModel: nobody stands there
+    for (const auto& [at, value] : g_before) Mem::Write8(at, value);        // the page puts the character in itself
+    g_before.clear();
+    if (stay) Mem::Write8(Mem::Read32(kModels) + uint32_t(g_slot) * kModelSize + 0xC, 1);
+    for (const int place : {stay ? -1 : g_slot, g_spare}) if (place >= 0) GameCall(ctx, kModel, kMenu, uint32_t(place), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);     // ChgModel: nobody stands there
 }
 
 void Keys(uint16_t& press) {
@@ -99,16 +114,23 @@ void Keys(uint16_t& press) {
 // The game shows the character once it is chosen. Here it is there while somebody looks through them. The game's window
 // is not drawn as long as nobody is loaded, so the next one is loaded in another place, and then they change places.
 void Bring(CpuContext* ctx, const std::array<int, 3>& who) {
+    if (g_spare < 0) {                          // a full caravan: straight to its place
+        g_shown = who; g_loading = false;
+        ctx->gpr[3] = kMenu; ctx->gpr[4] = uint32_t(g_slot); ctx->gpr[5] = uint32_t(who[0]); ctx->gpr[6] = uint32_t(who[1]); ctx->gpr[7] = uint32_t(who[2]);
+        func_800EEB1C(ctx);
+        return;
+    }
     g_coming = who; g_loading = true;
-    GameCall(ctx, kModel, kMenu, uint32_t(Spare()), uint32_t(who[0]), uint32_t(who[1]), uint32_t(who[2]));
+    GameCall(ctx, kModel, kMenu, uint32_t(g_spare), uint32_t(who[0]), uint32_t(who[1]), uint32_t(who[2]));
 }
 void Arrive(CpuContext* ctx) {
-    const uint32_t here = kHandles + uint32_t(g_slot) * 4, there = kHandles + uint32_t(Spare()) * 4;
-    if (!g_loading || !GameCall(ctx, kLoaded, Mem::Read32(there), 1)) return;
+    if (!g_loading) return;
+    const uint32_t here = kHandles + uint32_t(g_slot) * 4, there = kHandles + uint32_t(g_spare) * 4;
+    if (!GameCall(ctx, kLoaded, Mem::Read32(there), 1)) return;
     const uint32_t old = Mem::Read32(here), models = Mem::Read32(kModels);
     Mem::Write32(here, Mem::Read32(there)); Mem::Write32(there, old);
     Mem::Write8(models + uint32_t(g_slot) * kModelSize + 0xC, g_coming[0] >= 0);       // m_modelChanged: it gets its movements
-    Mem::Write8(models + uint32_t(Spare()) * kModelSize + 0xC, 0);
+    Mem::Write8(models + uint32_t(g_spare) * kModelSize + 0xC, 0);
     g_shown = g_coming; g_loading = false;
 }
 void Preview(CpuContext* ctx) {
@@ -173,7 +195,7 @@ void MakeFrame(CpuContext* ctx) {
         c.trade = int(Mem::Read32(work + 0x3AC)) & 7; c.tribe = Mem::Read16(work + 0x3E0) & 3; c.gender = Mem::Read16(work + 0x3E2) & 1; c.look = Mem::Read16(work + 0x3E4) & 3;
         RT_LOG(RT_TAG_OS) << "online: made " << c.name << ", tribe " << c.tribe << " gender " << c.gender << " look " << c.look << " family " << c.trade << std::endl;
     }
-    Close(ctx);
+    Close(ctx, made && g_map);
     MakeDone(made ? &c : nullptr);
 }
 
@@ -196,5 +218,13 @@ extern "C" void online_model_800eeb1c(CpuContext* ctx) {
     func_800EEB1C(ctx);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x800EEB1C, online_model_800eeb1c, "online_model_800eeb1c");
+
+// The page "who plays" stands still and unseen meanwhile.
+extern "C" void online_choose_800f0a70(CpuContext* ctx) { if (!(MakeCode::g_open && MakeCode::g_map)) func_800F0A70(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x800F0A70, online_choose_800f0a70, "online_choose_800f0a70");
+extern "C" void online_stand_800f2b00(CpuContext* ctx) { if (!(MakeCode::g_open && MakeCode::g_map)) func_800F2B00(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x800F2B00, online_stand_800f2b00, "online_stand_800f2b00");
+extern "C" void online_page_800f98bc(CpuContext* ctx) { if (!(MakeCode::g_open && MakeCode::g_map)) func_800F98BC(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x800F98BC, online_page_800f98bc, "online_page_800f98bc");
 
 #endif // RECOMP_PROJECT_FFCC

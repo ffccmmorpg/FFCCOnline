@@ -181,18 +181,8 @@ bool MakeLocal() {
     while (!g_making.empty() && ::Memory::Read8(RosterEntry(g_making.front().player) + 0xB) == 0) { StopCreating(); g_making.erase(g_making.begin()); }     // no longer wanted
     if (g_making.empty()) return false;
     const uint32_t player = g_making.front().player;
-    const uint32_t pad = 0x80244140u + 4 + player * 0x54;
     if (!CreatingLocal()) {
-        std::vector<Character> others;
-        for (uint32_t i = 0; i < 8; ++i) {
-            const uint32_t work = kCaravanWork + i * 0xC30;
-            if (::Memory::Read32(work + 0x3A4) == 0) continue;
-            Character c;
-            for (uint32_t n = 0; n < 7; ++n) if (const char letter = char(::Memory::Read8(work + 0x3CA + n))) c.name += letter; else break;
-            c.trade = int(::Memory::Read32(work + 0x3AC)); c.tribe = ::Memory::Read16(work + 0x3E0); c.gender = ::Memory::Read16(work + 0x3E2); c.look = ::Memory::Read16(work + 0x3E4);
-            others.push_back(c);
-        }
-        CreateLocal(int(player), std::move(others), [player](const Character* c) {
+        CreateLocal(int(player), g_making.front().slot, [player](const Character* c) {
             if (c) { g_made[player].who = *c; g_made[player].made = true; ::Memory::Write8(RosterEntry(player) + 0xC, 1); }      // SetCMakeEnd
             else ::Memory::Write8(RosterEntry(player) + 0xB, 0);
             g_making.erase(g_making.begin());
@@ -200,8 +190,12 @@ bool MakeLocal() {
         g_makeBefore = 0xFFFF;
     } else {
         static int held = 0;
-        const int8_t x = int8_t(::Memory::Read8(pad + 0x14)), y = int8_t(::Memory::Read8(pad + 0x15));
-        const uint16_t now = uint16_t(::Memory::Read16(pad) | (x < -40 ? kLeft : x > 40 ? kRight : 0) | (y < -40 ? kDown : y > 40 ? kUp : 0));
+        uint16_t now = 0;
+        for (const uint32_t port : {0u, player}) {               // player 1 can always help out
+            const uint32_t pad = 0x80244140u + 4 + port * 0x54;
+            const int8_t x = int8_t(::Memory::Read8(pad + 0x14)), y = int8_t(::Memory::Read8(pad + 0x15));
+            now |= uint16_t(::Memory::Read16(pad) | (x < -40 ? kLeft : x > 40 ? kRight : 0) | (y < -40 ? kDown : y > 40 ? kUp : 0));
+        }
         held = now && now == g_makeBefore ? held + 1 : 0;
         MenuInput(uint16_t((now & ~g_makeBefore) | (held > 8 && held % 2 == 0 ? now & (kUp | kDown | kLeft | kRight) : 0)));
         g_makeBefore = now;
@@ -404,6 +398,24 @@ void KeepProgress(CpuContext* ctx) {
     RT_LOG(RT_TAG_OS) << "online: progress handed over, year " << year << std::endl;
 }
 
+// On the map: who plays on this PC, and how to get to where that is changed ("Set Out" on the wheel). The game never says.
+void DrawParty(CpuContext* ctx) {
+    uint32_t world = 0;
+    if (::Memory::Read32(kMenuPcs + 0x740) != 1 || !::Memory::TryRead32(kWorldState, world) || world < 0x80000000u) return;
+    if (::Memory::Read8(kMenuPcs + 0xD) == 0 || ::Memory::Read16(world + 0x1C) != 4 || ::Memory::Read16(world + 0x10) != 2 || ::Memory::Read8(kMenuPcs + 0x13) != 0) return;     // m_wmMenuRequest, m_menuMode, m_mainState, m_wmMoveExit
+    if (FfccMenus::Paused()) return;
+    const std::string words = FfccControls::Hint("B: Party & Menu");
+    Painter p(ctx);
+    p.Text(-200, -200, " ", kCream, 0.7f);
+    std::vector<uint32_t> works;
+    for (uint32_t i = 0; i < 4; ++i)
+        if (const uint32_t slot = ::Memory::Read32(kPartySlots + i * 4); slot < 8) works.push_back(kCaravanWork + slot * 0xC30);
+    const float x = 495 - p.Width(words, 0.7f), faces = float(works.size()) * 28;        // in the bar at the bottom, before the chalice
+    for (size_t i = 0; i < works.size(); ++i)
+        p.Face(::Memory::Read16(works[i] + 0x3E0) & 3, ::Memory::Read16(works[i] + 0x3E2) & 1, ::Memory::Read16(works[i] + 0x3E4) & 3, x - 6 - faces + float(i) * 28, 390, 26);
+    p.Line(x, 404, words, kCream, 0.7f);
+}
+
 // What is wrong with the connection, for as long as it is; short hiccups are nobody's business.
 std::string LineTrouble(const View& v) {
     static int since = 0;
@@ -443,12 +455,12 @@ void DrawNotice(CpuContext* ctx) {
     if (!line.empty()) {
         const float w = p.Width(line, 0.7f) + 32;
         p.Shade(320 - w / 2, 46, w, 28, 0.8f);
-        p.Centered(320, 51, line, kGold, 0.7f);
+        p.Line(320, 60, line, kGold, 0.7f, 0.5f);
     }
     if (g_frame > g_noticeUntil) return;
     const float w = p.Width(g_notice, 0.7f) + 32;
     p.Shade(320 - w / 2, 14, w, 28, 0.7f);
-    p.Centered(320, 19, g_notice, kCream, 0.7f);
+    p.Line(320, 28, g_notice, kCream, 0.7f, 0.5f);
 }
 
 } // namespace
@@ -484,6 +496,7 @@ extern "C" void online_draw_8009631c(CpuContext* ctx) {
     PrizesPlaces(false);
     if (g_travelling && g_loaded && !PrizesOpen()) MapDraw(ctx);
     FfccMenus::Draw(ctx);
+    DrawParty(ctx);
     if (CreatingLocal()) DrawMenu(ctx);
     MakeFrame(ctx);
     DrawNotice(ctx);

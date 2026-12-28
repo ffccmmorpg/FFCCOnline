@@ -435,8 +435,8 @@ void Draw(CpuContext* ctx) {
         const float w = paint.Width(label, 0.6f) + 16;
         const float at = goal.empty() ? x + 160 - w / 2 : x + 2;
         paint.Image(-1, at, y + 207, w, 15, 0, 0, 1, 1, 0.85f, rgb);
-        paint.Centered(at + w / 2, y + 206, label, kCream, 0.6f);
-        if (!goal.empty()) paint.Text(at + w + 6, y + 207, goal, kGold, std::min(0.55f, 0.55f * (310 - w) / std::max(1.0f, paint.Width(goal, 0.55f))));
+        paint.Line(at + w / 2, y + 214.5f, label, kCream, 0.6f, 0.5f);
+        if (!goal.empty()) paint.Line(at + w + 6, y + 214.5f, goal, kGold, std::min(0.55f, 0.55f * (310 - w) / std::max(1.0f, paint.Width(goal, 0.55f))));
     }
     *ctx = *registers;
 }

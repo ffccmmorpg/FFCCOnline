@@ -424,7 +424,7 @@ void PrizesDraw(Painter& p) {
     p.Text(-200, -200, " ", kCream, 0.8f);
     const float w = p.Width(g_line, 0.8f) + 32;
     p.Shade(420 - w / 2, 396, w, 30, 0.7f);
-    p.Centered(420, 401, g_line, kGold, 0.8f);
+    p.Line(420, 411, g_line, kGold, 0.8f, 0.5f);
 }
 
 } // namespace FfccOnline

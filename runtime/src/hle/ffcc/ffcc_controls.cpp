@@ -234,7 +234,7 @@ void Draw(CpuContext* ctx, bool invite) {
     if (!g_open && !invite) return;
     Painter p(ctx);
     p.Text(-200, -200, " ", kCream, 0.7f);                 // the game leaves its font in another mode; measure in ours
-    if (!g_open) { p.Shade(500, 8, 132, 22, 0.5f); p.Centered(566, 10, "F1: Controls", kCream, 0.6f); return; }
+    if (!g_open) { p.Shade(500, 8, 132, 22, 0.5f); p.Line(566, 19, "F1: Controls", kCream, 0.6f, 0.5f); return; }
     struct Row { const char* what; uint16_t button; const char* cube; };
     static constexpr Row rows[] = {
         {"Move", 0, ""}, {"Use the command, confirm", PAD_BUTTON_A, "A"}, {"Pick up, put down, cancel", PAD_BUTTON_B, "B"},
@@ -246,17 +246,17 @@ void Draw(CpuContext* ctx, bool invite) {
     p.Shade(0, 0, 640, 448, 0.93f);
     p.Centered(320, 34, "Controls", kGold, 1.1f);
     const float left = 278, width = (616 - left) / float(ports.size()), size = ports.size() > 2 ? 0.5f : 0.65f;
-    const auto fit = [&](float x, float y, const std::string& s, int tint) { p.Centered(x, y, s, tint, std::min(size, size * (width - 8) / std::max(1.0f, p.Width(s, size)))); };
+    const auto fit = [&](float x, float y, const std::string& s, int tint) { p.Line(x, y, s, tint, std::min(size, size * (width - 8) / std::max(1.0f, p.Width(s, size))), 0.5f); };
     for (size_t i = 0; i < ports.size(); ++i) {
         const float x = left + width * (float(i) + 0.5f);
-        fit(x, 78, "Player " + std::to_string(ports[i] + 1), kGold);
-        fit(x, 96, Holding(ports[i]), kGrey);
+        fit(x, 88, "Player " + std::to_string(ports[i] + 1), kGold);
+        fit(x, 107, Holding(ports[i]), kGrey);
     }
     float y = 126;
     for (const Row& r : rows) {
         p.Shade(20, y - 4, 600, 27, 0.35f);
-        p.Text(30, y, r.what, kCream, 0.6f);
-        for (size_t i = 0; i < ports.size(); ++i) fit(left + width * (float(i) + 0.5f), y, r.button ? Name(ports[i], r.button) : Moving(ports[i]), kCream);
+        p.Line(30, y + 9.5f, r.what, kCream, 0.6f);
+        for (size_t i = 0; i < ports.size(); ++i) fit(left + width * (float(i) + 0.5f), y + 9.5f, r.button ? Name(ports[i], r.button) : Moving(ports[i]), kCream);
         y += 31;
     }
     p.Centered(320, 384, "The game's own texts show the buttons of a GameCube controller:", kGrey, 0.55f);

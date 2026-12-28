@@ -1,4 +1,4 @@
-// The game's own screen for a new character, in the caravan's camp.
+// The game's own screen for a new character: in the caravan's camp, and over the world map's page "who plays".
 #pragma once
 #include "online_client.h"
 
@@ -9,7 +9,7 @@ namespace FfccOnline {
 void MakeFrame(CpuContext* ctx);        // with the game's menus: runs the screen while the menu wants it
 
 // What the menu says and hears (online_menu.cpp).
-struct MakeOrder { bool wanted = false; int slot = 0, player = 0; std::vector<Character> others; };    // others: in their places
+struct MakeOrder { bool wanted = false, map = false; int slot = 0, player = 0; std::vector<Character> others; };    // others: in their places; map: the game has them
 MakeOrder MakeWanted();
 uint16_t TakeMakeButtons();
 void MakeDone(const Character* c);      // nothing: they stepped back

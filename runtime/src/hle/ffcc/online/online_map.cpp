@@ -299,7 +299,7 @@ void MapDraw(CpuContext* ctx) {
         const std::string text = g_host == g_me ? "You lead the way" : g_crownName + " leads the way";
         p.Shade(20, 18, p.Width(text, 0.7f) + 48, 26, 0.6f);
         p.Crown(30, 25, 18, 1);
-        p.Text(56, 22, text, kCream, 0.7f);
+        p.Line(56, 31, text, kCream, 0.7f);
     } else if (g_crown == g_me && (Mem::Read32(kShown) & 1)) {
         Painter p(ctx);
         p.Crown(30, 8, 22, 1);

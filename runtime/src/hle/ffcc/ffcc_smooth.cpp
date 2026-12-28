@@ -252,7 +252,8 @@ int g_dropped = 0;
 constexpr double kOurs = 6, kGames = 8;               // ms, until measured
 double g_ours = kOurs, g_games = kGames;              // one picture of ours; the game's own work in a game frame
 int g_share = 1;                                      // every how manieth picture of the screen is a new one
-uint32_t g_slower = 0;                                // when that last had to go up: not down again for five seconds
+uint32_t g_slower = 0;                                // when that last changed
+int g_tight = 0, g_easy = 0;                          // for how many game frames there has been too little time, or enough for more
 uint32_t g_drew = 0;                                  // when there last was a picture of ours
 
 // To try other screens and slow moments: WIICOMPILED_SMOOTH_SCREEN=<Hz>; WIICOMPILED_SMOOTH_SLOW=<ms>,<from>,<to>,<game>:
@@ -332,12 +333,15 @@ void AfterFlip(CpuContext* ctx) {
         // As many as the screen shows, or an even part of that if there is no time for all of them.
         // One slow frame (a load, a new effect) does not count; the averages do.
         static double late = 0;                                        // ms after the retrace until our turn
-        if (g_measureAnew) { g_ours = kOurs; g_games = kGames; g_share = 1; g_slower = g_drew = g_tick; late = 0; g_measureAnew = false; }
+        if (g_measureAnew) { g_ours = kOurs; g_games = kGames; g_share = 1; g_tight = g_easy = 0; g_slower = g_drew = g_tick; late = 0; g_measureAnew = false; }
         late += (std::min(std::chrono::duration<double, std::milli>(before - start).count(), 20.0) - late) * 0.1;
         const double refresh = ScreenRefresh(), room = kTickMs - 2 - g_games - late;
         const auto cost = [&](int share) { return refresh / share / 25 * g_ours; };
-        if (cost(g_share) > room && refresh / g_share > 30 && g_tick - g_slower > 10) { ++g_share; g_slower = g_tick; }
-        else if (g_share > 1 && g_tick - g_slower > 125 && cost(g_share - 1) < room * 0.93) --g_share;
+        // A load costs a few pictures, left out below; only what goes on for a second is worth another rate.
+        g_tight = cost(g_share) > room ? g_tight + 1 : 0;
+        g_easy = g_share > 1 && cost(g_share - 1) < room * 0.93 ? g_easy + 1 : 0;
+        if (g_tight > 25 && refresh / g_share > 30) { ++g_share; g_slower = g_tick; g_tight = g_easy = 0; }
+        else if (g_easy > 50 && g_tick - g_slower > 75) { --g_share; g_slower = g_tick; g_tight = g_easy = 0; }
         const double rate = refresh / g_share, each = rate / 25;
         const int whole = int(std::lround(each));
         // A heavy moment: leave pictures out, so that the game itself is never late.

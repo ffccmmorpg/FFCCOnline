@@ -97,6 +97,11 @@ void Painter::Centered(float x, float y, const std::string& text, int tint, floa
     Text(x - Width(text, scale) / 2, y, text, tint, scale, alpha);
 }
 
+void Painter::Line(float x, float cy, const std::string& text, int tint, float scale, float side, float alpha) {
+    constexpr float kMiddle = 16.7f;                   // from the top of a line to the middle of its capitals, at full size
+    Text(std::round(side > 0 ? x - Width(text, scale) * side : x), std::round(cy - kMiddle * scale), text, tint, scale, alpha);
+}
+
 std::vector<std::string> Painter::Wrap(const std::string& text, float width, float scale) {
     std::vector<std::string> lines(1);
     for (size_t at = 0; at < text.size();) {
@@ -115,7 +120,7 @@ void Painter::Title(const std::string& text) {
     Image(kArtCurl, 92, 12, 112, 56, 0, 0);
     Image(kArtCurl, 436, 12, 112, 56, 0, 0, 1, 1, 1, 0xFFFFFF, 8);
     Image(kArtFrames, 157, 10, 326, 56, 0, 368);
-    Centered(320, 24, text, kGold, 1.1f);
+    Line(320, 38.5f, text, kGold, 1.1f, 0.5f);
 }
 
 void Painter::Panel(float x, float y, float w, float h) { Image(kArtFrames, x, y, 416, 264, 0, 0, w / 416, h / 264); }
@@ -136,21 +141,21 @@ static float Pulse() {
 }
 
 void Painter::Glow(float x, float y, float w, float h) { Image(kArtGlow, x, y, 124, 48, 0, 0, w / 124, h / 48, 0.45f + 0.3f * Pulse()); }
-void Painter::Hand(float x, float y) { Image(kArtHand, x + 3 * Pulse(), y, 32, 32, 0, 0); }
+void Painter::Hand(float x, float cy) { Image(kArtHand, x + 3 * Pulse(), cy - 16, 32, 32, 0, 0); }
 
 void Painter::Plaque(float cx, float cy, float w, bool lit, const std::string& text) {
     const float s = w / 280;
     if (lit) Glow(cx - w * 0.6f, cy - 42 * s, w * 1.2f, 84 * s);
     Image(kArtFrames, cx - w / 2, cy - 30 * s, 280, 60, 0, 306, s, s, lit ? 1.0f : 0.7f);
-    Centered(cx, cy - 11, text, lit ? kGold : kCream, 1.1f, lit ? 1.0f : 0.8f);
+    Line(cx, cy + 7.5f * s, text, lit ? kGold : kCream, 1.1f, 0.5f, lit ? 1.0f : 0.8f);
 }
 
 void Painter::Help(const std::string& text, bool left) {
     Shade(0, 384, 640, 40, 1);
     Image(kArtHelpBar, 0, 384, 640, 40, 0, 0);
     const std::string words = FfccControls::Hint(text);
-    if (left) { Text(44, 394, words, kCream, std::min(0.7f, 0.7f * 410 / std::max(1.0f, Width(words, 0.7f)))); return; }
-    Centered(320, 392, words, kCream, std::min(0.85f, 0.85f * 600 / std::max(1.0f, Width(words, 0.85f))));
+    if (left) { Line(44, 404, words, kCream, std::min(0.7f, 0.7f * 410 / std::max(1.0f, Width(words, 0.7f)))); return; }
+    Line(320, 404, words, kCream, std::min(0.85f, 0.85f * 600 / std::max(1.0f, Width(words, 0.85f))), 0.5f);
 }
 
 void Painter::Face(int tribe, int gender, int look, float x, float y, float size, float alpha) {

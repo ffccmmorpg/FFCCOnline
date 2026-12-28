@@ -23,6 +23,8 @@ public:
     void Shade(float x, float y, float w, float h, float alpha);
     void Text(float x, float y, const std::string& text, int tint = kCream, float scale = 1, float alpha = 1);
     void Centered(float x, float y, const std::string& text, int tint = kCream, float scale = 1, float alpha = 1);
+    // Its capitals have their middle at cy. side: x is its left end 0, middle 0.5, right end 1.
+    void Line(float x, float cy, const std::string& text, int tint = kCream, float scale = 1, float side = 0, float alpha = 1);
     float Width(const std::string& text, float scale = 1);
     std::vector<std::string> Wrap(const std::string& text, float width, float scale = 1);
 
@@ -32,7 +34,7 @@ public:
     void Plaque(float cx, float cy, float w, bool lit, const std::string& text);
     void Help(const std::string& text, bool left = false);       // left: there is something at the right
     void Glow(float x, float y, float w, float h);
-    void Hand(float x, float y);
+    void Hand(float x, float cy);                        // points at that height
     void Face(int tribe, int gender, int look, float x, float y, float size, float alpha = 1);
     void Crown(float x, float y, float width, float alpha = 1);      // our own drawing
     void Crest(int crest, float x, float y, float size, float alpha = 1);

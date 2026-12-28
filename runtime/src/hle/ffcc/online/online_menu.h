@@ -32,8 +32,8 @@ enum class Choice { None, Local, SetOut };
 Choice TakeChoice();
 std::string TradeName(int trade);          // read from the game's own tables
 
-// Local multiplayer's roster: one player makes a character, full screen. done gets nothing when they step back.
-void CreateLocal(int player, std::vector<Character> others, std::function<void(const Character*)> done);
+// Local multiplayer's roster: one player makes a character for that place. done gets nothing when they step back.
+void CreateLocal(int player, int slot, std::function<void(const Character*)> done);
 bool CreatingLocal();                      // in the game, not in the camp
 void StopCreating();
 
