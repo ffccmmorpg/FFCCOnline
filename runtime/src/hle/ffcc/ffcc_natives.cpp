@@ -186,8 +186,7 @@ extern "C" void GX__InitTlutObj_80170f80(uint32_t oa, uint32_t da, uint32_t f, u
 PPC_NATIVE_OVERRIDE_VOID(801a4414, GX__InitTlutObj_80170f80, (uint32_t oa, uint32_t da, uint32_t f, uint32_t e), (oa, da, f, e));
 extern "C" void GX__InvalidateTexAll_80171110();
 PPC_NATIVE_OVERRIDE_VOID(801a4660, GX__InvalidateTexAll_80171110, (), ());
-extern "C" void GX__LoadTexObj_80170f2c(uint32_t oa, uint32_t tid);
-PPC_NATIVE_OVERRIDE_VOID(801a43c0, GX__LoadTexObj_80170f2c, (uint32_t oa, uint32_t tid), (oa, tid));
+// 801a43c0 (GXLoadTexObj) is in ffcc_fur.cpp
 extern "C" void GX__LoadTexObjPreLoaded_80170dc8(uint32_t oa, uint32_t tid);
 // PPC_NATIVE_OVERRIDE_VOID(801a4228, GX__LoadTexObjPreLoaded_80170dc8, (uint32_t oa, uint32_t tid), (oa, tid));  // replaced by ffcc_gx.cpp (GameCube signature or globals)
 extern "C" void GX__LoadTlut_80170fa8(uint32_t oa, uint32_t tl);
