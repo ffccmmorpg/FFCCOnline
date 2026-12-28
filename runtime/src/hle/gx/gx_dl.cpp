@@ -15,6 +15,17 @@ namespace aurora::gx::fifo {
 bool in_display_list();
 bool submit_raw_draw(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, uint16_t vtxCount,
                      uint32_t vertexBytes);
+// As in aurora's command_processor.hpp.
+struct PreparedList {
+    std::vector<uint8_t> vertices;
+    std::vector<uint16_t> indices;
+    uint32_t vtxCount = 0;
+    uint32_t vtxSize = 0;
+    GXPrimitive prim{};
+    GXVtxFmt fmt{};
+};
+bool prepare_list(const uint8_t* data, uint32_t size, PreparedList& out);
+bool submit_prepared_list(const PreparedList& list);
 }
 
 namespace {
@@ -485,6 +496,10 @@ struct DlScanCacheRecord {
     uint64_t writeGeneration = kDlWriteGenerationUntracked;
     std::vector<DlCpWrite> cpWrites{};
     std::vector<uint8_t> flattened{};
+    // The list unpacked for quicker drawing, made when it comes a third time: some lists are written anew for every picture.
+    enum class Prepared : uint8_t { kNo, kSeen, kYes, kNever };
+    mutable Prepared prepared = Prepared::kNo;
+    mutable aurora::gx::fifo::PreparedList unpacked{};
 };
 
 struct DlScanCacheState {
@@ -576,6 +591,20 @@ static DlScanCacheProbe ProbeDlScanCache(const uint8_t* list, uint32_t listAddr,
         }
     }
     return probe;
+}
+
+static bool DrawPrepared(const DlScanCacheRecord& record, const uint8_t* list, uint32_t nbytes) {
+    using Prepared = DlScanCacheRecord::Prepared;
+    if (record.prepared == Prepared::kYes) return aurora::gx::fifo::submit_prepared_list(record.unpacked);
+    if (record.prepared == Prepared::kNo) {
+        record.prepared = Prepared::kSeen;
+    } else if (record.prepared == Prepared::kSeen) {
+        // The call before this one had the same layout, but only this call has it in effect for certain once it is drawn.
+        GXCallDisplayList(list, nbytes);
+        record.prepared = aurora::gx::fifo::prepare_list(list, nbytes, record.unpacked) ? Prepared::kYes : Prepared::kNever;
+        return true;
+    }
+    return false;
 }
 
 static size_t DlScanCacheRecordBytes(const DlScanCacheRecord& record) {
@@ -1473,7 +1502,7 @@ extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes)
             if (applyOk) {
                 EnsureAuroraFrameActive();
                 GXMarkFrameWork();
-                GXCallDisplayList(list, nbytes);
+                if (cached == nullptr || !DrawPrepared(*cached, list, nbytes)) GXCallDisplayList(list, nbytes);
 
                 SyncAppliedVtxStateFromHleReal();
                 return;

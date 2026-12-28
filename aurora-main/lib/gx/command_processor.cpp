@@ -1855,7 +1855,7 @@ static u32 calculate_last_vtx_size(GXVtxFmt fmt) {
   return vtxSize;
 }
 
-static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount,
+static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u32 vtxCount, ArrayRef<u16> indices,
                                  gfx::Range vertRange, uint16_t usedPnMtxMask,
                                  HashType matrixTopologySignature,
                                  HashType geometrySignature, bool interpolationIdentityActive);
@@ -1997,6 +1997,11 @@ static const CachedIndexTemplate& cached_index_template(GXPrimitive prim, u16 vt
   entry.vtxCount = vtxCount;
   entry.indexCount = prepare_idx_template(entry.indices, prim, vtxCount);
   return entry;
+}
+
+static ArrayRef<u16> whole_template(GXPrimitive prim, u16 vtxCount) {
+  const auto& indices = cached_index_template(prim, vtxCount).indices;
+  return {indices.data(), indices.size()};
 }
 
 static IndexBuffer handle_draw_idx_buf;
@@ -2173,10 +2178,93 @@ bool submit_raw_draw(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, ui
   const PnMtxUsage matrixUsage = interpolationIdentityActive
                                      ? pn_mtx_usage(vertices, vtxCount, vtxSize)
                                      : PnMtxUsage{};
-  handle_draw_unmerged(prim, fmt, vtxCount, vertRange,
+  handle_draw_unmerged(prim, fmt, vtxCount, whole_template(prim, vtxCount), vertRange,
                        matrixUsage.mask, matrixUsage.topologySignature,
                        interpolationIdentityActive ? draw_geometry_signature(fmt, vertices, vtxCount, vtxSize) : 0,
                        interpolationIdentityActive);
+  return true;
+}
+
+bool prepare_list(const u8* data, u32 size, PreparedList& out) {
+  out = {};
+  u32 pos = 0;
+  while (pos < size) {
+    const u8 cmd = data[pos++];
+    if (cmd == CP_CMD_NOP) {
+      continue;
+    }
+    if (!is_draw_cmd(cmd) || pos + 2 > size) {
+      return false;
+    }
+    const GXPrimitive prim = primitive_from_draw_cmd(cmd);
+    const GXVtxFmt fmt = static_cast<GXVtxFmt>(cmd & CP_VAT_MASK);
+    const u16 vtxCount = read_u16(data + pos, true);
+    pos += 2;
+    if (prim == GX_LINES || prim == GX_LINESTRIP || prim == GX_POINTS) {
+      return false;
+    }
+    if (out.vtxSize == 0) {
+      out.prim = prim;
+      out.fmt = fmt;
+      out.vtxSize = calculate_last_vtx_size(fmt);
+    }
+    const u32 bytes = vtxCount * out.vtxSize;
+    if (fmt != out.fmt || bytes == 0 || pos + bytes > size || out.vtxCount + vtxCount > 0xFFFF) {
+      return false;
+    }
+    for (const u16 index : cached_index_template(prim, vtxCount).indices) {
+      out.indices.push_back(static_cast<u16>(index + out.vtxCount));
+    }
+    out.vertices.insert(out.vertices.end(), data + pos, data + pos + bytes);
+    out.vtxCount += vtxCount;
+    pos += bytes;
+  }
+  return out.vtxCount != 0;
+}
+
+bool submit_prepared_list(const PreparedList& list) {
+  ZoneScoped;
+  if (in_display_list() || frame_interpolation_active()) UNLIKELY {
+    return false;
+  }
+  if (__gx->dirtyState != 0) {
+    __GXSetDirtyState();
+  }
+  __gx->bpSent = 0; // as __GXSendFlushPrim
+  drain();
+  if ((g_gxState.lastVtxFmt == list.fmt ? g_gxState.lastVtxSize : calculate_last_vtx_size(list.fmt)) != list.vtxSize)
+      UNLIKELY {
+    return false;
+  }
+
+  std::lock_guard gpuLock(aurora::renderer_gpu_mutex());
+  const gfx::Range vertRange = gfx::push_verts(list.vertices.data(), list.vertices.size());
+  if (!g_gxState.stateDirty) {
+    auto* const lastDraw = gfx::get_last_draw_command<DrawData>();
+    if (lastDraw != nullptr && lastDraw->instanceCount == 1 && lastDraw->vtxCount + list.vtxCount <= 0xFFFF &&
+        lastDraw->vertRange.offset + lastDraw->vertRange.size == vertRange.offset) {
+      const size_t count = list.indices.size();
+      if (handle_draw_idx_buf.size() < count) {
+        handle_draw_idx_buf.resize(count);
+      }
+      const u16 start = static_cast<u16>(lastDraw->vtxCount);
+      for (size_t i = 0; i < count; ++i) {
+        handle_draw_idx_buf[i] = static_cast<u16>(list.indices[i] + start);
+      }
+      const gfx::Range idxRange = gfx::push_indices(ArrayRef<u16>{handle_draw_idx_buf.data(), count});
+      CHECK(lastDraw->idxRange.offset + lastDraw->idxRange.size == idxRange.offset,
+            "Non-consecutive index ranges ({} < {})", lastDraw->idxRange.offset + lastDraw->idxRange.size,
+            idxRange.offset);
+      lastDraw->vertRange.size += vertRange.size;
+      lastDraw->idxRange.size += idxRange.size;
+      lastDraw->vtxCount += list.vtxCount;
+      lastDraw->indexCount += static_cast<u32>(count);
+      ++gfx::g_mergedDrawCallCount;
+      return true;
+    }
+  }
+  handle_draw_unmerged(list.prim, list.fmt, list.vtxCount, ArrayRef<u16>{list.indices.data(), list.indices.size()},
+                       vertRange, 0, 0, 0, false);
   return true;
 }
 
@@ -2243,14 +2331,14 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
   const PnMtxUsage matrixUsage = interpolationIdentityActive
                                      ? pn_mtx_usage(vertices, vtxCount, vtxSize)
                                      : PnMtxUsage{};
-  handle_draw_unmerged(prim, fmt, vtxCount, vertRange,
+  handle_draw_unmerged(prim, fmt, vtxCount, whole_template(prim, vtxCount), vertRange,
                        matrixUsage.mask, matrixUsage.topologySignature,
                        interpolationIdentityActive ? draw_geometry_signature(fmt, vertices, vtxCount, vtxSize) : 0,
                        interpolationIdentityActive);
   return true;
 }
 
-static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount,
+static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u32 vtxCount, ArrayRef<u16> indices,
                                  gfx::Range vertRange, uint16_t usedPnMtxMask,
                                  HashType matrixTopologySignature,
                                  HashType geometrySignature, bool interpolationIdentityActive) {
@@ -2262,10 +2350,8 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount,
     return;
   }
   // Callers hold the renderer GPU mutex for the whole drain (process() and submit_raw_draw); taking it again per draw only cost a recursive re-entry.
-  const auto& indexTemplate = cached_index_template(prim, vtxCount);
-  const u32 numIndices = indexTemplate.indexCount;
-  const gfx::Range idxRange = gfx::push_indices(ArrayRef<u16>{
-      indexTemplate.indices.data(), indexTemplate.indices.size()});
+  const u32 numIndices = static_cast<u32>(indices.size());
+  const gfx::Range idxRange = gfx::push_indices(indices);
 
   // Build pipeline, bind groups, and push draw command
   BindGroupRanges ranges{};
