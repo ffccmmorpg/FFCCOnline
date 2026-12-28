@@ -11,6 +11,7 @@
 #include "online_people.h"
 #include "online_prizes.h"
 #include "online_share.h"
+#include "online_slots.h"
 #include "online_talk.h"
 
 #include "abi_bridge.h"
@@ -498,6 +499,7 @@ extern "C" void online_draw_8009631c(CpuContext* ctx) {
     FfccMenus::Draw(ctx);
     DrawParty(ctx);
     if (CreatingLocal()) DrawMenu(ctx);
+    SlotsFrame(ctx);
     MakeFrame(ctx);
     DrawNotice(ctx);
     FfccControls::Draw(ctx, ModeScreen() && !MenuOpen());
