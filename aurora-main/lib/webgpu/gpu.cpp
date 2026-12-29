@@ -77,6 +77,7 @@ static std::array<char, 256> g_deviceLostMessage{};
 // Errors raised before initialize() completes must not be fatal: the backend fallback loop retries
 // the next backend, and a broken ICD can raise uncaptured errors mid-probe.
 static std::atomic_bool g_initialized{false};
+static std::atomic_bool g_vsync{true};
 
 namespace {
 
@@ -113,8 +114,9 @@ RenderTargetSize clamp_frame_buffer_size(uint32_t width, uint32_t height) noexce
   return {budgeted.width, budgeted.height};
 }
 
-// V-Sync is never enabled: the guest drives its own pacing, and blocking in Present() couples the
-// whole machine to the monitor (a 120 FPS target on a 75 Hz display runs in slow motion).
+// V-Sync is Mailbox, never Fifo by choice: the display takes the newest picture between two refreshes,
+// so nothing tears, and Present() does not block. The guest drives its own pacing, and blocking there
+// couples the whole machine to the monitor.
 wgpu::PresentMode best_present_mode() {
   const auto supports = [](const wgpu::PresentMode candidate) {
     for (size_t i = 0; i < g_surfaceCapabilities.presentModeCount; ++i) {
@@ -124,9 +126,10 @@ wgpu::PresentMode best_present_mode() {
     }
     return false;
   };
-  // Vulkan prefers Mailbox, every other backend Immediate. Under window capture the Vulkan driver
+  // Without V-Sync, Vulkan still prefers Mailbox. Under window capture the Vulkan driver
   // cannot flip and Immediate leaks about a megabyte per present until the device is lost.
-  const bool preferMailbox = g_backendType == wgpu::BackendType::Vulkan;
+  const bool preferMailbox =
+      g_backendType == wgpu::BackendType::Vulkan || g_vsync.load(std::memory_order_acquire);
   if (preferMailbox && supports(wgpu::PresentMode::Mailbox)) {
     return wgpu::PresentMode::Mailbox;
   }
@@ -911,6 +914,11 @@ bool refresh_surface(bool recreate) {
   return true;
 }
 
+bool set_vsync(bool enabled) noexcept {
+  return g_vsync.exchange(enabled, std::memory_order_acq_rel) != enabled &&
+         g_initialized.load(std::memory_order_acquire);
+}
+
 void resize_swapchain(uint32_t width, uint32_t height, uint32_t native_width, uint32_t native_height, bool force) {
   if (!g_surface || !g_device || width == 0 || height == 0 || native_height == 0 || native_width == 0) {
     return;
@@ -950,6 +958,10 @@ void resize_swapchain(uint32_t width, uint32_t height, uint32_t native_width, ui
   }
   g_graphicsConfig.surfaceConfiguration.width = native_width;
   g_graphicsConfig.surfaceConfiguration.height = native_height;
+  if (const auto presentMode = best_present_mode(); g_graphicsConfig.surfaceConfiguration.presentMode != presentMode) {
+    Log.info("Present mode is now {}", magic_enum::enum_name(presentMode));
+    g_graphicsConfig.surfaceConfiguration.presentMode = presentMode;
+  }
   auto surfaceConfiguration = g_graphicsConfig.surfaceConfiguration;
   surfaceConfiguration.device = g_device;
   g_surface.Configure(&surfaceConfiguration);

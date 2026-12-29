@@ -49,6 +49,10 @@ void aurora_set_skip_unready_pipelines(bool enabled);
 bool aurora_get_skip_unready_pipelines();
 uint32_t aurora_get_queued_pipeline_count();
 
+// Whether the display changes pictures only between two refreshes, so that nothing tears. Never blocks
+// where the display offers another way. On by default; can change at any time.
+void aurora_set_vsync(bool enabled);
+
 // Controls whether display copies bypass the Wii's vertical copy filter.
 void aurora_set_disable_copy_filter(bool disabled);
 // While on, texture copies come out at the size they have at 1x. For copies a game shrinks in order to blur:

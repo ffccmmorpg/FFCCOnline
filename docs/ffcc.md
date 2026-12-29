@@ -144,6 +144,11 @@ hair, scenery and menus placed for its own moment, and then the game's memory is
 online play come out the same. If there is no time for all of them it draws every second or third. F10 > Graphics > "Smooth
 motion" (`dynamic_framerate` under `[video]`) turns it off for the original 25; it can be switched during play.
 
+### VSync
+
+The screen changes pictures only between two refreshes, so nothing tears. The game never waits for the screen: it takes the newest
+finished picture. F10 > Graphics > "VSync" (`vsync` under `[video]`) turns it off; with the Vulkan graphics API it is always on.
+
 ### Sharper textures (optional)
 
 Owners of the Android version of the remaster can have its textures in the port: scenery of levels and towns, characters, monsters and

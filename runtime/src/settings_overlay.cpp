@@ -106,6 +106,7 @@ int g_displayMode = [] {
     return static_cast<int>(AURORA_DISPLAY_MODE_WINDOWED);
 }();
 bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
+bool g_vsync = RuntimeConfigFile::Vsync(true);
 bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
 bool g_textureReplacements = RuntimeConfigFile::TextureReplacements(true);
 bool g_showFps = RuntimeConfigFile::ShowFps(true);
@@ -1030,6 +1031,10 @@ void DrawGraphicsSettings() {
     if (g_displayMode == AURORA_DISPLAY_MODE_EXCLUSIVE) {
         ImGui::TextDisabled(
             "Uses the desktop's resolution and refresh rate.");
+    }
+    if (ImGui::Checkbox("VSync (off: the picture may tear)", &g_vsync)) {
+        aurora_set_vsync(g_vsync);
+        RuntimeConfigFile::SetVsync(g_vsync);
     }
     if (ImGui::Checkbox("Disable copy filter", &g_disableCopyFilter)) {
         aurora_set_disable_copy_filter(g_disableCopyFilter);

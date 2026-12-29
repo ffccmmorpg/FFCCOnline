@@ -1785,6 +1785,15 @@ const AuroraBackend* aurora_get_available_backends(size_t* count) {
 }
 void aurora_set_log_level(AuroraLogLevel level) { aurora::g_config.logLevel = level; }
 void aurora_set_pause_on_focus_lost(bool value) { aurora::g_config.pauseOnFocusLost = value; }
+void aurora_set_vsync(bool enabled) {
+#ifdef AURORA_ENABLE_GX
+  if (aurora::webgpu::set_vsync(enabled)) {
+    aurora::request_surface_reconfigure();
+  }
+#else
+  (void)enabled;
+#endif
+}
 void aurora_set_disable_copy_filter(bool disabled) { aurora::g_config.disableCopyFilter = disabled; }
 bool aurora_get_disable_copy_filter() { return aurora::g_config.disableCopyFilter; }
 void aurora_set_texture_replacements(bool enabled) {
