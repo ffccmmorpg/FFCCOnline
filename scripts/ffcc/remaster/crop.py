@@ -131,10 +131,10 @@ def _clean(new, old):
     return new
 
 
-def cut(original, soft, sheet, x, y, w, h, paint=None, alone=False):
+def cut(original, soft, sheet, x, y, w, h, paint=None, alone=False, redrawn=False):
     """The replacement for `original` (RGBA8), with the original's kind of transparency and its overall colours. With
     `paint`, a sheet laid out like `sheet` but in other colours, the picture is taken from there as it is. `alone`: it has no
-    neighbours that it must meet at its edges."""
+    neighbours that it must meet at its edges. `redrawn`: it has its own outline, not the original's."""
     height, width = original.shape[:2]
     nx, ny = _power(w, width), _power(h, height)
     old = original.astype(np.float64)
@@ -152,7 +152,7 @@ def cut(original, soft, sheet, x, y, w, h, paint=None, alone=False):
     new = resample(source.pixels, sx, sy, w, h, nx, ny)
     if original[..., 3].min() == 255:
         new[..., 3] = 255                   # some sheets carry a mask there that the original scenery has no use for
-    elif soft or alone:
+    elif (soft or alone) and not redrawn:
         small = source.shrink(sx, sy, w, h, width, height, slice(6, 7))[0]
         if _alike(small, old[..., 3:]) < 0.9:
             new[..., 3:] = resample(old[..., 3:], 0, 0, width, height, nx, ny, wrap=True)

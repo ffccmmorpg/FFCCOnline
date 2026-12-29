@@ -10,11 +10,17 @@ BUNDLES = r"assets/Android/[cfmnw]\d{3}"
 LIKE = 0.8
 APART = 22                      # in brightness steps, for a spot of 4 x 4 pixels to count as something else
 RECOLOURED = "every"            # the folder in variants/ that goes for every level
+# The dragon zombie's wings are cut out in another way, which hides the likeness from the search.
+PLACES = {("m021_root.tex", "m021_1"): ("m021", "m021_1")}
+# Leaves of trees that the remaster drew anew: other leaves in a clump of the same shape, with outlines of their own. It has
+# only one layer for the first tree; the disc's second one is the last tree's.
+REDRAWN = {("f028_root.tex", "f028_1"): ("f028", "f028_1"), ("f028_root.tex", "f028_2"): ("f094", "f094_2"),
+           **{(f + "_root.tex", f + n): (f, f + n) for f in ("f084", "f094") for n in ("_1", "_2")}}
 
 
 def rules():
     """What the table depends on."""
-    return "".join(map(inspect.getsource, (_places, _search, learn, bundles, crop._alike))) + repr((LIKE, BUNDLES))
+    return "".join(map(inspect.getsource, (_places, _search, learn, bundles, crop._alike))) + repr((LIKE, BUNDLES, PLACES, REDRAWN))
 
 
 def bundles(archive):
@@ -94,11 +100,15 @@ def _search(item):
         if original is None or t["name"][4:5] == "g":           # g: where it shines, which the remaster does in another way
             out.append((file, "unsupported format", None))
             continue
+        given = PLACES.get((t["file"], t["name"])) or REDRAWN.get((t["file"], t["name"]))
         number = re.sub(r"^.{4}m?(_\w)?.*", r"\1", t["name"].lower())
         # Its own picture if it has one; else it shares another's.
-        own = [k for k in pictures if re.fullmatch(figure + (number if number != "_1" else "(_1)?") + "(_?[a-f])?", k[1].lower())]
+        own = [k for k in pictures if re.fullmatch(figure + (number if number != "_1" else "(_1)?") + "(_?[a-j])?", k[1].lower())]
         best = max([(*_places(pictures[k], original), k) for k in own] or [(-1,)])
-        if best[0] < LIKE:
+        if given:
+            given = "assets/Android/" + given[0], given[1]
+            best = (1, 0, 0, *pictures[given].shape[1::-1], given)
+        elif best[0] < LIKE:
             best = max([best, *((*_places(pictures[k], original), k) for k in pictures if k not in own)], key=lambda m: m[0])
         if best[0] < LIKE:
             out.append((file, "no match found", None))
@@ -122,8 +132,11 @@ def learn(archive, old, tell):
         textures[t["name"][:4].lower()].append((file, t))
     for b in bundles(archive):
         for name, _, _, fmt, _ in unity.textures(archive.read(b)):
-            if fmt in unity.ASTC and re.fullmatch(r"[cfmnw]\d{3}(_?[0-9a-f]|_?m)*", name.lower()):
+            if fmt in unity.ASTC and re.fullmatch(r"[cfmnw]\d{3}(_?[0-9a-f]|_?m|_\d[g-j])*", name.lower()):
                 there[name[:4].lower()].append((b, name))
+    for (_, name), (b, n) in REDRAWN.items():
+        if ("assets/Android/" + b, n) not in there[name[:4]]:
+            there[name[:4]].append(("assets/Android/" + b, n))
     jobs = [(archive.filename, f, there[f], textures[f], f[0] == "m" and f not in several) for f in textures]
     places, painted = {}, {}
     with ProcessPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as pool:
@@ -180,7 +193,10 @@ def _write(item):
         for file, folder, paint, name, *place, t in wanted:
             soft = t["format"] != disc.CMPR
             original, (x, y, w, h) = disc.picture(t), place
-            new = crop.cut(original, soft, sheets[name], *place, paint=sheets.get(paint), alone=True)
-            steps = crop.levels(_mend(new, sheets[name].pixels[y:y + h, x:x + w], original, paint)[0], soft)
+            redrawn = (t["file"], t["name"]) in REDRAWN
+            new = crop.cut(original, soft, sheets[name], *place, paint=sheets.get(paint), alone=True, redrawn=redrawn)
+            if not redrawn:
+                new = _mend(new, sheets[name].pixels[y:y + h, x:x + w], original, paint)[0]
+            steps = crop.levels(new, soft)
             with open(os.path.join(out, folder, file + ".dds"), "wb") as f:
                 f.write(crop.dds(steps))
