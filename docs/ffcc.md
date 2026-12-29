@@ -17,6 +17,11 @@ Working:
   favourites, family, letters), shop and smith.
 - Fusing spells in the command list works for a player on their own. With a second player around, on the same PC or online,
   fused spells come apart and spells are combined by casting them together.
+- Joint spells with friends on other PCs need no timing. Whoever's target lies there first starts the spell; the others put
+  theirs on top. It goes off when the starter lets go. The starter's spell and the ones on top decide what it becomes (Life then
+  Fire: Slow; Fire then Life: Holy), and where a recipe has two versions, a friend letting go before the starter gives the one
+  for casting one after the other (Fira or Firaga). Everybody taking part flares up in the look of the new spell whenever it
+  changes. B backs out. Between players on one PC, with no friend around, the game's own timing counts.
 - Caravans online, with several players on each PC.
 - Two extra players on one keyboard when only two gamepads are present.
 

@@ -538,10 +538,14 @@ void Leave(int which, const std::string& leader) {
 }
 
 // ---- spells
-struct Aim { int slot = 0, state = 0, item = 0, charged = 0, released = 0; float x = 0, y = 0, z = 0; };
+struct Aim {
+    int slot = 0, state = 0, item = 0, charged = 0, released = 0; float x = 0, y = 0, z = 0;
+    int still = 0, result = 0;      // frames since the target last moved; what the spell on it has become
+    std::string lead, with;         // whose target this one lies on; who lies on this one, in the order they came
+};
 struct Aims { int heard = 0; std::vector<Aim> list; };
 std::map<std::string, Aims> g_aims;
-struct Circle { uint32_t slot = 0; float at[3] = {}; bool wanted = false; };
+struct Circle { uint32_t slot = 0; float at[3] = {}; bool wanted = false, joined = false, shown = false; };
 Circle g_circles[8];
 bool g_aimed = false, g_ghost = false, g_searching = false;
 constexpr int kFriendCircle = 16;
@@ -560,35 +564,115 @@ void MakePhantom(int i, const Aim& a, int age) {
     Mem::Write32(o + kSword, 0xFFFFFFFFu); Mem::Write32(o + kLinks, 0);
 }
 
+// ---- casting together with friends on other PCs. Not the moment decides, as between players on one PC, but who came first:
+// whoever's target lies there first starts the spell, others put theirs on top, and it goes off when the starter lets go.
+// A friend who lets go earlier makes it the other spell of two (Fire and Fire: a stronger one, or one after the other).
+// The starter's PC decides, and every PC says only what its own players do, so a slow line cannot spoil it.
+constexpr uint32_t kSlots = 0x564, kRing = 0x6B8, kPadOf = 0xE2, kPadAt = 0x80244144u, kPadStep = 0x54, kRecipes = 0xC7D8, kRecipeCount = 0xC7D4;
+constexpr int kSwordItem = 0x1F8;
+constexpr float kReach = 20, kKeep = 24;
+struct Own { bool casts = false, had = false; float at[3] = {}; int still = 0, result = 0, clash = 0, lost = 0; std::string lead; std::vector<std::string> with; };
+Own g_own[4];
+struct Shown { int result = 0; size_t size = 0; int gone = 0, seen = 0; };
+struct Flare { uint32_t slot = 0; int result = 0, gone = 0; size_t size = 0; };
+Flare g_flares[4];                              // on our own players taking part, in the look of what the spell has become
+std::map<std::string, Shown> g_shown;           // the spells several people are casting, by their starter
+struct Spot { std::string key; int own = -1; const Aim* aim = nullptr; uint32_t object = 0; int item = 0, still = 0; bool sword = false, gone = false, moogle = false; float at[3] = {}; std::string lead; std::vector<std::string> with; int result = 0; };
+
+std::string AimKey(const std::string& id, int slot) { return id + "/" + std::to_string(slot); }
+std::vector<std::string> Split(const std::string& list) {
+    std::vector<std::string> out;
+    std::istringstream in(list);
+    for (std::string one; out.size() < 3 && std::getline(in, one, ',');) if (!one.empty()) out.push_back(one);
+    return out;
+}
+std::string Joined(const std::vector<std::string>& list) { std::string out; for (const std::string& one : list) out += (out.empty() ? "" : ",") + one; return out; }
+bool IsSword(int item) { return item > 0 && item < 0x500 && Mem::Read16(Mem::Read32(kGameAt + kItemTable) + uint32_t(item) * kRow) == kSwordItem; }
+bool Casting(uint32_t p) { const int state = int32_t(Mem::Read32(p + kStateNow)); return (state == 2 || state == 6) && Mem::Read32(p + kSub) == 1; }
+
+// The game's own table of joint spells. The starter's spell comes first, the others in any order; swords are always last.
+struct Recipe { int result = 0; uint32_t row = 0; };
+Recipe FindRecipe(const std::vector<int>& items, bool late, bool* more = nullptr) {
+    Recipe early, other;
+    int first = 1 << 30, last = -1;
+    if (more) *more = false;
+    const uint32_t rows = Mem::Read32(kGameAt + kRecipes), count = Mem::Read32(kGameAt + kRecipeCount);
+    if (items.size() < 2 || !Valid(rows)) return early;
+    for (uint32_t i = 0; i < count && i < 400; ++i) {
+        const uint32_t at = rows + i * 26;
+        int need[4] = {}, sets = 0, wait = 0;
+        for (; sets < 4 && Mem::Read16(at + uint32_t(sets) * 6); ++sets) { need[sets] = Mem::Read16(at + uint32_t(sets) * 6); wait += Mem::Read16(at + uint32_t(sets) * 6 + 2); }
+        if (size_t(sets) < items.size() || need[0] != items[0]) continue;
+        bool fits = true;
+        for (size_t k = 1; k < items.size() && fits; ++k) {
+            fits = false;
+            for (int n = 1; n < sets; ++n) if (need[n] && (need[n] == items[k] || (need[n] == kSwordItem && IsSword(items[k])))) { need[n] = 0; fits = true; break; }
+        }
+        if (!fits) continue;
+        if (size_t(sets) > items.size()) { if (more) *more = true; continue; }
+        const Recipe r{int(Mem::Read16(at + 24)), at};
+        if (wait < first) { first = wait; early = r; }
+        if (wait > last) { last = wait; other = r; }
+    }
+    // Life and an element: the order alone makes the difference.
+    return late || (items.size() == 2 && items[0] != items[1]) ? other : early;
+}
+
+const Spot* FindSpot(const std::vector<Spot>& spots, const std::string& key) { for (const Spot& s : spots) if (s.key == key) return &s; return nullptr; }
+float Apart(const Spot& a, const Spot& b) { return std::hypot(a.at[0] - b.at[0], a.at[1] - b.at[1], a.at[2] - b.at[2]); }
+std::vector<int> ItemsOf(const std::vector<Spot>& spots, const Spot& lead, const std::string& without = "") {
+    std::vector<int> items{lead.item};
+    for (const std::string& key : lead.with) if (const Spot* s = FindSpot(spots, key); s && key != without) items.push_back(s->item);
+    return items;
+}
+bool Fits(const std::vector<Spot>& spots, const Spot& one, const Spot& lead) {
+    std::vector<int> items = ItemsOf(spots, lead, one.key);
+    items.push_back(one.item);
+    bool more = false;
+    return items.size() <= 4 && (FindRecipe(items, false, &more).result != 0 || more);
+}
+// Which of two targets on one spot was there first.
+bool Before(const Spot& a, const Spot& b) {
+    if (a.sword != b.sword) return b.sword;
+    if (a.with.empty() != b.with.empty()) return b.with.empty();
+    if (std::abs(a.still - b.still) > 8) return a.still > b.still;
+    return a.key < b.key;
+}
+
 void AimFrame(CpuContext* ctx) {
     Json rows = Json::List();
     bool any = false;
+    static std::string before;
+    std::string now;
     for (uint32_t i = 0; i < 4; ++i) {
         const uint32_t p = Player(i);
-        if (!p || (p == Moogle() && ChaliceFollows())) continue;
-        const int state = int32_t(Mem::Read32(p + kStateNow));
-        if ((state != 2 && state != 6) || Mem::Read32(p + kSub) != 1) continue;
-        rows.Add(Row({int64_t(i), state, int64_t(Mem::Read32(p + kSpell)), int64_t(Mem::Read32(p + kAiming)), int64_t(Mem::Read32(p + kReleased)),
-                      Hundred(GetF(p + kAimAt)), Hundred(GetF(p + kAimAt + 4)), Hundred(GetF(p + kAimAt + 8))}));
+        if (!p || (p == Moogle() && ChaliceFollows()) || !Casting(p)) continue;
+        const Own& own = g_own[i];
+        Json row = Row({int64_t(i), int64_t(int32_t(Mem::Read32(p + kStateNow))), int64_t(Mem::Read32(p + kSpell)), int64_t(Mem::Read32(p + kAiming)), int64_t(p == Moogle() ? 0 : Mem::Read32(p + kReleased)),
+                        Hundred(GetF(p + kAimAt)), Hundred(GetF(p + kAimAt + 4)), Hundred(GetF(p + kAimAt + 8)), int64_t(own.still), int64_t(own.result)});
+        row.Add(own.lead); row.Add(Joined(own.with));
+        rows.Add(std::move(row));
+        now += std::to_string(i) + (Mem::Read32(p + kReleased) ? "!" : ".") + own.lead + ";" + Joined(own.with) + ";" + std::to_string(own.result) + " ";
         any = true;
     }
-    if ((any && g_now % 2 == 0) || any != g_aimed) { g_out.Set("s", std::move(rows)); g_any = true; }
-    g_aimed = any;
+    if ((any && g_now % 2 == 0) || any != g_aimed || now != before) { g_out.Set("s", std::move(rows)); g_any = true; }
+    g_aimed = any; before = now;
 
     for (Circle& c : g_circles) c.wanted = false;
     int n = 0;
     for (auto it = g_aims.begin(); it != g_aims.end();) {
         if (g_now - it->second.heard > 40) { it = g_aims.erase(it); continue; }
-        for (const Aim& a : it->second.list) if (a.charged && n < 8) { Circle& c = g_circles[n++]; c.wanted = true; c.at[0] = a.x; c.at[1] = a.y; c.at[2] = a.z; }
+        for (const Aim& a : it->second.list) if (a.charged && n < 8) { Circle& c = g_circles[n++]; c.wanted = true; c.joined = !a.lead.empty() || !a.with.empty(); c.at[0] = a.x; c.at[1] = a.y; c.at[2] = a.z; }
         ++it;
     }
     for (int i = 0; i < 8; ++i) {
         Circle& c = g_circles[i];
-        if (!c.wanted && c.slot) Call(ctx, 0x8006A148, {kFlat, std::exchange(c.slot, 0), 0});
+        if ((!c.wanted || c.joined != c.shown) && c.slot) Call(ctx, 0x8006A148, {kFlat, std::exchange(c.slot, 0), 0});
         if (!c.wanted || c.slot) continue;
         c.slot = Call(ctx, 0x8006A178, {kFlat});
+        c.shown = c.joined;
         if (int32_t(c.slot) <= 0) { c.slot = 0; continue; }
-        Call(ctx, 0x8006A350, {kFlat, uint32_t(0x47 + 1 + i % 3) | 0x100, c.slot});
+        Call(ctx, 0x8006A350, {kFlat, uint32_t(0x47 + (c.joined ? 4 : 0) + 1 + i % 3) | 0x100, c.slot});
         ctx->fpr[1].d = 0;
         Call(ctx, 0x8006A2FC, {kFlat, Place(c.at[0], c.at[1], c.at[2])});
         Call(ctx, 0x8006A1B0, {kFlat, uint32_t(kFriendCircle + i), 0});
@@ -628,34 +712,187 @@ void Combined(CpuContext* ctx, const std::string& from, const std::vector<Json>&
     RT_LOG(RT_TAG_OS) << "online: cast together with a friend, spell " << item << std::endl;
 }
 
-void Search(CpuContext* ctx) {
-    if (!g_shared || g_searching || g_aims.empty() || !Player(0)) { func_8010B9B8(ctx); return; }
+// Lets the game itself cast, for these characters only.
+void LetCast(CpuContext* ctx, const std::vector<uint32_t>& who) {
     uint32_t saved[4];
-    struct Guest { std::string id; int slot = 0; uint32_t at = 0; } guests[4];
-    int n = 0;
-    for (uint32_t i = 0; i < 4; ++i) saved[i] = Mem::Read32(kParty + i * 4);
-    uint32_t place = 0;
-    for (const auto& [id, aims] : g_aims) for (const Aim& a : aims.list) {
-        while (place < 4 && Valid(saved[place])) ++place;
-        if (place >= 4) break;
-        MakePhantom(int(place), a, g_now - aims.heard + 3);      // and about three frames on the way
-        guests[n++] = {id, a.slot, Phantom(int(place))};
-        Mem::Write32(kParty + place++ * 4, guests[n - 1].at);
-    }
+    for (uint32_t i = 0; i < 4; ++i) { saved[i] = Mem::Read32(kParty + i * 4); Mem::Write32(kParty + i * 4, i < who.size() ? who[i] : 0); }
     g_searching = true;
     func_8010B9B8(ctx);
     g_searching = false;
     for (uint32_t i = 0; i < 4; ++i) Mem::Write32(kParty + i * 4, saved[i]);
-    for (int i = 0; i < n; ++i) {
-        const uint32_t o = guests[i].at;
-        if (Mem::Read32(o + kSub) != 2 || Mem::Read32(o + kLinks) == 0) continue;
+}
+
+void Together(CpuContext* ctx, const std::vector<Spot>& spots, const Spot& lead) {
+    const Own& own = g_own[lead.own];
+    const Recipe recipe = [&] { bool late = false; for (const std::string& key : own.with) if (const Spot* s = FindSpot(spots, key)) late |= s->gone; return FindRecipe(ItemsOf(spots, lead), late); }();
+    std::vector<const Spot*> free{&lead}, order;
+    for (const std::string& key : own.with) if (const Spot* s = FindSpot(spots, key)) free.push_back(s);
+    int longest = 0;
+    for (uint32_t k = 0; k < free.size(); ++k) longest = std::max(longest, int(Mem::Read16(recipe.row + k * 6 + 2)));
+    std::vector<uint32_t> cast;
+    int phantoms = 0;
+    for (uint32_t k = 0; k < free.size(); ++k) {
+        const int need = Mem::Read16(recipe.row + k * 6);
+        const auto it = std::find_if(free.begin(), free.end(), [&](const Spot* s) { return s && std::find(order.begin(), order.end(), s) == order.end() && (s->item == need || (need == kSwordItem && s->sword)); });
+        if (it == free.end()) return;
+        const Spot& s = **it;
+        order.push_back(&s);
+        uint32_t o = s.object;
+        if (!o) { MakePhantom(phantoms, *s.aim, 0); o = Phantom(phantoms++); }
+        for (int c = 0; c < 3; ++c) PutF(o + kAimAt + uint32_t(c) * 4, lead.at[c]);
+        Mem::Write32(o + kAiming, 1);
+        Mem::Write32(o + kReleased, uint32_t(longest + 1 - int(Mem::Read16(recipe.row + k * 6 + 2))));       // as if everybody had let go just in time
+        cast.push_back(o);
+    }
+    LetCast(ctx, cast);
+    RT_LOG(RT_TAG_OS) << "online: " << cast.size() << " cast together: " << recipe.result << std::endl;
+    for (size_t k = 0; k < order.size(); ++k) {
+        const uint32_t o = cast[k];
+        if (order[k]->object || Mem::Read32(o + kSub) != 2 || Mem::Read32(o + kLinks) == 0) continue;
+        const std::string id = order[k]->key.substr(0, order[k]->key.rfind('/'));
+        const int slot = order[k]->aim->slot;
         Json row = Json::List();
-        row.Add(guests[i].id);
-        for (const int64_t v : {int64_t(guests[i].slot), int64_t(Mem::Read32(o + kSpell)), Hundred(GetF(o + kAimAt)), Hundred(GetF(o + kAimAt + 4)), Hundred(GetF(o + kAimAt + 8)),
+        row.Add(id);
+        for (const int64_t v : {int64_t(slot), int64_t(Mem::Read32(o + kSpell)), Hundred(GetF(o + kAimAt)), Hundred(GetF(o + kAimAt + 4)), Hundred(GetF(o + kAimAt + 8)),
                                 int64_t(Mem::Read32(o + kTogether)), int64_t(int32_t(Mem::Read32(o + kSwordMode))), int64_t(int32_t(Mem::Read32(o + kSword)))}) row.Add(v);
         Say("y", std::move(row));
-        g_aims.erase(guests[i].id);
-        RT_LOG(RT_TAG_OS) << "online: spells combine: " << Mem::Read32(o + kTogether) << std::endl;
+        std::vector<Aim>& list = g_aims[id].list;
+        list.erase(std::remove_if(list.begin(), list.end(), [&](const Aim& a) { return a.slot == slot; }), list.end());
+    }
+}
+
+// What the spell has become: whoever takes part flares up with that spell's own swirl of charging, stronger the more there is in it.
+// (The spells themselves, made small, still darken the whole screen.) The swirl is tied to a character and needs no place.
+void FlareUp(CpuContext* ctx, Flare& flare, uint32_t player, int spell, int starter, float size) {
+    if (flare.slot) Call(ctx, 0x8006A148, {kFlat, std::exchange(flare.slot, 0), 0});
+    if (!spell) return;
+    uint32_t row = 0, entry = 0xFFFF;
+    for (const int one : {spell, starter}) if (entry == 0xFFFF) { row = Mem::Read32(kGameAt + kItemTable) + uint32_t(one) * kRow; entry = Mem::Read16(row + 0x14); }
+    if (entry == 0xFFFF) return;
+    const uint32_t bank = entry & 0x1000 ? 1 : entry & 0x2000 ? 2 : entry & 0x4000 ? 3 : Mem::Read16(row + 0x12);
+    const uint32_t slot = Call(ctx, 0x8006A178, {kFlat});
+    if (int32_t(slot) <= 0) return;
+    flare.slot = slot;
+    Call(ctx, 0x8006A350, {kFlat, bank << 8 | (entry & 0xFF), slot});
+    ctx->fpr[1].d = size;
+    Call(ctx, 0x8006A1F8, {kFlat});
+    Call(ctx, 0x8006A1D0, {kFlat, player});
+    Call(ctx, 0x8006A500, {kFlat});
+}
+void Show(CpuContext* ctx, const std::vector<Spot>& spots) {
+    const auto sound = [&](uint32_t which, const float* at) { Call(ctx, 0x80127650, {Player(0), which, 0x32, 0x96, 0, Place(at[0], at[1], at[2])}); };
+    for (const Spot& s : spots) {
+        if (!s.lead.empty() || (s.with.empty() && !g_shown.count(s.key))) continue;
+        Shown& shown = g_shown[s.key];
+        int gone = 0;
+        for (const std::string& key : s.with) if (const Spot* f = FindSpot(spots, key)) gone += f->gone;
+        shown.seen = g_now;
+        if (s.with.size() != shown.size) sound(s.with.size() > shown.size ? 0x3C : 0x3D, s.at);
+        else if (gone > shown.gone) sound(0x3E, s.at);
+        if (s.result && s.result != shown.result) {
+            Note("the spell of " + s.key + " becomes " + std::to_string(s.result) + ", " + std::to_string(s.with.size() + 1) + " casting, " + std::to_string(gone) + " let go");
+        }
+        shown.result = s.result; shown.size = s.with.size(); shown.gone = gone;
+    }
+    for (auto it = g_shown.begin(); it != g_shown.end();) if (g_now - it->second.seen > 5) it = g_shown.erase(it); else ++it;
+    for (int i = 0; i < 4; ++i) {
+        const auto mine = std::find_if(spots.begin(), spots.end(), [&](const Spot& s) { return s.own == i; });
+        const Spot* starter = mine == spots.end() ? nullptr : mine->lead.empty() ? &*mine : FindSpot(spots, mine->lead);
+        Flare now;
+        if (starter) { now.result = starter->result; now.size = starter->with.size(); for (const std::string& key : starter->with) if (const Spot* f = FindSpot(spots, key)) now.gone += f->gone; }
+        Flare& flare = g_flares[i];
+        if (now.result != flare.result) FlareUp(ctx, flare, Player(uint32_t(i)), now.result, starter ? starter->item : 0, 0.9f + 0.1f * float(now.size) + (now.gone ? 0.3f : 0));
+        now.slot = flare.slot; flare = now;
+    }
+}
+
+void Search(CpuContext* ctx) {
+    if (!g_shared || g_searching || !Player(0)) { func_8010B9B8(ctx); return; }
+    std::vector<Spot> spots;
+    const bool follows = ChaliceFollows();
+    for (uint32_t i = 0; i < 4; ++i) {
+        const uint32_t p = Player(i);
+        Own& own = g_own[i];
+        if (!p || !Casting(p) || !Mem::Read32(p + kAiming)) { own = Own(); continue; }
+        if (p == Moogle() && follows) { own = Own(); if (Mem::Read32(p + kReleased)) LetCast(ctx, {p}); continue; }
+        Spot s;
+        s.key = AimKey(g_me, int(i)); s.own = int(i); s.object = p; s.item = int(Mem::Read32(p + kSpell)); s.sword = IsSword(s.item);
+        s.moogle = p == Moogle(); s.gone = !s.moogle && Mem::Read32(p + kReleased) != 0;
+        for (uint32_t c = 0; c < 3; ++c) s.at[c] = GetF(p + kAimAt + c * 4);
+        const bool moved = !own.casts || std::hypot(s.at[0] - own.at[0], s.at[2] - own.at[2]) > 0.5f;
+        own.still = moved ? 0 : own.still + 1; own.casts = true;
+        std::copy(s.at, s.at + 3, own.at);
+        s.still = own.still; s.lead = own.lead; s.with = own.with;
+        spots.push_back(std::move(s));
+    }
+    for (const auto& [id, aims] : g_aims) for (const Aim& a : aims.list) {
+        if (!a.charged) continue;
+        Spot s;
+        s.key = AimKey(id, a.slot); s.aim = &a; s.item = a.item; s.sword = IsSword(a.item); s.gone = a.released != 0;
+        s.at[0] = a.x; s.at[1] = a.y; s.at[2] = a.z; s.still = a.still + g_now - aims.heard + 3;
+        s.lead = a.lead; s.with = Split(a.with); s.result = a.result;
+        spots.push_back(std::move(s));
+    }
+
+    // Our players: on whose target do theirs lie?
+    for (Spot& s : spots) {
+        if (s.own < 0) continue;
+        Own& own = g_own[s.own];
+        if (!s.lead.empty()) {
+            const Spot* lead = FindSpot(spots, s.lead);
+            const bool mutual = lead && lead->lead == s.key && s.key < lead->key;       // each gave way to the other
+            if (!lead || mutual || (!lead->lead.empty() && lead->lead != s.key) || Apart(s, *lead) > kKeep || !Fits(spots, s, *lead)) s.lead.clear();
+        }
+        if (s.lead.empty()) {
+            const Spot* best = nullptr;
+            bool rival = false;
+            for (const Spot& f : spots) {
+                if (&f == &s || !f.lead.empty() || Apart(s, f) >= kReach || !Fits(spots, s, f)) continue;
+                rival = true;
+                if ((Before(f, s) || (own.clash > 15 && f.key < s.key && f.sword == s.sword)) && (!best || Before(f, *best))) best = &f;
+            }
+            own.clash = rival && !best ? own.clash + 1 : 0;
+            if (best) { s.lead = best->key; own.with.clear(); s.with.clear(); own.clash = 0; }
+        }
+        own.lead = s.lead;
+        if (!s.lead.empty()) { own.had = true; own.lost = 0; }
+    }
+    // And who lies on theirs?
+    for (Spot& s : spots) {
+        if (s.own < 0) continue;
+        Own& own = g_own[s.own];
+        own.result = 0;
+        if (s.lead.empty()) {
+            const auto stays = [&](const std::string& key) { const Spot* f = FindSpot(spots, key); return f && f->lead == s.key && Apart(s, *f) <= kKeep; };
+            s.with.erase(std::remove_if(s.with.begin(), s.with.end(), [&](const std::string& key) { return !stays(key); }), s.with.end());
+            for (const Spot& f : spots) if (f.lead == s.key && stays(f.key) && std::find(s.with.begin(), s.with.end(), f.key) == s.with.end() && Fits(spots, f, s)) s.with.push_back(f.key);
+            bool late = false;
+            for (const std::string& key : s.with) late |= FindSpot(spots, key)->gone;
+            own.result = FindRecipe(ItemsOf(spots, s), late).result;
+        } else s.with.clear();
+        own.with = s.with; s.result = own.result;
+        const uint8_t ring = Mem::Read8(s.object + kRing);                  // the circle's other look: somebody is on it
+        if (const bool joined = !s.lead.empty() || !s.with.empty(); joined != ((ring & 0x40) != 0)) Mem::Write8(s.object + kRing, uint8_t((ring & ~0x40) | (joined ? 0x40 : 0) | 0x10));
+    }
+    Show(ctx, spots);
+
+    // Who has let go?
+    for (const Spot& s : spots) {
+        if (s.own < 0 || !Casting(s.object) || !Mem::Read32(s.object + kReleased)) continue;
+        Own& own = g_own[s.own];
+        if (s.lead.empty()) {
+            if (own.result) { Together(ctx, spots, s); own = Own(); return; }       // the rest next time: the friends' list has changed
+            if (own.had && ++own.lost < 6) continue;                                // the starter has perhaps given way to somebody else
+            LetCast(ctx, {s.object});
+            own = Own();
+            continue;
+        }
+        const Spot* lead = FindSpot(spots, s.lead);
+        std::vector<int> items = ItemsOf(spots, *lead, s.key);
+        items.push_back(s.item);
+        const int pad = int8_t(Mem::Read8(s.object + kPadOf));
+        if (FindRecipe(items, false).result == 0) { LetCast(ctx, {s.object}); own = Own(); }      // somebody is still missing
+        else if (!s.moogle && pad >= 0 && pad < 4 && (Mem::Read16(kPadAt + uint32_t(pad) * kPadStep + 4) & 0x200)) { Call(ctx, 0x80127838, {s.object, 0, 0, 0}); own = Own(); }
     }
 }
 
@@ -730,6 +967,7 @@ void ShareHear(CpuContext* ctx, const Told& told, const Scene& around) {
             a.slot = int(std::clamp<int64_t>(v[0].Int(), 0, 3)); a.state = v[1].Int() == 6 ? 6 : 2; a.item = int(std::clamp<int64_t>(v[2].Int(), 0, 0x4FF));
             a.charged = v[3].Int() != 0; a.released = int(std::clamp<int64_t>(v[4].Int(), 0, 500));
             a.x = Part(v[5]); a.y = Part(v[6]); a.z = Part(v[7]);
+            if (v.size() >= 12) { a.still = int(std::clamp<int64_t>(v[8].Int(), 0, 100000)); a.result = int(std::clamp<int64_t>(v[9].Int(), 0, 0x4FF)); a.lead = v[10].Text(); a.with = v[11].Text(); }
             aims.list.push_back(a);
         }
     }
@@ -974,6 +1212,28 @@ void ShareTest(CpuContext* ctx) {
             for (uint32_t k = 0; k < 28; ++k) if (const char c = char(Mem::Read8(f + 4 + k)); c) name += c; else break;
             if (Mem::Read32(f + 0x40) != 0) RT_LOG(RT_TAG_OS) << "name " << name << " " << Mem::Read32(f + 0x40) << " " << Mem::Read32(f + 0x44) << " args " << Mem::Read32(f + 0x24) << std::endl;
         }
+        if (what == "fx" && in >> n >> x >> y >> z) {           // an effect of the game's: fx <bank * 256 + number> <size> <x> <z from the first player> [1: tied to them]
+            int tied = 0; in >> tied;
+            static uint32_t slot = 0;
+            if (slot) Call(ctx, 0x8006A148, {kFlat, slot, 1});
+            slot = Call(ctx, 0x8006A178, {kFlat});
+            Call(ctx, 0x8006A350, {kFlat, uint32_t(n), slot});
+            if (!(tied & 8)) { ctx->fpr[1].d = x; Call(ctx, 0x8006A1F8, {kFlat}); }
+            ctx->fpr[1].d = 0; if (!(tied & 16)) Call(ctx, 0x8006A2FC, {kFlat, Place(GetF(p + kAt) + y, GetF(p + kAt + 4), GetF(p + kAt + 8) + z)});
+            if (tied & 1) Call(ctx, 0x8006A1D0, {kFlat, p});
+            if (tied & 2) Call(ctx, 0x8006A1B0, {kFlat, uint32_t(kFriendCircle), 0});
+            if (tied & 4) Call(ctx, 0x8006A1B0, {kFlat, 0x207, p});
+            static int32_t made = -1;
+            if (made >= 0) { const uint32_t m = 0x80275EE8u + 0x2A18 + uint32_t(made) * 0x158; RT_LOG(RT_TAG_OS) << "fx before: slot " << Mem::Read32(m + 0x100) << " time " << int32_t(Mem::Read32(m + 0x14)) << " frame " << Mem::Read32(m + 0x34) << " ended " << int(Mem::Read8(m + 0xE5)) << " finished " << int(Mem::Read8(m + 0xE6)) << " visible " << int(Mem::Read8(m + 0xE9)) << " hit " << int(Mem::Read8(m + 0xE8)) << std::endl; }
+            made = int32_t(Call(ctx, 0x8006A500, {kFlat}));
+            if (made >= 0) {
+                const uint32_t m = 0x80275EE8u + 0x2A18 + uint32_t(made) * 0x158;
+                RT_LOG(RT_TAG_OS) << "fx " << std::hex << n << std::dec << " made " << made << " slot " << slot << " mode " << int(Mem::Read8(m + 0xE7)) << " pass " << int(Mem::Read8(m + 0xED)) << " time " << int32_t(Mem::Read32(m + 0x14))
+                    << " at " << GetF(m + 8) << " " << GetF(m + 12) << " " << GetF(m + 16) << " scale " << GetF(m + 0x28) << " " << GetF(m + 0x2C) << std::endl;
+            } else RT_LOG(RT_TAG_OS) << "fx " << n << " not made" << std::endl;
+        }
+        if (what == "stand" && in >> n >> x >> y >> z) { float turn = 0; in >> turn; if (const uint32_t o = Player(uint32_t(n & 3))) { PutAt(o, x, y, z); PutF(o + kTurnGoal, turn); PutF(o + kTurnAt, turn); } }
+        if (what == "castby" && in >> n >> x) if (const uint32_t o = Player(uint32_t(n & 3))) { Mem::Write32(o + kSpell, uint32_t(x)); Call(ctx, 0x80127838, {o, 2, 0, 0}); }
         if (what == "cast" && in >> n) { Mem::Write32(p + kSpell, uint32_t(n)); Call(ctx, 0x80127838, {p, 2, 0, 0}); }
         RT_LOG(RT_TAG_OS) << "test: " << what << " at " << GetF(p + kAt) << " " << GetF(p + kAt + 4) << " " << GetF(p + kAt + 8) << std::endl;
     }
@@ -996,6 +1256,7 @@ void ShareAlone(CpuContext* ctx) {
     const auto registers = std::make_unique<CpuContext>(*ctx);
     ctx->gpr[1] -= 0x100;
     for (Circle& c : g_circles) { if (c.slot) Call(ctx, 0x8006A148, {kFlat, c.slot, 0}); c = Circle(); }
+    for (Flare& f : g_flares) { if (f.slot) Call(ctx, 0x8006A148, {kFlat, f.slot, 0}); f = Flare(); }
     *ctx = *registers;
     g_aims.clear(); g_out = Json(); g_any = false;
 }
@@ -1004,8 +1265,10 @@ void ShareGone() {
     using namespace ShareCode;
     if (g_shared && g_any) { g_out.Set("a", g_where); Tell(g_out); }
     g_shared = false;
-    g_heavy.clear(); g_loot.clear(); g_takenEarly.clear(); g_winners.clear(); g_grabs.clear(); g_gone.clear(); g_missing.clear(); g_lootTo = 0; g_aims.clear();
+    g_heavy.clear(); g_loot.clear(); g_takenEarly.clear(); g_winners.clear(); g_grabs.clear(); g_gone.clear(); g_missing.clear(); g_lootTo = 0; g_aims.clear(); g_shown.clear();
+    for (Own& own : g_own) own = Own();
     for (Circle& c : g_circles) c = Circle();
+    for (Flare& f : g_flares) f = Flare();
     for (int& u : g_unlocking) u = 0;
     g_out = Json(); g_any = g_aimed = g_toldExit = g_moogleTold = false;
     g_exitClass = -2; g_left = -1000;
