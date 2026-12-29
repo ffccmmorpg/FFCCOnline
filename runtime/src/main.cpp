@@ -1064,6 +1064,11 @@ LONG CALLBACK SehLogger(EXCEPTION_POINTERS* info) {
     if ((info->ExceptionRecord->ExceptionCode & 0x20000000u) != 0) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
+    // The same goes for codes without error severity, such as 0x6BA (RPC server unavailable), which
+    // Windows raises and catches while its file picker looks through network drives.
+    if ((info->ExceptionRecord->ExceptionCode >> 30) != 3) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     return ReportFatalSehAndExit(info);
 }
 
