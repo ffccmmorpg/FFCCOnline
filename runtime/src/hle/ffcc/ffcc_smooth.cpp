@@ -291,7 +291,11 @@ bool LeftOut() {
     if (!g_unseen || g_drawing) return false;
     if (g_leftOut == 0) {
         constexpr uint32_t kGraphicPcs = 0x80268E90u, kWanted = 0xBC, kBlurMode = 0xE4, kBlurFades = 0xE8, kBlurs = 0x7358;
-        g_leftOut = R32(kGraphicPcs + kWanted) || R32(kGraphicPcs + kBlurMode) || R32(kGraphicPcs + kBlurFades) || R32(kGraphic + kBlurs) ? -1 : 1;
+        // The coloured filter of the opening copies the screen between its own four quarters: drawn again there, the rest of
+        // its shapes would no longer fit the vertex format.
+        constexpr uint32_t kFilter = kGraphicPcs + 4 + 0x2C;
+        const bool filter = (R32(kFilter) || R32(kFilter + 0x10)) && R32(kFilter + 0x14) == 4;
+        g_leftOut = filter || R32(kGraphicPcs + kWanted) || R32(kGraphicPcs + kBlurMode) || R32(kGraphicPcs + kBlurFades) || R32(kGraphic + kBlurs) ? -1 : 1;
     }
     return g_leftOut > 0;
 }
