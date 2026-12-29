@@ -1,9 +1,10 @@
-"""The map textures on the GameCube disc: names, pictures, and the file name the port gives a replacement."""
+"""The textures on the GameCube disc: names, pictures, and the file name the port gives a replacement."""
 import os, struct
 import numpy as np
 
-# The disc's format byte: (GX texture format, bits per texel). Palette formats are not used by the maps handled here.
+# The disc's format byte: (GX texture format, bits per texel). The palette formats, only used by menus, are separate.
 FORMATS = {0: (6, 32), 1: (4, 16), 5: (0, 4), 6: (14, 4), 7: (3, 16), 8: (3, 16), 9: (1, 8), 10: (14, 4)}
+PALETTES = {2: (9, 8, 256), 3: (8, 4, 16)}       # and the number of colours
 CMPR, RGBA8, IA8 = 14, 6, 3
 
 
@@ -33,12 +34,50 @@ def textures(folder, area):
                 if kind != b"TXTR":
                     continue
                 part = {k: b[at:at + s] for k, at, s in _chunks(b, q, q + length)}
-                width, height = struct.unpack(">II", part[b"SIZE"][:8])
-                fmt, bits = FORMATS.get(part[b"FMT "][0], (None, 0))
-                raw = part[b"IMAG"][:width * height * bits // 8]
-                out.append(dict(name=part[b"NAME"].split(b"\0")[0].decode("latin1"), width=width, height=height,
-                                format=fmt, levels=part[b"FMT "][1], raw=raw))
+                out.append(_texture(part, os.path.basename(path)))
         n += 1
+
+
+def _name(part):
+    return part[b"NAME"].split(b"\0")[0].decode("latin1")
+
+
+def _texture(part, file):
+    width, height = struct.unpack(">II", part[b"SIZE"][:8])
+    fmt, bits = FORMATS.get(part[b"FMT "][0], (None, 0))
+    known = part[b"FMT "][0]
+    if known in PALETTES:
+        fmt, bits, count = PALETTES[known]
+        return dict(name=_name(part), width=width, height=height, format=None, levels=1, file=file, indexed=fmt,
+                    raw=part[b"IMAG"][:width * height * bits // 8], palette=part[b"PALT"][:count * 4])
+    return dict(name=_name(part), width=width, height=height, format=fmt,
+                levels=part[b"FMT "][1], raw=part[b"IMAG"][:width * height * bits // 8], file=file)
+
+
+def loose(folder, where, ending):
+    """Every texture in the files below dvd/<where>, whatever they are packed in."""
+    out, top = [], os.path.join(folder, "files", "dvd", where)
+    if not os.path.isdir(top):
+        raise FileNotFoundError(top)
+    for at, folders, names in os.walk(top):
+        folders.sort()
+        for name in sorted(names):
+            if not name.lower().endswith(ending):
+                continue
+            with open(os.path.join(at, name), "rb") as f:
+                b = f.read()
+            p = b.find(b"TXTR")
+            while p >= 0:
+                if p % 16 == 0 and p + 16 <= len(b):
+                    size = struct.unpack_from(">I", b, p + 4)[0]
+                    if size <= len(b) - p - 16:
+                        part = {k: b[q:q + s] for k, q, s in _chunks(b, p + 16, p + 16 + size)}
+                        if {b"SIZE", b"FMT ", b"NAME", b"IMAG"} <= part.keys():
+                            t = _texture(part, name)
+                            if t["width"] and t["height"]:
+                                out.append(t)
+                p = b.find(b"TXTR", p + 4)
+    return out
 
 
 def _tiles(texels, width, height, tw, th):
@@ -70,6 +109,21 @@ def picture(t):
     texels = np.stack([c0, c1, c2, c3], 1)[np.arange(len(x))[:, None], which].astype(np.uint8)
     small = texels.reshape(-1, 2, 2, 4, 4, 4).transpose(0, 1, 3, 2, 4, 5).reshape(-1, 64, 4)     # 2x2 blocks to 8x8 tiles
     return _tiles(small, w, h, 8, 8)
+
+
+def menu_picture(t):
+    """RGBA8 picture of a menu texture and the two file names of its replacement. The game draws such a texture twice, with
+    another palette each time: green and red are in the first, alpha and blue in the second."""
+    w, h, raw = t["width"], t["height"], np.frombuffer(t["raw"], np.uint8)
+    if t["indexed"] == 9:
+        x = _tiles(raw[:, None], w, h, 8, 4)[..., 0]
+    else:
+        x = _tiles(np.stack([raw >> 4, raw & 15], -1).reshape(-1, 1), w, h, 8, 8)[..., 0]
+    halves = np.frombuffer(t["palette"], np.uint8).reshape(2, -1, 2)
+    first, last = int(x.min()), int(x.max()) + 1
+    name = "tex1_%dx%d_%016x_" % (w, h, _xxh64(t["raw"]))
+    return (np.stack([halves[0, x, 1], halves[0, x, 0], halves[1, x, 1], halves[1, x, 0]], -1),
+            [name + "%016x_%d" % (_xxh64(half[first:last].tobytes()), t["indexed"]) for half in halves])
 
 
 def file_name(t):

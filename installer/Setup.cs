@@ -3,6 +3,7 @@
 // Windows, so it needs nothing installed; that compiler knows C# 5 only.
 //
 // Without windows:  Setup.exe /quiet /iso <image> /to <folder> [/obb <file>] [/servers <file>] [/noshortcut]
+// An update needs no /iso, and no /to when this setup (or its shortcut) put the game there.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -11,9 +12,12 @@ using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Crystal Chronicles PC port setup")]
 [assembly: AssemblyProduct("Crystal Chronicles PC port")]
@@ -89,10 +93,12 @@ class Work {
             Unpack(kit);
             string list = null;
             if (w.Servers != null) { list = Path.Combine(kit, "servers.txt"); File.WriteAllText(list, w.Servers.Replace("\r\n", "\n"), new UTF8Encoding(false)); }
-            string args = "-u " + Quote(Path.Combine(kit, "tools\\install.py")) + " --kit " + Quote(kit) + " --iso " + Quote(w.Iso) + " --to " + Quote(w.To);
+            string args = "-u " + Quote(Path.Combine(kit, "tools\\install.py")) + " --kit " + Quote(kit) + " --to " + Quote(w.To);
+            if (w.Iso != "") args += " --iso " + Quote(w.Iso);
             if (w.Obb != "") args += " --obb " + Quote(w.Obb);
             if (list != null) args += " --servers " + Quote(list);
             Python(Path.Combine(kit, "python\\python.exe"), args);
+            Installed.Remember(w.To);
             if (w.Shortcut) Link();
         } finally {
             Clear(kit);
@@ -152,8 +158,7 @@ class Work {
     void Link() {
         try {
             Type t = Type.GetTypeFromProgID("WScript.Shell"); object shell = Activator.CreateInstance(t);
-            string at = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Crystal Chronicles.lnk");
-            object link = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { at });
+            object link = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { Installed.Shortcut });
             Type l = link.GetType();
             l.InvokeMember("TargetPath", BindingFlags.SetProperty, null, link, new object[] { Exe });
             l.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, link, new object[] { Path.GetDirectoryName(Exe) });
@@ -162,9 +167,57 @@ class Work {
     }
 }
 
+// A game that is already there.
+static class Installed {
+    const string Key = "Software\\Crystal Chronicles PC port";
+    public static string Shortcut { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Crystal Chronicles.lnk"); } }
+
+    public static bool In(string folder) { try { return File.Exists(Path.Combine(folder, "WiiCompiled.exe")); } catch (Exception) { return false; } }
+
+    public static void Remember(string folder) {
+        try { using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Key)) k.SetValue("Folder", folder); } catch (Exception) { }
+    }
+
+    /// Where the last setup put the game, or null. Older setups left only their shortcut behind.
+    public static string Find() {
+        try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Key)) { string f = k == null ? null : k.GetValue("Folder") as string; if (f != null && In(f)) return f; } } catch (Exception) { }
+        try {
+            if (!File.Exists(Shortcut)) return null;
+            Type t = Type.GetTypeFromProgID("WScript.Shell"); object shell = Activator.CreateInstance(t);
+            object link = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { Shortcut });
+            string target = (string)link.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, link, null);
+            string folder = Path.GetDirectoryName(target);
+            if (Path.GetFileName(target).Equals("WiiCompiled.exe", StringComparison.OrdinalIgnoreCase) && In(folder)) return folder;
+        } catch (Exception) { }
+        return null;
+    }
+
+    static string wanted;
+    /// Whether the disc is already unpacked there, so that no image is needed. install.py checks the same.
+    public static bool HasDisc(string folder) {
+        try {
+            string program = Path.Combine(folder, "game\\sys\\main.dol");
+            if (!File.Exists(program)) return false;
+            if (wanted == null) wanted = Regex.Match(Work.KitText("src/projects/ffcc/recomp.yml"), "sha256:\\s*([0-9a-f]{64})").Groups[1].Value;
+            using (SHA256 h = SHA256.Create()) using (FileStream f = File.OpenRead(program))
+                return BitConverter.ToString(h.ComputeHash(f)).Replace("-", "").ToLowerInvariant() == wanted;
+        } catch (Exception) { return false; }
+    }
+
+    /// Windows lets nobody write to a program that is running.
+    public static bool Running(string folder) {
+        if (!In(folder)) return false;
+        try { using (new FileStream(Path.Combine(folder, "WiiCompiled.exe"), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)) return false; }
+        catch (IOException) { return true; } catch (UnauthorizedAccessException) { return false; }
+    }
+}
+
 class Window : Form {
     readonly TextBox iso, to, obb, servers;
-    readonly string remarks;
+    readonly Label disc;
+    readonly bool given;                                             // the list of servers came with the setup or the command
+    string remarks;
+    Label above;
     readonly CheckBox shortcut;
     readonly Button go, cancel;
     readonly ProgressBar bar;
@@ -184,14 +237,14 @@ class Window : Form {
         Label title = Say(this, "Crystal Chronicles PC port", 24, 16, 590, 34); title.Font = new Font("Georgia", 17f, FontStyle.Bold); title.ForeColor = Gold;
         Say(this, "The game is built on this PC from your own disc. Nothing from the game is in this setup.", 26, 52, 590, 22);
         ask = new Panel(); ask.SetBounds(0, 80, 640, 410); Controls.Add(ask);
-        iso = Row("Your disc image (.iso, European version GCCP01)", 4, w.Iso, "Disc images|*.iso;*.gcm|All files|*.*", null);
+        iso = Row("", 4, w.Iso, "Disc images|*.iso;*.gcm|All files|*.*", null); disc = above;
         to = Row("Install to", 68, w.To, null, "Choose where the game goes");
         obb = Row("Sharper and seasonal textures: the .obb of the Android remaster (optional)", 132, w.Obb, "Android data file|*.obb|All files|*.*", null);
         Say(ask, "Servers for playing online, one per line:  name = address", 26, 198, 590, 22);
         servers = new TextBox(); servers.Multiline = true; servers.AcceptsReturn = true; servers.ScrollBars = ScrollBars.Vertical; servers.Font = new Font("Consolas", 9.5f);
-        servers.SetBounds(26, 222, 588, 118); remarks = w.Servers ?? ""; servers.Text = Servers(remarks, false); ask.Controls.Add(servers);
+        servers.SetBounds(26, 222, 588, 118); given = w.Servers != null; if (given) List(w.Servers); ask.Controls.Add(servers);
         shortcut = new CheckBox(); shortcut.Text = "Put a shortcut on the desktop"; shortcut.Checked = w.Shortcut; shortcut.SetBounds(26, 350, 400, 26); ask.Controls.Add(shortcut);
-        Say(ask, "Needs about 6 GB of room for a while, then about 1.5 GB. No internet connection is used.", 26, 378, 590, 22);
+        Say(ask, "Needs about 7 GB of room for a while, then 1.5 GB, or 3 GB with textures. No internet connection is used.", 26, 378, 590, 22);
 
         state = Say(this, "", 26, 494, 590, 22);
         bar = new ProgressBar(); bar.SetBounds(26, 518, 588, 10); bar.Visible = false; Controls.Add(bar);
@@ -199,6 +252,7 @@ class Window : Form {
         cancel = new Button(); cancel.Text = "Close"; cancel.SetBounds(508, 538, 106, 32); cancel.Click += delegate { Close(); }; Controls.Add(cancel);
         foreach (Button b in new Button[] { go, cancel }) { b.UseVisualStyleBackColor = true; b.ForeColor = Color.Black; }
         AcceptButton = go;
+        Look(); to.TextChanged += delegate { Look(); };
         AllowDrop = true;
         DragEnter += delegate(object s, DragEventArgs e) { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
         DragDrop += delegate(object s, DragEventArgs e) {
@@ -207,13 +261,29 @@ class Window : Form {
     }
 
     Label Say(Control on, string text, int x, int y, int w, int h) { Label l = new Label(); l.Text = text; l.SetBounds(x, y, w, h); on.Controls.Add(l); return l; }
+
+    void List(string list) { remarks = list; servers.Text = Servers(list, false); servers.Modified = false; }
+
+    /// What the window says depends on whether the game is already in the chosen folder.
+    void Look() {
+        string folder = to.Text.Trim().Trim('"');
+        bool there = Installed.In(folder);
+        go.Text = there ? "Update" : "Install";
+        disc.Text = Installed.HasDisc(folder) ? "Your disc image: not needed, the disc is already unpacked in this folder" : "Your disc image (.iso, European version GCCP01)";
+        state.Text = there ? "The game is in this folder. An update keeps your saves, settings and textures." : "";
+        if (!given && !servers.Modified) {                           // an installed game's own list, else the one that comes along
+            string own = there ? Path.Combine(folder, "servers.txt") : "";
+            try { List(File.Exists(own) ? File.ReadAllText(own) : Work.KitText("app/servers.txt")); } catch (IOException) { }
+        }
+    }
+
     TextBox Row(string text, int y, string value, string kinds, string folder) {
-        Say(ask, text, 26, y, 590, 22);
+        above = Say(ask, text, 26, y, 590, 22);
         TextBox t = new TextBox(); t.SetBounds(26, y + 24, 490, 26); t.Text = value; ask.Controls.Add(t);
         Button b = new Button(); b.Text = "Browse..."; b.SetBounds(524, y + 22, 90, 29); b.UseVisualStyleBackColor = true; b.ForeColor = Color.Black; ask.Controls.Add(b);
         b.Click += delegate {
             if (kinds != null) using (OpenFileDialog d = new OpenFileDialog()) { d.Filter = kinds; if (d.ShowDialog(this) == DialogResult.OK) t.Text = d.FileName; }
-            else using (FolderBrowserDialog d = new FolderBrowserDialog()) { d.Description = folder; if (d.ShowDialog(this) == DialogResult.OK) t.Text = Path.Combine(d.SelectedPath, Program.Folder); }
+            else using (FolderBrowserDialog d = new FolderBrowserDialog()) { d.Description = folder; if (d.ShowDialog(this) == DialogResult.OK) t.Text = Installed.In(d.SelectedPath) ? d.SelectedPath : Path.Combine(d.SelectedPath, Program.Folder); }
         };
         return t;
     }
@@ -270,6 +340,13 @@ static class Program {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
 
     public static string Check(Wishes w) {
+        if (w.To == "") return "Please choose where the game goes.";
+        try { w.To = Path.GetFullPath(w.To).TrimEnd('\\'); } catch (Exception) { return "This is not a folder: " + w.To; }
+        if (w.To.Length < 3 || w.To.Length == 2) return "Please choose a folder, not a whole drive.";
+        foreach (char c in w.To) if (c > 126) return "Please choose a folder with plain letters only (A to Z). The compiler cannot work in:\n" + w.To;
+        if (w.Obb != "" && !File.Exists(w.Obb)) return "The remaster's data file was not found:\n" + w.Obb;
+        if (Installed.Running(w.To)) return "The game is still running. Please close it first.";
+        if (Installed.HasDisc(w.To)) { w.Iso = ""; return null; }
         if (w.Iso == "") return "Please choose your disc image first.";
         if (!File.Exists(w.Iso)) return "The disc image was not found:\n" + w.Iso;
         byte[] head = new byte[32];
@@ -279,11 +356,6 @@ static class Program {
         string id = Encoding.ASCII.GetString(head, 0, 6);
         if (id == "GCCE01" || id == "GCCJGC") return "This is the " + (id == "GCCE01" ? "American" : "Japanese") + " version of the game. The port only works with the European version (GCCP01) so far.";
         if (id != "GCCP01") return "This is the disc of another game (" + id + ").";
-        if (w.Obb != "" && !File.Exists(w.Obb)) return "The remaster's data file was not found:\n" + w.Obb;
-        if (w.To == "") return "Please choose where the game goes.";
-        try { w.To = Path.GetFullPath(w.To).TrimEnd('\\'); } catch (Exception) { return "This is not a folder: " + w.To; }
-        if (w.To.Length < 3 || w.To.Length == 2) return "Please choose a folder, not a whole drive.";
-        foreach (char c in w.To) if (c > 126) return "Please choose a folder with plain letters only (A to Z). The compiler cannot work in:\n" + w.To;
         return null;
     }
 
@@ -299,6 +371,7 @@ static class Program {
             else if (a == "/servers") { w.Servers = File.ReadAllText(next); ++i; }
         }
         string here = Path.GetDirectoryName(Application.ExecutablePath);
+        if (w.To == "") w.To = Installed.Find() ?? "";
         if (w.To == "") {
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             foreach (char c in home) if (c > 126) { home = Path.GetPathRoot(home); break; }       // see Check
@@ -319,12 +392,8 @@ static class Program {
         SetProcessDPIAware();
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
         try {
-            if (w.Servers == null) {                                 // an installed game's own list, else the one that comes along
-                string own = Path.Combine(w.To, "servers.txt");
-                w.Servers = File.Exists(own) ? File.ReadAllText(own) : Work.KitText("app/servers.txt");
-            }
             if (w.Iso == "") foreach (string f in Directory.GetFiles(here, "*.iso")) { w.Iso = f; break; }
-            if (w.Obb == "") foreach (string f in Directory.GetFiles(here, "*.obb")) { w.Obb = f; break; }
+            if (w.Obb == "" && !Directory.Exists(Path.Combine(w.To, "UserData\\texture_replacements"))) foreach (string f in Directory.GetFiles(here, "*.obb")) { w.Obb = f; break; }
             Application.Run(new Window(w));
             return 0;
         } catch (Exception e) { MessageBox.Show(e.Message, "Crystal Chronicles PC port setup", MessageBoxButtons.OK, MessageBoxIcon.Error); return 1; }

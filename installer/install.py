@@ -3,6 +3,8 @@
 
     python install.py --kit <kit> --iso <disc image> --to <folder> [--obb <remaster .obb>] [--servers <servers.txt>] [--jobs n]
 
+An update needs no --iso: the disc is already unpacked in the folder.
+
 Lines that begin with "@" are for the program in front:  @step <number> <of> <title>   @part <0..100>   @fail <reason>   @done <exe>
 """
 import argparse, hashlib, json, os, pathlib, re, shutil, struct, subprocess, sys, threading, time
@@ -40,6 +42,13 @@ def check_disc(iso):
         if name[:4] == start[:4]:
             raise Stop("This is the %s version of the game. The port only works with the European version (GCCP01) so far." % region)
     raise Stop("This is the disc of another game (%s)." % name)
+
+def running(exe):
+    """Windows lets nobody write to a program that is running."""
+    if not exe.exists(): return False
+    try:
+        with open(exe, "r+b"): return False
+    except PermissionError: return True
 
 def run(cmd, log, on_line=None, **kw):
     log.write("\n> %s\n" % " ".join(map(str, cmd))); log.flush()
@@ -102,14 +111,19 @@ def compile_all(kit, work, steps, log, jobs):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for n in ("--kit", "--iso", "--to"): ap.add_argument(n, type=pathlib.Path, required=True)
-    ap.add_argument("--obb", type=pathlib.Path); ap.add_argument("--servers", type=pathlib.Path)
+    for n in ("--kit", "--to"): ap.add_argument(n, type=pathlib.Path, required=True)
+    ap.add_argument("--iso", type=pathlib.Path); ap.add_argument("--obb", type=pathlib.Path); ap.add_argument("--servers", type=pathlib.Path)
     ap.add_argument("--jobs", type=int, default=0)
     a = ap.parse_args()
     kit, to = a.kit.resolve(), a.to.resolve()
     work, log = to / "setup.tmp", None
     try:
-        check_disc(a.iso)
+        want = re.search(r"sha256:\s*([0-9a-f]{64})", (kit / "src/projects/ffcc/recomp.yml").read_text(encoding="utf8"))[1]
+        good = lambda d: (d / "sys/main.dol").is_file() and hashlib.sha256((d / "sys/main.dol").read_bytes()).hexdigest() == want
+        if not good(to / "game"):
+            if not a.iso: raise Stop("Please choose your disc image first.")
+            check_disc(a.iso)
+        if running(to / "WiiCompiled.exe"): raise Stop("The game is still running. Please close it first.")
         if a.obb and not a.obb.is_file(): raise Stop("The remaster's data file was not found: %s" % a.obb)
         ours = {"setup.kit", "setup.tmp", "setup.log", "game", "game.unpacking", "UserData"}
         if to.exists() and not (to / "WiiCompiled.exe").exists() and any(f.name not in ours for f in to.iterdir()):
@@ -117,7 +131,8 @@ def main():
         to.mkdir(parents=True, exist_ok=True)
         fresh = not (to / "game/sys/main.dol").exists()
         free = shutil.disk_usage(to).free
-        if free < NEEDED - (0 if fresh else 2_000_000_000): raise Stop("There is not enough room on this drive: about %d GB are needed, %.1f are free." % (NEEDED // 10**9, free / 1e9))
+        need = NEEDED - (0 if fresh else 2_000_000_000) + (1_000_000_000 if a.obb else 0)
+        if free < need: raise Stop("There is not enough room on this drive: about %d GB are needed, %.1f are free." % (need // 10**9, free / 1e9))
         if work.exists(): shutil.rmtree(work)
         log = open(to / "setup.log", "w", encoding="utf8", errors="replace")
         jobs = a.jobs or max(1, min(os.cpu_count() or 4, memory_gb() * 2 // 3 or 1))
@@ -127,10 +142,7 @@ def main():
         steps.next()
         project = work / "projects/ffcc"
         shutil.copytree(kit / "src", work)
-        manifest = (project / "recomp.yml").read_text(encoding="utf8")
-        want = re.search(r"sha256:\s*([0-9a-f]{64})", manifest)[1]
         game = to / "game"
-        good = lambda d: (d / "sys/main.dol").is_file() and hashlib.sha256((d / "sys/main.dol").read_bytes()).hexdigest() == want
         if not good(game):
             part = to / "game.unpacking"
             shutil.rmtree(part, ignore_errors=True)
@@ -150,6 +162,12 @@ def main():
         steps.next(); translate(kit, work, steps, log, jobs)
         steps.next(); exe = compile_all(kit, work, steps, log, jobs)
 
+        if running(to / "WiiCompiled.exe"):                     # started again meanwhile
+            say("@step", steps.at + 1, len(steps.titles), "Please close the game to finish")
+            for _ in range(1200):
+                time.sleep(.5)
+                if not running(to / "WiiCompiled.exe"): break
+            else: raise Stop("The game was still running. Please close it and start the setup again.")
         steps.next()
         own = to / "servers.txt"
         keep = own.read_bytes() if own.exists() and not a.servers else None      # an update leaves the list alone
@@ -166,7 +184,7 @@ def main():
         if a.obb:
             steps.next()
             try: textures(a.obb, game, to / "UserData", steps, log, jobs)
-            except Stop: say("@note The game is installed, but the sharper textures could not be made. The log has the details.")
+            except Stop as e: say("@note The game is installed, but the sharper textures could not be made: %s" % e)
         say("@done", to / "WiiCompiled.exe")
         return 0
     except Stop as e: say("@fail", e); return 1
@@ -177,21 +195,28 @@ def main():
         shutil.rmtree(work, ignore_errors=True)
 
 def textures(obb, game, user, steps, log, jobs):
-    """Every level by itself, several at a time; each takes about a minute and 1 GB."""
+    """Every level by itself, several at a time; each takes 1 to 2 GB."""
     sys.path.insert(0, str(HERE))
     from remaster_textures import AREAS
     areas = sorted(AREAS, key=lambda n: not AREAS[n]["season"])                # the ones with two looks first
-    total, done, lock = len(areas), 0, threading.Lock()
+    shares, lock = dict.fromkeys(areas, 0.0), threading.Lock()
+    at_once = max(1, min(8, jobs // 2, memory_gb() // 3))
     def one(area):
-        r = subprocess.run([sys.executable, str(HERE / "remaster_textures.py"), str(obb), str(game), str(user), "--area", area],
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace", **QUIET)
-        with lock: log.write("\n" + r.stdout); log.flush()
-        return r.returncode
-    failed = 0
-    with ThreadPoolExecutor(max(1, min(8, jobs // 2, memory_gb() // 3))) as pool:
-        for f in as_completed([pool.submit(one, n) for n in areas]):
-            failed += f.result() != 0; done += 1; steps.part(done / total)
-    if failed: raise Stop("%d levels failed" % failed)
+        p = subprocess.Popen([sys.executable, "-u", str(HERE / "remaster_textures.py"), str(obb), str(game), str(user), "--area", area,
+                              "--progress", "--threads", str(max(1, jobs // at_once))],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace", **QUIET)
+        said = []
+        for line in p.stdout:
+            if line.startswith("@part "):
+                with lock: shares[area] = float(line[6:]); steps.part(sum(shares.values()) / len(areas))
+            else: said.append(line)
+        code = p.wait()
+        with lock:
+            log.write("\n" + "".join(said)); log.flush(); shares[area] = 1.0; steps.part(sum(shares.values()) / len(areas))
+            if code: wrong.append(said[-1].strip() if said else "")
+    wrong = []
+    with ThreadPoolExecutor(at_once) as pool: list(pool.map(one, areas))
+    if wrong: raise Stop("%s%s" % (wrong[0], " (and %d more levels, see setup.log)" % (len(wrong) - 1) if len(wrong) > 1 else ""))
 
 def memory_gb():
     if os.name != "nt": return 16

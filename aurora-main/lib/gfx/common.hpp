@@ -229,7 +229,7 @@ private:
 namespace aurora::gfx {
 inline constexpr bool UseTextureBuffer = false;
 #if defined(RECOMP_PROJECT_FFCC)
-inline constexpr uint64_t UniformBufferSize = 100663296; // 96mb: FFCC fur/texture builds push >24 MB of uniforms in one frame
+inline constexpr uint64_t UniformBufferSize = 134217728; // 128mb: FFCC fur/texture builds were seen to need just over 96 in one frame
 #else
 inline constexpr uint64_t UniformBufferSize = 25165824;  // 24mb
 #endif

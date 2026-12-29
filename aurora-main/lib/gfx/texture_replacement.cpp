@@ -73,6 +73,8 @@ using ReplacementIndex = absl::flat_hash_map<RuntimeTextureKey, ReplacementIndex
 ReplacementIndex s_replacementIndex;
 // Other looks by folder name, from <texture_replacements>/variants/<name>. The chosen one goes before the rest.
 constexpr std::string_view kVariantsFolder = "variants";
+// The one that goes along with every other, and stands in for a name that has no folder of its own.
+constexpr std::string_view kEveryVariant = "every";
 std::map<std::string, ReplacementIndex, std::less<>> s_variants;
 std::atomic<const ReplacementIndex*> s_chosenVariant = nullptr;
 const ReplacementIndex* s_variant = nullptr;
@@ -189,15 +191,25 @@ uint32_t texture_base_level_size(const GXTexObj_& obj) noexcept {
   }
 }
 
-std::optional<uint64_t> compute_referenced_tlut_hash(const GXTexObj_& obj) noexcept {
-  if (!is_palette_format(obj.format()) || obj.tlut >= s_loadedTluts.size()) {
+std::optional<uint64_t> compute_referenced_tlut_hash(const GXTexObj_& obj, const GXTlutObj_* own) noexcept {
+  if (!is_palette_format(obj.format())) {
     return std::nullopt;
   }
 
-  const auto& tlut = s_loadedTluts[obj.tlut];
+  // The palette the texture is drawn with, if the caller knows it. The mirror loses one that is loaded again
+  // after others took its slots.
+  const uint8_t* palette = nullptr;
+  size_t paletteSize = 0;
+  if (own != nullptr && own->data != nullptr) {
+    palette = static_cast<const uint8_t*>(own->data);
+    paletteSize = static_cast<size_t>(own->numEntries) * 2;
+  } else if (obj.tlut < s_loadedTluts.size() && s_loadedTluts[obj.tlut].valid) {
+    palette = s_loadedTluts[obj.tlut].data.data();
+    paletteSize = s_loadedTluts[obj.tlut].data.size();
+  }
   const uint32_t textureSize = texture_base_level_size(obj);
   const auto* textureData = static_cast<const uint8_t*>(obj.data);
-  if (!tlut.valid || textureData == nullptr || textureSize == 0) {
+  if (palette == nullptr || textureData == nullptr || textureSize == 0) {
     return std::nullopt;
   }
 
@@ -234,10 +246,10 @@ std::optional<uint64_t> compute_referenced_tlut_hash(const GXTexObj_& obj) noexc
 
   size_t tlutSize = 2 * (static_cast<size_t>(maxIndex) + 1 - minIndex);
   const size_t tlutOffset = 2 * static_cast<size_t>(minIndex);
-  if (tlutOffset + tlutSize > tlut.data.size()) {
+  if (tlutOffset + tlutSize > paletteSize) {
     return std::nullopt;
   }
-  return XXH64(tlut.data.data() + tlutOffset, tlutSize, 0);
+  return XXH64(palette + tlutOffset, tlutSize, 0);
 }
 
 const TlutMetadata* get_loaded_tlut(const GXTexObj_& obj) noexcept {
@@ -255,7 +267,7 @@ bool ensure_directory(const std::filesystem::path& dir) noexcept {
   return !ec;
 }
 
-RuntimeTextureKey build_runtime_key(const GXTexObj_& obj) noexcept {
+RuntimeTextureKey build_runtime_key(const GXTexObj_& obj, const GXTlutObj_* tlut = nullptr) noexcept {
   RuntimeTextureKey key{
       .width = obj.width(),
       .height = obj.height(),
@@ -268,7 +280,7 @@ RuntimeTextureKey build_runtime_key(const GXTexObj_& obj) noexcept {
     key.textureHash = XXH64(obj.data, textureSize, 0);
   }
   if (key.hasTlut) {
-    key.tlutHash = compute_referenced_tlut_hash(obj).value_or(0);
+    key.tlutHash = compute_referenced_tlut_hash(obj, tlut).value_or(0);
   }
   return key;
 }
@@ -574,6 +586,14 @@ void build_index() noexcept {
     }
   }
 
+  if (const auto every = s_variants.find(kEveryVariant); every != s_variants.end()) {
+    for (auto& [name, index] : s_variants) {
+      if (name != kEveryVariant) {
+        index.insert(every->second.begin(), every->second.end());
+      }
+    }
+  }
+
   Log.info("Indexed {} texture replacements in {} variants", replacement_count(), s_variants.size());
 }
 
@@ -791,14 +811,14 @@ void load_tlut(const GXTlutObj* obj, uint32_t idx) noexcept {
   s_loadedTluts[idx] = {};
 }
 
-std::optional<TextureHandle> find_replacement(const GXTexObj_& obj) noexcept {
+std::optional<TextureHandle> find_replacement(const GXTexObj_& obj, const GXTlutObj_* tlut) noexcept {
   ZoneScoped;
 
   if (!g_config.allowTextureReplacements || !has_work()) {
     return std::nullopt;
   }
 
-  const RuntimeTextureKey key = build_runtime_key(obj);
+  const RuntimeTextureKey key = build_runtime_key(obj, tlut);
   const auto* path = find_replacement_path(key);
   if (path == nullptr) {
     report_missing_key(key, obj);
@@ -831,7 +851,10 @@ size_t replacement_count() noexcept {
 }
 
 bool choose_variant(std::string_view name) noexcept {
-  const auto it = s_variants.find(name);
+  auto it = s_variants.find(name);
+  if (it == s_variants.end() && !name.empty()) {
+    it = s_variants.find(kEveryVariant);
+  }
   const ReplacementIndex* variant = it != s_variants.end() ? &it->second : nullptr;
   return s_chosenVariant.exchange(variant, std::memory_order_release) != variant;
 }

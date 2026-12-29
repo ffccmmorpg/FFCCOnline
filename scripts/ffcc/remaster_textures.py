@@ -3,13 +3,16 @@
 
     python remaster_textures.py <remaster .obb> <disc folder> <game's user folder> [--area river-belle]
 
+Where every texture is in the remaster is known already (remaster/known), so this only cuts them out. After a change to an
+area or to the search, make the table again with --learn; that takes minutes.
+
 The .obb is the large data file of the Android version of FINAL FANTASY CRYSTAL CHRONICLES Remastered Edition; the
 disc folder is the extracted GameCube disc the port already uses (it has a "files" folder inside); the user folder is
 the one with the port's Config.toml. The pack goes to <user folder>/texture_replacements/<area>, and a level's
 look on return visits, in a later year, to texture_replacements/variants/<area>; delete the folders to be rid of them. Textures without a sharper version in the remaster are left out, and the game uses its own for them.
 
 Needs Python 3.9 or later with numpy. Nothing is downloaded, and none of the input files are changed."""
-import argparse, os, re, sys, zipfile
+import argparse, hashlib, inspect, json, os, re, sys, zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
@@ -17,7 +20,7 @@ try:
     import numpy as np
 except ImportError:
     sys.exit("This needs numpy. Install it with:  python -m pip install numpy")
-from remaster import astc, crop, disc, match, unity
+from remaster import astc, crop, disc, figures, match, menus, unity
 
 _LEAVES, _GROUND, _PLANTS = ("tex_stg023map001_plant001_alpha", "tex_stg023map001_ground000", "tex_stg023map000_plant002_alpha")
 _THIRD = 1024 / 6
@@ -80,16 +83,45 @@ for _name, _title, _stage, _maps, _season, *_skip in (
                     "bundles": tuple("stg%03dmap%03d" % (_stage, m) for m in range(_maps)),
                     "skip": ("suimen", "kage", "k_marukage", "sikaku_kage", "k_shadow", *_skip), "places": {}, "season": _season,
                     "tint": TINTS.get(_name, ())}
+_OPENING, _FINALE = "tex_stg001map003_", "tex_stg032map00"
+for _name, _title, _maps, _skip, _places in (
+        ("towns", "Towns", {4: 1, 5: 1, 6: 1, 7: 1, 8: 1, 9: 1, 10: 2, 11: 2}, ("k_sky2", "kibako01", "kadan_box", "testha6", "glow0", "kusa01", "kusa02", "gaketotuti", "k_kawa4", "k_takasaku_kage"), {}),
+        # glow0: rounder and wider; kusa01, kusa02, gaketotuti, k_kawa4: other outlines, which show against what is beside them.
+        # yosora: the stars all but gone; testha6: a bush without its flowers; the mini ones are shadows, which must stay soft.
+        ("other-places", "Other places", {1: 4, 17: 1, 32: 6, 34: 3},
+         ("k_sky2", "yosora", "testha6", "jimen_fuchi", "mini_tree", "w_sky1", "m4_kusa30_256"), {
+            "op_sky000": (_OPENING + "sky000", 0, 0, 256, 256), "op_sky004": (_OPENING + "sky002", 0, 0, 1024, 1024),
+            "b_gake": ("tex_stg017map000_ground000", 0, 0, 512, 1024),
+            "m3_sutendo00": (_FINALE + "3_building000", 0, 0, 1024, 1024),
+            "m4_jim_kumo01": ("mat_stg032map004_runway000_alpha", 0, 0, 512, 512),
+            "m4_jim_kumo10": (_FINALE + "4_cloud_shadow000_alpha", 0, 0, 512, 512),
+            "m4_jim_kumo20": ("mat_stg032map004_runway001_alpha", 0, 0, 512, 512)})):
+    AREAS[_name] = {"title": _title, "maps": tuple("stg%03d/map%03d" % (s, m) for s, n in _maps.items() for m in range(n)),
+                    "bundles": tuple("stg%03dmap%03d" % (s, m) for s, n in _maps.items() for m in range(n)),
+                    "skip": ("suimen", "kage", "k_marukage", "sikaku_kage", "k_shadow", *_skip), "places": _places, "season": None, "tint": ()}
+# Redrawn too much for the search; where they are was read from the remaster's scenery, whose triangles are the disc's.
+_CELLAR, _ROSES = "tex_stg027map002_ground005_alpha", "tex_stg026map003_building000_alpha"
+AREAS["cathuriges"]["places"].update(h_bom4=("tex_stg003map000_building001_a", 0, 768, 256, 256),
+                                     h_bom5=("tex_stg003map000_building001_a", 0, 512, 256, 256))
+AREAS["moschet-manor"]["places"].update(bara1=(_ROSES, 256, 256, 128, 128), tuta_ha01=(_ROSES, 384, 256, 128, 128))
+AREAS["selepation-cave"]["places"].update(tk_doukutu_37=(_CELLAR, 0, 256, 512, 256), tk_doukutu_41=(_CELLAR, 0, 0, 512, 256))
+AREAS["mount-vellenge"]["places"].update(ik_outnuki=("tex_stg031map000_ground007_alpha", 0, 0, 1024, 1024))
+# Found by the search, but another number of tiles, a piece of door and a highlight that moved.
+AREAS["moschet-manor"]["skip"] += ("hole_yuka_hoso_line", "rami_danro_kakoi01")
+AREAS["cathuriges"]["skip"] += ("h_bom1",)
+# Not places: made by their own module, which has learn(), make() and what they are made from.
+AREAS["characters"] = {"title": "Characters, monsters and weapons", "own": figures, "season": "recoloured monsters"}
+AREAS["menus"] = {"title": "Menus", "own": menus, "season": None}
 LIKE, DETAIL = 0.78, 0.5        # least likeness of the whole picture, and of its fine detail, to count as the same one
 SEASONAL = (LIKE, DETAIL), (0.7, 0.39), (0.9, 0.3)      # the same, for a sheet that the season repainted
 LARGER = 1.3                    # least gain in area that is worth a replacement
 
 
-def sheets(archive, bundles, pool, prepare=True):
+def sheets(archive, bundles, pool, prepare=True, tell=lambda share: None, only=None):
     found = {}
     for bundle in bundles:
         for name, w, h, fmt, data in unity.textures(archive.read("assets/Android/" + bundle)):
-            if fmt in unity.ASTC and min(w, h) >= 64 and not any(k in name for k in ("normal", "nomal", "mask")):
+            if (only is None or name in only) and fmt in unity.ASTC and min(w, h) >= 64 and not any(k in name for k in ("normal", "nomal", "mask")):
                 found.setdefault(name, (w, h, unity.ASTC[fmt], data))
 
     def load(item):
@@ -98,7 +130,11 @@ def sheets(archive, bundles, pool, prepare=True):
         if prepare:
             sheet.prepare()
         return name, sheet
-    return dict(pool.map(load, found.items()))
+    out = {}
+    for name, sheet in pool.map(load, found.items()):
+        out[name] = sheet
+        tell(len(out) / len(found))
+    return out
 
 
 def _layout(name):
@@ -106,11 +142,14 @@ def _layout(name):
     return re.sub(r"stg\d+", "", name).replace("wall001", "wall01")
 
 
+def season_bundles(archive, area):
+    names = {n.rsplit("/", 1)[-1] for n in archive.namelist()}
+    return [b for b in ("stg%03dmap%03d" % (area["season"], m) for m in range(len(area["maps"]))) if b in names]
+
+
 def seasons(archive, area, found, pool):
     """{sheet name: the same sheet in the other season}, only for those that were painted anew."""
-    names = {n.rsplit("/", 1)[-1] for n in archive.namelist()}
-    other = sheets(archive, [b for b in ("stg%03dmap%03d" % (area["season"], m) for m in range(len(area["maps"])))
-                             if b in names], pool, prepare=False)
+    other = sheets(archive, season_bundles(archive, area), pool, prepare=False)
     # One season may share a sheet between the maps where the other has one for each: then the first map's will do.
     loose = {}
     for n in sorted(other):
@@ -147,40 +186,91 @@ def choose(t, picture, area, found, painted):
     return best[2:]
 
 
-def make(archive, root, out, area, review, season):
-    originals = {}
-    for name in area["maps"]:
-        for t in disc.textures(root, name):
-            originals.setdefault(disc.file_name(t), t)
-    # Half the processor, so the computer stays usable meanwhile.
-    with ThreadPoolExecutor(max(1, min(8, (os.cpu_count() or 2) // 2))) as pool:
-        print("Reading the remaster's pictures...", flush=True)
-        found = sheets(archive, area["bundles"], pool)
-        painted = seasons(archive, area, found, pool) if season else {}
+# Where the search found every texture, so that nobody has to wait for it: names and positions only, one file for each
+# area, made with --learn. They are right only for the very same pictures on both sides.
+KNOWN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "remaster", "known")
 
-        def work(item):
-            file, t = item
-            if t["name"].startswith(area["skip"]):
-                return file, t, None, "water, shadow or no good counterpart", None
-            picture = disc.picture(t)
-            if picture is None:
-                return file, t, None, "unsupported format", None
-            where = choose(t, picture, area, found, painted)
-            if isinstance(where, str):
-                return file, t, picture, where, None
-            soft = t["format"] != disc.CMPR
-            return file, t, picture, where, crop.levels(
-                crop.cut(picture, soft, *where, paint=painted.get(where[0].name)), soft)
-        print("Matching %d textures, this takes about a minute..." % len(originals), flush=True)
-        results = list(pool.map(work, originals.items()))
-        for names, like in area["tint"] if painted else ():
-            pairs = np.concatenate([np.zeros((0, 6))] + [
-                crop.lesson(old, steps[0]) for _, t, old, where, steps in results
-                if steps and where != "recoloured" and where[0].name in painted and t["name"].startswith(like)])
-            for i, (file, t, old, reason, steps) in enumerate(results):
-                # What the remaster has but did not repaint is meant to stay as it is.
-                if reason == "no match found" and old is not None and t["name"].startswith(names) and len(pairs) > 50:
-                    results[i] = file, t, old, "recoloured", crop.levels(crop.tint(old, pairs), t["format"] != disc.CMPR)
+
+REPORT = "Please report this where you got the port, together with this text, so that it can be added."
+
+
+def rules(area):
+    """Tells whether a table is older than the search. The setup is not built with such a table."""
+    if "own" in area:
+        return hashlib.sha256(area["own"].rules().replace("\r\n", "\n").encode()).hexdigest()[:16]
+    text = "".join(map(inspect.getsource, (match, choose, crop.fit))) + repr((LIKE, DETAIL, SEASONAL, LARGER)) + repr(
+        [area[k] for k in ("bundles", "skip", "places", "season")])
+    return hashlib.sha256(text.replace("\r\n", "\n").encode()).hexdigest()[:16]
+
+
+def stale():
+    """The areas whose table has to be made again."""
+    out = []
+    for name, area in AREAS.items():
+        try:
+            with open(os.path.join(KNOWN, name + ".json"), encoding="utf8") as f:
+                if json.load(f)["rules"] == rules(area):
+                    continue
+        except (OSError, ValueError, KeyError):
+            pass
+        out.append(name)
+    return out
+
+
+def contents(archive, area):
+    if "own" in area:
+        return {b.rsplit("/", 1)[-1]: "%08x" % archive.getinfo(b).CRC for b in area["own"].bundles(archive)}
+    bundles = [*area["bundles"], *(season_bundles(archive, area) if area["season"] else ())]
+    return {b: "%08x" % archive.getinfo("assets/Android/" + b).CRC for b in bundles}
+
+
+def known(name, title, bundles, originals):
+    """The area's table, once both sides are what it was made from."""
+    with open(os.path.join(KNOWN, name + ".json"), encoding="utf8") as f:
+        k = json.load(f)
+    other = sorted(b for b in k["bundles"].keys() | bundles.keys() if k["bundles"].get(b) != bundles.get(b))
+    if other:
+        sys.exit("%s: this .obb is from another version of the remaster than the one known here (%s). %s" % (
+            title, ", ".join("%s %s" % (b, bundles.get(b, "missing")) for b in other), REPORT))
+    # Size, format and contents are all part of a texture's file name.
+    look = k["looks"][""]
+    other = sorted(originals.keys() - look.get("places", look).keys())
+    if other:
+        sys.exit("%s: this disc has %d textures that are not known here (%s). %s" % (title, len(other), ", ".join(other[:5]), REPORT))
+    return k
+
+
+def make(originals, out, area, review, found, painted, pool, tell, places=None):
+    """`places`: the known ones, or None to search. Returns them."""
+
+    def work(item):
+        file, t = item
+        if t["name"].startswith(area["skip"]):
+            return file, t, None, "water, shadow or no good counterpart", None
+        picture = disc.picture(t)
+        if picture is None:
+            return file, t, None, "unsupported format", None
+        where = choose(t, picture, area, found, painted) if places is None else places[file]
+        if isinstance(where, str):
+            return file, t, picture, where, None
+        where = (where[0], *crop.fit(picture, *where)) if places is None else (found[where[0]], *where[1:])
+        soft = t["format"] != disc.CMPR
+        return file, t, picture, where, crop.levels(
+            crop.cut(picture, soft, *where, paint=painted.get(where[0].name)), soft)
+    print("%s %d textures..." % ("Matching" if places is None else "Cutting out", len(originals)), flush=True)
+    results = []
+    for r in pool.map(work, originals.items()):
+        results.append(r)
+        tell(len(results) / len(originals))
+    learned = {file: where if isinstance(where, str) else [where[0].name, *where[1:]] for file, _, _, where, _ in results}
+    for names, like in area["tint"] if painted else ():
+        pairs = np.concatenate([np.zeros((0, 6))] + [
+            crop.lesson(old, steps[0]) for _, t, old, where, steps in results
+            if steps and where != "recoloured" and where[0].name in painted and t["name"].startswith(like)])
+        for i, (file, t, old, reason, steps) in enumerate(results):
+            # What the remaster has but did not repaint is meant to stay as it is.
+            if reason == "no match found" and old is not None and t["name"].startswith(names) and len(pairs) > 50:
+                results[i] = file, t, old, "recoloured", crop.levels(crop.tint(old, pairs), t["format"] != disc.CMPR)
     done = [r for r in results if r[4]]
     if not done:
         sys.exit("None of the textures could be matched. Is this the Android remaster's .obb and a PAL disc?")
@@ -201,6 +291,29 @@ def make(archive, root, out, area, review, season):
         names = sorted(r[1]["name"] for r in results if r[3] == reason)
         print("  %3d left as they are, %s: %s" % (len(names), reason, ", ".join(names) if len(names) < 50 else names[0] + "..."))
     print("Pack written to %s" % out)
+    return learned
+
+
+def make_own(archive, name, area, a, tell):
+    old = area["own"].originals(a.disc)
+    bundles = contents(archive, area)
+    print("%s: %d textures..." % (area["title"], len(old)), flush=True)
+    if a.learn:
+        looks = area["own"].learn(archive, old, tell)
+        save(name, area, bundles, looks)
+    else:
+        looks = known(name, area["title"], bundles, old)["looks"]
+    if a.no_seasons:
+        looks = {"": looks[""]}
+    for look, count in area["own"].make(archive, old, looks, os.path.join(a.user, "texture_replacements"), a.threads, tell).items():
+        print("%s%s: %d textures replaced." % (area["title"], ", return visits" if look else "", count))
+
+
+def save(name, area, bundles, looks):
+    os.makedirs(KNOWN, exist_ok=True)
+    text = json.dumps({"rules": rules(area), "bundles": bundles, "looks": looks}, separators=(",", ":"))
+    with open(os.path.join(KNOWN, name + ".json"), "w", encoding="utf8", newline="\n") as f:
+        f.write(re.sub(r',(?="tex1_)', ",\n", text) + "\n")
 
 
 def review_pictures(folder, done):
@@ -228,8 +341,14 @@ def main():
     p.add_argument("user")
     p.add_argument("--area", choices=sorted(AREAS), action="append", help="default: every area")
     p.add_argument("--no-seasons", action="store_true", help="leave out the repainted looks for return visits")
+    p.add_argument("--threads", type=int, default=max(1, min(8, (os.cpu_count() or 2) // 2)),
+                   help="default: half the processor, so the computer stays usable meanwhile")
+    p.add_argument("--progress", action="store_true", help="also print lines with the share that is done: @part <0..1>")
+    p.add_argument("--learn", action="store_true", help="search for every texture, and keep the places in remaster/known")
     p.add_argument("--review", metavar="FOLDER", help="also save side-by-side pictures (needs Pillow)")
     a = p.parse_args()
+    if a.learn and a.no_seasons:
+        p.error("--learn needs the seasons too")
     if not os.path.isfile(a.obb):
         sys.exit("There is no file %s" % a.obb)
     if not os.path.isdir(os.path.join(a.disc, "files", "dvd", "map")):
@@ -237,17 +356,56 @@ def main():
     if not os.path.isdir(a.user):
         sys.exit("There is no folder %s. Start the game once so that it makes one." % a.user)
     try:
-        with zipfile.ZipFile(a.obb) as archive:
+        with zipfile.ZipFile(a.obb) as archive, ThreadPoolExecutor(max(1, a.threads)) as pool:
             inside = set(archive.namelist())
-            for name in a.area or sorted(AREAS):
+            names = a.area or sorted(AREAS)
+            for at, name in enumerate(names):
                 area = AREAS[name]
+                if "own" in area:
+                    def tell(share):
+                        if a.progress:
+                            print("@part %.4f" % ((at + share) / len(names)), flush=True)
+                    make_own(archive, name, area, a, tell)
+                    continue
                 if not all("assets/Android/" + b in inside for b in area["bundles"]):
                     sys.exit("%s does not hold the remaster's %s. It should be the large .obb file of the Android "
                              "version (its name starts with \"main.\")." % (a.obb, area["title"]))
-                for look in ("",) if a.no_seasons or not area["season"] else ("", "variants"):
+                looks = ("",) if a.no_seasons or not area["season"] else ("", "variants")
+
+                def part(first, size):
+                    def tell(share):
+                        if a.progress:
+                            print("@part %.4f" % ((at + first + size * share) / len(names)), flush=True)
+                    return tell
+                originals = {}
+                for m in area["maps"]:
+                    for t in disc.textures(a.disc, m):
+                        originals.setdefault(disc.file_name(t), t)
+                bundles = contents(archive, area)
+                old = None if a.learn else known(name, area["title"], bundles, originals)
+                print("%s: reading the remaster's pictures..." % area["title"], flush=True)
+                first = .5 if old else .2               # the share of the work that is reading
+                if old:
+                    needed = {w[0] for look in looks for f, w in old["looks"][look]["places"].items() if f in originals and not isinstance(w, str)}
+                    found = sheets(archive, area["bundles"], pool, False, part(0, first), needed)
+                else:
+                    found = sheets(archive, area["bundles"], pool, tell=part(0, first))
+                new = {}
+                for i, look in enumerate(looks):
                     print("%s%s" % (area["title"], ", return visits" if look else ""))
-                    make(archive, a.disc, os.path.join(a.user, "texture_replacements", look, name), area,
-                         a.review and os.path.join(a.review, look, name), bool(look))
+                    if look and old:
+                        pairs = {s: o for s, o in old["looks"][look]["painted"].items() if s in found}
+                        other = sheets(archive, season_bundles(archive, area), pool, False, only=set(pairs.values()))
+                        painted = {s: other[o] for s, o in pairs.items()}
+                    else:
+                        painted = seasons(archive, area, found, pool) if look else {}
+                    places = make(originals, os.path.join(a.user, "texture_replacements", look, name), area,
+                                  a.review and os.path.join(a.review, look, name), found, painted, pool,
+                                  part(first + (1 - first) * i / len(looks), (1 - first) / len(looks)),
+                                  old and old["looks"][look]["places"])
+                    new[look] = {"painted": {s: o.name for s, o in painted.items()}, "places": places}
+                if a.learn:
+                    save(name, area, bundles, new)
     except (zipfile.BadZipFile, zipfile.LargeZipFile):
         sys.exit("%s is not a usable .obb file: it is damaged, incomplete or something else." % a.obb)
     except unity.BadBundle as e:

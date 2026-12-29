@@ -54,8 +54,10 @@ Only for building it yourself; players need no more than the setup and their dis
 `CrystalChroniclesPC-Setup.exe` asks for the disc image, a folder, optionally the `.obb` of the Android remaster, and the online
 servers to put into the game. It then unpacks the disc, translates its program, compiles that and links it with this
 project's own, already compiled code. It works in the chosen folder only, needs no administrator rights, no internet
-connection and no other programs. Running it again over an installed game updates the game and keeps saves and settings.
-If something fails, `setup.log` in the folder has the details.
+connection and no other programs. If something fails, `setup.log` in the folder has the details.
+
+Running a newer setup over an installed game updates it and keeps saves, settings and textures. It finds the folder by itself,
+needs no disc image as long as the unpacked disc is there, and asks to close the game if it is running.
 
 Without its window: `CrystalChroniclesPC-Setup.exe /quiet /iso <image> /to <folder> [/obb <file>] [/servers <file>] [/noshortcut]`.
 
@@ -144,19 +146,26 @@ motion" (`dynamic_framerate` under `[video]`) turns it off for the original 25; 
 
 ### Sharper textures (optional)
 
-Owners of the Android version of the remaster can have its scenery textures in the port. River Belle Path gains the most;
-in many other levels the remaster kept the original size. A pack is made on your own PC from your own files (Python with
+Owners of the Android version of the remaster can have its textures in the port: scenery of levels and towns, characters, monsters and
+weapons, and the pictures of the menus. River Belle Path and the characters gain the most; for much other scenery the remaster
+kept the original size, and those textures are left alone. A pack is made on your own PC from your own files (Python with
 numpy):
 
 ```
 python scripts/ffcc/remaster_textures.py <the remaster's .obb> <disc folder> <folder with Config.toml>
 ```
 
-`--area river-belle` (repeatable) limits it to some levels.
+The whole pack takes about 1.2 GB. `--area river-belle` (repeatable) limits it to some parts; `characters` and `menus` are parts too.
+
+Where each texture is in the remaster is known already: `scripts/ffcc/remaster/known` lists names and positions, nothing of the
+pictures. It fits one version of the remaster and of the disc; with another one the tool stops and says what differs, so that
+it can be reported. After a change to the areas or the search, `--learn` makes the lists again (several minutes for all
+levels); the setup cannot be built with outdated ones.
 
 Eight levels also get the remaster's repainted look, such as an autumn River Belle Path or a snowed-in Veo Lu Sluice, for
 when the caravan returns in a later year. The game chooses by itself: a level looks normal until its myrrh has grown back
-for the first time, and has its other season from then on. Only textures change, not sky or lighting. Pieces of ground
+for the first time, and has its other season from then on. Some monsters and bosses
+get the remaster's other colours then as well. Only textures change, not sky or lighting. Pieces of ground
 that the remaster dropped are the disc's own, recoloured to match; what it left unpainted stays as it is. `--no-seasons`
 leaves these looks out.
 

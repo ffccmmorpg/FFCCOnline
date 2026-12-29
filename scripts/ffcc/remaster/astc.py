@@ -214,12 +214,27 @@ def _partitions(seed, count, bw, bh):
 
 def decode(data, width, height, bw, bh):
     """RGBA8 picture, rows in the order the file stores them."""
-    nx, ny = -(-width // bw), -(-height // bh)
-    raw = np.frombuffer(data, np.uint8, nx * ny * 16).reshape(-1, 16)
+    return decode_all([(data, width, height)], bw, bh)[0]
+
+
+def decode_all(pictures, bw, bh):
+    """Several (data, width, height) at once: faster than one by one, as equal kinds of blocks are handled together."""
+    sizes = [(-(-w // bw), -(-h // bh), w, h) for _, w, h in pictures]
+    blocks = _blocks(np.concatenate([np.frombuffer(p[0], np.uint8, nx * ny * 16) for p, (nx, ny, _, _) in zip(pictures, sizes)]), bw, bh)
+    out, at = [], 0
+    for nx, ny, width, height in sizes:
+        own = blocks[at:at + nx * ny]
+        out.append(own.reshape(ny, nx, bh, bw, 4).transpose(0, 2, 1, 3, 4).reshape(ny * bh, nx * bw, 4)[:height, :width])
+        at += nx * ny
+    return out
+
+
+def _blocks(raw, bw, bh):
+    raw = raw.reshape(-1, 16)
     bits = np.unpackbits(raw, axis=1, bitorder="little")
     mode = _number(bits, 0, 11)
     parts = _number(bits, 11, 2) + 1
-    out = np.zeros((nx * ny, bh * bw, 4), np.uint8)
+    out = np.zeros((len(raw), bh * bw, 4), np.uint8)
     out[:] = 255, 0, 255, 255                      # the format's own colour for broken blocks
     void = (mode & 511) == 508
     out[void] = raw[void][:, None, 9::2]
@@ -230,7 +245,7 @@ def decode(data, width, height, bw, bh):
     for group in np.split(order, starts[1:]):
         if kind[group[0]] >= 0:
             _group(bits[group], int(mode[group[0]]), int(parts[group[0]]), int(cem[group[0]]), bw, bh, out, group)
-    return out.reshape(ny, nx, bh, bw, 4).transpose(0, 2, 1, 3, 4).reshape(ny * bh, nx * bw, 4)[:height, :width]
+    return out
 
 
 def _group(bits, mode, parts, cem, bw, bh, out, group):

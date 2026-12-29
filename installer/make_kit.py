@@ -153,6 +153,8 @@ def main():
     np = pathlib.Path(numpy.__file__).parent
     shutil.copytree(np, out / "python/Lib/site-packages/numpy", ignore=skip)
     if (np.parent / "numpy.libs").exists(): shutil.copytree(np.parent / "numpy.libs", out / "python/Lib/site-packages/numpy.libs")
+    import remaster_textures
+    if remaster_textures.stale(): sys.exit("The places of these areas' textures are out of date, run remaster_textures.py --learn: " + ", ".join(remaster_textures.stale()))
     for f in ("extract_disc.py", "remaster_textures.py"): copy(REPO / "scripts/ffcc" / f, out / "tools" / f)
     shutil.copytree(REPO / "scripts/ffcc/remaster", out / "tools/remaster", ignore=skip)
     copy(REPO / "installer/install.py", out / "tools/install.py")

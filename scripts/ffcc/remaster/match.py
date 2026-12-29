@@ -26,10 +26,13 @@ class Sheet:
         x, y = np.atleast_1d(x), np.atleast_1d(y)
         gx = np.clip(x[:, None] + w * np.arange(nx + 1) / nx, 0, self.width)
         gy = np.clip(y[:, None] + h * np.arange(ny + 1) / ny, 0, self.height)
+        sums = self.sums[..., channels]
+        if not (gx % 1).any() and not (gy % 1).any():       # whole pixels, the usual case: nothing to weigh
+            s = sums[gy.astype(int)[:, :, None], gx.astype(int)[:, None, :]]
+            return np.diff(np.diff(s, axis=1), axis=2) * (nx * ny / (w * h))
         ix, iy = np.minimum(gx.astype(int), self.width - 1), np.minimum(gy.astype(int), self.height - 1)
         fx, fy = (gx - ix)[:, None, :, None], (gy - iy)[:, :, None, None]
         iy, ix = iy[:, :, None], ix[:, None, :]
-        sums = self.sums[..., channels]
         s = ((sums[iy, ix] * (1 - fx) + sums[iy, ix + 1] * fx) * (1 - fy)
              + (sums[iy + 1, ix] * (1 - fx) + sums[iy + 1, ix + 1] * fx) * fy)
         return np.diff(np.diff(s, axis=1), axis=2) * (nx * ny / (w * h))
@@ -70,7 +73,7 @@ def find(picture, sheets, count=1, least=0.95):
     cut = bool((picture[..., 3] < 128).any())
     x = np.concatenate([x[..., :3] * x[..., 3:] / 255, x[..., 3:]], -1) if cut else x[..., :3]
     channels = slice(3, 7) if cut else slice(0, 3)
-    thumb = _norm(_small(x, THUMB, THUMB))
+    thumb = _norm(_small(x, THUMB, THUMB)).astype(np.float32)
     found = []
     for sheet in sheets:
         for w, h, cx, cy, plain, masked in sheet.cells:
@@ -93,19 +96,22 @@ def find(picture, sheets, count=1, least=0.95):
             cx, cy = px[i], py[i]
         near.append((score[i], sheet, cx, cy, w, h))
     near.sort(key=lambda f: -f[0])
-    out = []
+    out, own = [], {}
     for f in near[:6]:
         # Cells sit on a grid; a pixel or two off it is the thumbnail's error, unless the picture clearly says so.
         _, sheet, px, py, w, h = f
         # A smaller copy can only be compared at its own size.
         mx, my = (n // 2 if size < n * .7 and n > 8 else n for size, n in ((w, width), (h, height)))
-        whole = _small(x, mx, my)
+        if (mx, my) not in own:
+            whole = _small(x, mx, my)
+            own[mx, my] = _norm(whole), _norm(_detail(whole))
+        plain, fine = own[mx, my]
         gx, gy = (round(v / 32) * 32 if abs(v - round(v / 32) * 32) <= 3 else round(v * 6 / 1024) * 1024 / 6
                   if abs(v - round(v * 6 / 1024) * 1024 / 6) <= 3 else v for v in (px, py))
         best = None
-        for x0, y0, bonus in ((px, py, 0), (gx, gy, 0.02)):
+        for x0, y0, bonus in ((px, py, 0), (gx, gy, 0.02)) if (gx, gy) != (px, py) else ((px, py, 0),):
             other = sheet.shrink(x0, y0, w, h, mx, my, channels)[0]
-            like, detail = (_norm(other) @ _norm(whole)).item(), (_norm(_detail(other)) @ _norm(_detail(whole))).item()
+            like, detail = (_norm(other) @ plain).item(), (_norm(_detail(other)) @ fine).item()
             if best is None or like + bonus > best[0]:
                 best = like, detail, sheet, float(x0), float(y0), w, h
         if not any(o[2] is best[2] and all(abs(p - q) < 4 for p, q in zip(o[3:], best[3:])) for o in out):
@@ -117,4 +123,6 @@ def find(picture, sheets, count=1, least=0.95):
 def _detail(x):
     """What is left without the soft shapes: the picture minus its 5 x 5 blur."""
     p = np.pad(x, ((2, 2), (2, 2), (0, 0)), "reflect")
-    return x - sum(np.roll(np.roll(p, i, 0), j, 1) for i in range(-2, 3) for j in range(-2, 3))[2:-2, 2:-2] / 25
+    h, w = x.shape[:2]
+    rows = p[:h] + p[1:h + 1] + p[2:h + 2] + p[3:h + 3] + p[4:]
+    return x - (rows[:, :w] + rows[:, 1:w + 1] + rows[:, 2:w + 2] + rows[:, 3:w + 3] + rows[:, 4:]) / 25
