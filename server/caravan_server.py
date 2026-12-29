@@ -4,7 +4,9 @@
     python caravan_server.py                         listen on every address, port 27440
     python caravan_server.py --name "Moonbase" --port 27440
 
-Needs Python 3.8 or newer and nothing else. It never needs or sees game files, and it stores nothing: every member's
+    python caravan_server.py --admin-port 8092       with a web page for whoever runs it (admin_web.py, beside this file)
+
+Needs Python 3.8 or newer and nothing else. It never needs or sees game files, and it stores no caravans: every member's
 PC keeps a copy of the caravan (its "copy": name, crest, password key, members, progress). Whoever wants to play opens
 the caravan here with theirs; the list shows the caravans that somebody is with right now.
 
@@ -21,7 +23,7 @@ continues the one the caravan is at; everybody in the caravan then gets the new 
 Travellers send "at" (their scene and what their characters look like right now) and "tell" (something that just
 happened) without waiting for an answer. Everyone in the same scene gets a "seen" notice about twelve times a second.
 """
-import argparse, asyncio, base64, binascii, hashlib, hmac, ipaddress, json, math, re, secrets, time
+import argparse, asyncio, base64, binascii, hashlib, hmac, ipaddress, json, math, os, re, secrets, sys, time
 
 PROTO = 2
 MAX_LINE = 256 * 1024
@@ -30,7 +32,7 @@ MAX_MEMBERS = 64
 MAX_HISTORY = 1000       # stamps of earlier saves in a copy
 HOLD = 600               # seconds a caravan stays here after its last member has gone
 IDLE_SECONDS = 25          # clients ping every 8 s; a silent one must not keep the monsters frozen for its friends
-BUILD = "7"
+BUILD = "8"
 TICK = 0.08
 MAX_AT = 2048             # bytes of one "at"
 HOST_GRACE = 15           # seconds: a leader who comes later than this does not take over an area
@@ -41,6 +43,15 @@ CROWD = 16                # characters who see each other in one place; more are
 PER_HOST = 16             # connections from one address, so that nobody can take every place
 NEW_PER_HOST = 60         # caravans one address may open in an hour
 HERE = ("127.0.0.1", "::1")
+NEWS_BURST, NEWS_PACE = 60, 2    # one address can cause so many lines in the log at once, and then one every so many seconds
+AGAIN = 600              # seconds: a level that is reported as completed again within this time is the same one
+BANNED = "You are banned from this server."
+LEVELS = {"river": "River Belle Path", "gob": "Goblin Wall", "mine": "the Mine of Cathuriges", "kinoko": "the Mushroom Forest", "ruin": "Tida",
+          "gigas": "Moschet Manor", "lava": "Mount Kilanda", "fort": "Daemon's Court", "cave": "Selepation Cave", "water": "Veo Lu Sluice",
+          "desert": "the Lynari Desert", "swamp": "Conall Curach", "city": "Rebena Te Ra", "meteo": "Mount Vellenge", "last": "the Unknown Lands"}
+PLACES = {"world": "the world map", "village": "Tipa", "castle": "Alfitaria", "weapon": "Marr's Pass", "magic": "Shella", "thief": "Leuda",
+          "farm": "the Fields of Fum", "port": "a port", "magmell": "Mag Mell", "festa": "the Crystal Festival", "mog": "a moogle nest",
+          "stream": "a miasma stream", "kai": "a meeting on the road", "tutorial": "the tutorial"}
 
 class Refused(Exception):
     """A request the player can do something about; the text is shown in the game."""
@@ -103,6 +114,26 @@ def network(host):
     if ip.version == 6 and ip.ipv4_mapped:
         return str(ip.ipv4_mapped)
     return host if ip.version == 4 or ip.is_loopback else str(ipaddress.ip_network((ip, 64), strict=False))
+
+
+def plain(value, limit):
+    """Text from a client for the log."""
+    return "".join(c for c in value if 32 <= ord(c) < 127)[:limit] if isinstance(value, str) else ""
+
+
+def kind_of(scene):
+    """river_0 and river_1 are parts of one level."""
+    return scene.split("_")[0]
+
+
+def place_name(scene):
+    kind = kind_of(scene)
+    return LEVELS.get(kind) or PLACES.get(kind) or plain(scene, 32) or "an unknown place"
+
+
+def span(seconds):
+    minutes = int(seconds) // 60
+    return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{minutes} min" if minutes else f"{int(seconds)} s"
 
 
 def on_map(area):
@@ -188,6 +219,14 @@ class Client:
         self.mates = []                  # who the others are, from the camp
         self.ready = 0                   # 1 to 3: that player is still choosing a character
         self.level = 0                   # for how many the level was filled with monsters
+        self.came = self.joined = time.time()
+        self.place = ""                  # the last scene; kept while the next one loads
+        self.parts = set()               # the parts of this level that the player has seen
+        self.hp = {}                     # player on this PC -> health
+        self.gone = "lost the connection"        # what the log says when this connection ends
+
+    def names(self):
+        return " + ".join([self.name or "?"] + [m["name"] for m in self.mates])
 
     def send_text(self, line):
         # Positions are worthless once late: skip them for a client that cannot keep up.
@@ -221,6 +260,76 @@ class Server:
         self.failures = {}       # host -> [times of wrong passwords]
         self.created = {}        # host -> [times of opened caravans]
         self.hosts = {}          # (door, area) -> the Client whose PC decides there
+        self.completed = {}      # door -> (level, when)
+        self.news = {}           # host -> [lines it may still cause, since when, whether that was noted]
+        self.journal = None      # keeps what happens, for the web page
+        self.banned = lambda host: False
+        self.on_join = self.on_leave = lambda client: None       # for the statistics
+        self.on_change = lambda: None
+
+    # ---- the log
+    def record(self, kind, what, client=None, cid=None, who=None):
+        """One line of the log. Players cannot fill it: each address has an allowance."""
+        host = client.host if client else ""
+        if client:
+            left, since, noted = self.news.get(host, (NEWS_BURST, time.monotonic(), False))
+            now = time.monotonic()
+            left = min(NEWS_BURST, left + (now - since) / NEWS_PACE)
+            if left < 1:
+                self.news[host] = (left, now, True)
+                if noted:
+                    return
+                kind, what = "server", "causes too many log lines; some are left out"
+            else:
+                self.news[host] = (left - 1, now, noted and left < NEWS_BURST / 2)
+            cid = cid or client.caravan
+            who = who or (client.names() if client.name else "")
+        caravan = self.caravans[cid]["name"] if cid in self.caravans else ""
+        log(" ".join(x for x in (host, who, what, f"['{caravan}' {cid}]" if cid else "") if x))
+        if self.journal:
+            self.journal.add(kind, what, cid or "", caravan, who or "", host)
+
+    def arrive(self, client, area):
+        scene = area.split("/")[0]
+        if not scene or scene == client.place:
+            return
+        same = kind_of(scene) == kind_of(client.place) and kind_of(scene) in LEVELS
+        client.place, client.hp = scene, {}
+        if not same:
+            client.parts = set()
+            self.record("area", f"entered {place_name(scene)}" if scene != "world" else "is on the world map", client)
+        elif scene not in client.parts:
+            part = scene.rpartition("_")[2]
+            self.record("area", f"reached part {int(part) + 1 if part.isdigit() and len(part) < 3 else '?'} of {place_name(scene)}", client)
+        client.parts.add(scene)
+
+    def complete(self, client):
+        """The prizes after a level are being chosen. Every PC of the caravan says so, some of them more than once."""
+        cid, level, now = client.caravan, kind_of(client.place), time.monotonic()
+        if level not in LEVELS:
+            return
+        before = self.completed.get(cid, ("", 0))
+        self.completed[cid] = (level, now)
+        if before[0] == level and now - before[1] < AGAIN:
+            return
+        there = [c for c in self.travelling.get(cid, []) if kind_of(c.place) == level]
+        self.record("clear", f"completed {place_name(client.place)} (year {self.caravans[cid]['year']})", client,
+                    who=", ".join(c.names() for c in there) or None)
+
+    def falls(self, client, people):
+        for a in people:                               # see WriteActor in online_client.cpp
+            if not isinstance(a, list) or len(a) < 19 or not all(type(a[i]) is int for i in (0, 16, 17)) or not 0 <= a[0] <= 3 or a[17] <= 0:
+                continue
+            before, client.hp[a[0]] = client.hp.get(a[0]), a[16]
+            if before is not None and (before > 0) != (a[16] > 0):
+                self.record("fall", ("got up again in " if a[16] > 0 else "fell in ") + place_name(client.place), client, who=plain(a[18], 16))
+
+    def turn_out(self, client, why, gone):
+        """Disconnects a player, who is told why; the game does not come back by itself."""
+        client.gone = gone
+        client.send({"ev": "bye", "why": why})
+        self.leave(client, gone)
+        client.close()
 
     # ---- helpers
     def caravan(self, cid):
@@ -256,6 +365,7 @@ class Server:
         self.announce(cid)
 
     def announce(self, cid):
+        self.on_change()
         levels = {}
         for c in sorted(self.travelling.get(cid, []), key=lambda c: c.since):
             if c.area and c.level and not on_map(c.area):
@@ -269,9 +379,13 @@ class Server:
             raise Refused("Join a caravan first.")
         return client.caravan
 
-    def leave(self, client):
+    def leave(self, client, gone="left"):
+        if client.caravan is not None:
+            self.on_leave(client)
+            self.record("leave", f"{gone} after {span(time.time() - client.joined)}", client)
         cid, client.caravan = client.caravan, None
-        client.area = client.at = client.saw = ""
+        client.area = client.at = client.saw = client.place = ""
+        client.parts, client.hp = set(), {}
         if cid is None:
             return
         out = self.travelling.get(cid, [])
@@ -326,7 +440,7 @@ class Server:
             self.created[client.host] = times + [time.time()]
             self.caravans[cid] = copy
             self.empty[cid] = time.monotonic()
-            log(f"{client.host} opened caravan '{copy['name']}' ({cid})")
+            self.record("caravan", "opened the caravan", client, cid)
         return {"id": cid}
 
     def op_join(self, client, m):
@@ -340,6 +454,7 @@ class Server:
             if not good or not isinstance(proof, str) or not hmac.compare_digest(good.encode(), proof.encode()):
                 if proof:
                     self.failures.setdefault(client.host, []).append(time.time())
+                    self.record("server", "gave a wrong password", client, cid, who["name"])
                     raise Refused("That password is not right.")
                 return {"password": True, "joined": False}
         known = next((o for o in copy["members"] if o["uid"] == who["uid"]), None)
@@ -350,15 +465,17 @@ class Server:
         for other in self.online(cid):
             if other.uid == who["uid"] and other is not client:   # a dropped connection that has not timed out yet
                 other.send({"ev": "bye", "why": "This character joined from somewhere else."})
-                self.leave(other)
+                self.leave(other, "was replaced by a newer connection")
                 other.close()
         self.leave(client)
         if known is None:
             copy["members"].append(known := {})
         known.update(who, seen=int(time.time()))
         client.caravan, client.uid, client.name = cid, who["uid"], who["name"]
+        client.joined = time.time()
         self.empty.pop(cid, None)
-        log(f"{client.host} {client.name} joined '{copy['name']}'")
+        self.record("join", "joined", client)
+        self.on_join(client)
         reply = {"joined": True, "caravan": self.summary(cid), "members": self.members(cid), "copy": copy}
         for other in self.online(cid):
             if other is not client:
@@ -376,6 +493,7 @@ class Server:
             if sum(c.size for c in out) >= CROWD:
                 raise Refused(f"{CROWD} are already out with this caravan.")
             out.append(client)
+            self.record("area", "set out", client)
         self.announce(cid)
         return {"leads": out[0] is client, "copy": self.caravan(cid)}
 
@@ -389,7 +507,7 @@ class Server:
         if out:
             raise Refused(f"{out[0].name} is travelling with the caravan right now.")
         self.new_progress(cid, {k: copy[k] for k in ("stamp", "history", "data", "year", "played")}, client)
-        log(f"{client.name} brought another version of '{copy['name']}'")
+        self.record("save", f"brought another version of the caravan (year {copy['year']})", client)
         return {}
 
     def op_save(self, client, m):
@@ -404,7 +522,7 @@ class Server:
         if copy["stamp"] and copy["stamp"] != got["stamp"] and copy["stamp"] not in got["history"]:
             raise Refused("The caravan moved on without you. Your version is kept on this PC, and you can choose next time.")
         self.new_progress(cid, got, client)
-        log(f"{client.name} saved '{copy['name']}' (year {got['year']})")
+        self.record("save", f"saved (year {got['year']})", client)
         return {"kept": True}
 
     # ---- who is where; neither is answered
@@ -442,6 +560,8 @@ class Server:
             changed = changed or bool(area and area == client.area)
         if changed:
             self.announce(cid)
+        self.arrive(client, area)
+        self.falls(client, people)
         if not area or area != client.area:
             moved = area.split("/")[0] != client.area.split("/")[0]
             client.area, client.since, client.saw = area, time.monotonic(), ""
@@ -455,6 +575,10 @@ class Server:
     def op_tell(self, client, m):
         """Something that happened, for everybody of the same caravan in the same scene."""
         what = m.get("m")
+        if client.caravan and isinstance(what, dict) and client in self.travelling.get(client.caravan, []):
+            prizes = what.get("pz")                # games before build 8 of the server only say it when friends are there
+            if what.get("L") == "done" or (isinstance(prizes, dict) and prizes.get("r") is True):
+                self.complete(client)
         if client.caravan and client.area and isinstance(what, dict) and passable(what) and len(json.dumps(what)) <= MAX_TELL:
             for c in self.online(client.caravan):
                 if c is not client and c.area == client.area:
@@ -534,7 +658,11 @@ class Server:
             await asyncio.sleep(TICK)
             try:
                 for cid in [cid for cid, t in self.empty.items() if time.monotonic() - t > HOLD]:
+                    self.record("caravan", "closed; nobody came back", cid=cid)
                     del self.empty[cid], self.caravans[cid]
+                    self.completed.pop(cid, None)
+                if len(self.news) > 1000:
+                    self.news = {h: n for h, n in self.news.items() if time.monotonic() - n[1] < NEWS_BURST * NEWS_PACE}
                 self.tick()
             except Exception as e:         # keep the others moving whatever happens
                 log(f"internal error {type(e).__name__}: {e}")
@@ -549,16 +677,23 @@ class Server:
             writer.close()
             return
         self.clients.add(client)
+        banned = self.banned(client.host)
         try:
             while True:
                 line = await asyncio.wait_for(reader.readline(), IDLE_SECONDS)
+                if writer.is_closing():       # what a player sent before being disconnected does not count
+                    break
                 if not line:
+                    client.gone = "quit the game"
                     break
                 try:
                     message = read(line)
                     handler = getattr(self, "op_" + message["op"]) if re.fullmatch("[a-z]+", message["op"]) else None
                 except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
                     break                     # not one of our clients
+                if banned:
+                    client.send(dict({"ok": False, "error": BANNED}, **({"n": message["n"]} if "n" in message else {})))
+                    break
                 try:
                     reply = handler(client, message)
                     if reply is None:
@@ -570,13 +705,15 @@ class Server:
                     reply["n"] = message["n"]
                 client.send(reply)
                 await asyncio.wait_for(writer.drain(), IDLE_SECONDS)
-        except (asyncio.TimeoutError, ConnectionError, ValueError, asyncio.LimitOverrunError):
+        except asyncio.TimeoutError:
+            client.gone = "stopped answering and was taken out"
+        except (ConnectionError, ValueError, asyncio.LimitOverrunError):
             pass
         except Exception as e:                # one bad request must not take the server down
             log(f"{client.host}: internal error {type(e).__name__}: {e}")
         finally:
             self.clients.discard(client)
-            self.leave(client)
+            self.leave(client, client.gone)
             client.close()
 
 
@@ -587,7 +724,11 @@ def log(line):
 async def main(args):
     server = Server(args.name, args.players, args.caravans)
     listener = await asyncio.start_server(server.serve, args.host or None, args.port, limit=MAX_LINE)
-    log(f"'{args.name}' is listening on port {args.port}")
+    if args.admin_port:
+        sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+        import admin_web
+        await admin_web.start(server, sys.modules[__name__], args)
+    server.record("server", f"'{args.name}' is listening on port {args.port}")
     ticking = asyncio.create_task(server.run())
     async with listener:
         await listener.serve_forever()
@@ -600,6 +741,10 @@ if __name__ == "__main__":
     ap.add_argument("--port", type=int, default=27440)
     ap.add_argument("--players", type=int, default=128, help="most players at once")
     ap.add_argument("--caravans", type=int, default=200, help="most caravans at once")
+    ap.add_argument("--admin-port", type=int, default=0, help="serve the admin's web page on this port (default: no page, and nothing is stored)")
+    ap.add_argument("--admin-host", default="127.0.0.1", help="address of the page (default: this machine only, for a proxy with HTTPS)")
+    ap.add_argument("--data", default=os.environ.get("STATE_DIRECTORY") or "caravan-data", help="folder for the log, the bans and the admin's login")
+    ap.add_argument("--keep-days", type=int, default=90, help="how long the log is kept (default: 90 days)")
     a = ap.parse_args()
     try:
         asyncio.run(main(a))

@@ -13,6 +13,10 @@ Players then choose **Multiplayer > Online > Add a server** and type the machine
 | `--name` | the name players see |
 | `--port`, `--host` | where to listen (27440, every address) |
 | `--players`, `--caravans` | limits (128 at once, 200 open caravans; besides, one address gets 16 places and may open 60 caravans an hour) |
+| `--admin-port` | serve the admin's web page on this port (off by default; see below) |
+| `--admin-host` | where that page listens (only on the machine itself) |
+| `--data` | folder for the page's log, bans and login (systemd's state folder, otherwise `caravan-data`) |
+| `--keep-days` | how long the log is kept (90 days) |
 
 To keep it running on a Linux machine with systemd, put this in `/etc/systemd/system/caravans.service` (adjust the paths and
 the user), then run `systemctl enable --now caravans`:
@@ -25,13 +29,36 @@ the user), then run `systemctl enable --now caravans`:
     [Install]
     WantedBy=multi-user.target
 
+## The admin's web page
+
+With `--admin-port 8092` the server has a web page (`admin_web.py` and `admin.html` must lie beside `caravan_server.py`; Python 3.9 or
+newer). It shows how many players are online, the caravans with their players, places and log, everybody who is connected, and the
+log of the whole server: who joins and leaves, sets out, enters an area, falls, completes a level or saves. It also counts logins, unique
+players (characters), addresses and caravans per day, week, month and in all, and the most players at once. Players can be
+disconnected there, and addresses banned: one (`203.0.113.7`), a range (`203.0.113.*`, `203.0.113.0/24`) or an IPv6 network, for a while
+or for good. A ban applies to everybody at that address, and the game tells them.
+
+The first start makes up a password and prints it (with systemd: `journalctl -u caravans | grep password`); change it on the page.
+If it is lost, delete `admin.json` in the data folder and restart. The page is plain HTTP, so it listens on the machine itself
+only. To reach it from elsewhere, put a web server with HTTPS in front, for example with Caddy:
+
+    redir /caravans /caravans/
+    handle_path /caravans/* {
+        reverse_proxy 127.0.0.1:8092
+    }
+
+The service above then needs `--admin-port 8092` in `ExecStart` and a line `StateDirectory=caravans`.
+
+A game reports a completed level itself. Games from before that was added are only noticed when friends finish a level together.
+
 ## What is stored where
 
 - **Player's PC**, in `UserData/online`: the server list, characters with their items and letters, and a copy of every caravan
   this player has travelled with (`caravans`): name, crest, password check, the rule
   for prizes, members and the world's progress. Characters
   can join any caravan on any server.
-- **Server:** nothing on disk. It holds a caravan in memory while somebody is with it, and ten minutes longer.
+- **Server:** no caravans on disk. With the admin's page it keeps the log (names, IP addresses and what happened), the statistics, the bans and a
+  hash of the password; without it, nothing. It holds a caravan in memory while somebody is with it, and ten minutes longer.
 
 Any member can open the caravan with their copy and play, alone too; it is in the list while somebody is with it. When the
 leader's game is saved, every traveller's PC gets the new version. Whoever was away gets it the next time they meet the caravan.

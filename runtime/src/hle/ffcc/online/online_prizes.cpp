@@ -445,6 +445,7 @@ extern "C" void online_createbonus_8013d59c(CpuContext* ctx) {
     func_8013D59C(ctx);
     if (!g_ring) return;
     g_mine.ring = true;
+    Tell(Json().Set("a", g_area).Set("L", "done"));                // for the server's log, also from somebody who travels alone
     if (!g_together) return;
     Rank();
     Say();

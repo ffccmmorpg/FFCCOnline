@@ -1,5 +1,6 @@
 """python test_caravan_server.py - checks the caravan server over a real local connection."""
-import asyncio, base64, hashlib, hmac, json, os, unittest
+import asyncio, base64, hashlib, hmac, json, os, tempfile, time, unittest
+import admin_web
 import caravan_server as cs
 
 cs.log = lambda line: None
@@ -40,7 +41,7 @@ def saved(before, stamp, data="AAAA", year=1):
     return dict(before, stamp="%016x" % stamp, history=before["history"] + [before["stamp"]], data=data, year=year, played=stamp)
 
 
-class CaravanServer(unittest.IsolatedAsyncioTestCase):
+class Meeting(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.s = cs.Server("Test", max_players=3, max_caravans=3)
         self.l = await asyncio.start_server(self.s.serve, "127.0.0.1", 0, limit=cs.MAX_LINE)
@@ -60,6 +61,20 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
     async def open(self, p, copy):
         return (await p.ask("open", copy=copy))["id"]
 
+    async def travel(self, p, n, name, copy):
+        cid = await self.open(p, copy)
+        self.assertTrue((await p.ask("join", id=cid, member=who(n, name)))["joined"])
+        self.assertTrue((await p.ask("setout"))["ok"])
+
+    async def together(self):
+        a, b = await self.peer(), await self.peer()
+        cid = await self.open(a, caravan(1))
+        await a.ask("join", id=cid, member=who(1))
+        await b.ask("join", id=cid, member=who(2, "Rolf"))
+        return cid, a, b
+
+
+class CaravanServer(Meeting):
     async def test_the_list_shows_only_caravans_in_use(self):
         a, b = await self.peer(), await self.peer()
         self.assertEqual((await a.ask("status"))["players"], 0)
@@ -104,18 +119,6 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await a.ask("replace", copy=caravan(2)))["ok"])                   # another caravan's
         self.assertIn("moved on", (await a.ask("save", **saved(mine, 9)))["error"])         # does not follow from "theirs"
         self.assertTrue((await a.ask("save", **saved(saved(theirs, 10), 11)))["kept"])      # two saves later: fine
-
-    async def travel(self, p, n, name, copy):
-        cid = await self.open(p, copy)
-        self.assertTrue((await p.ask("join", id=cid, member=who(n, name)))["joined"])
-        self.assertTrue((await p.ask("setout"))["ok"])
-
-    async def together(self):
-        a, b = await self.peer(), await self.peer()
-        cid = await self.open(a, caravan(1))
-        await a.ask("join", id=cid, member=who(1))
-        await b.ask("join", id=cid, member=who(2, "Rolf"))
-        return cid, a, b
 
     async def test_everybody_knows_how_many_fight_and_who_filled_a_level(self):
         a, b = await self.peer(), await self.peer()
@@ -430,6 +433,269 @@ class CaravanServer(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(cs.network("2001:db8:1:2::5"), cs.network("2001:db8:1:3::5"))
         self.assertEqual(cs.network("::ffff:10.0.0.1"), "10.0.0.1")
         self.assertIn(cs.network("::1"), cs.HERE)
+
+
+def actor(name, hp):
+    return [0, 100, 0, 0, 0, 0, 0, 1000, "idle", 100, 1, 0, 0, 0, 0, 0xFFFFFFFF, hp, 8, name, 0]
+
+
+class AdminPage(Meeting):
+    """The log, the bans and the page itself, over real connections."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.folder = tempfile.TemporaryDirectory()
+        said, cs.log = cs.log, lambda line: self.said.append(line)
+        self.said = []
+        self.admin = admin_web.Admin(self.s, cs, self.folder.name, 90)
+        cs.log = said
+        self.password = next(l for l in self.said if "password" in l).split("password ")[1].split(" ")[0]
+        self.web = await asyncio.start_server(self.admin.serve, "127.0.0.1", 0, limit=16 * 1024)
+        self.cookie = ""
+
+    async def asyncTearDown(self):
+        self.web.close()
+        await super().asyncTearDown()
+        if self.admin.journal.file:
+            self.admin.journal.file.close()
+        self.folder.cleanup()
+
+    async def http(self, path, body=None, headers="X-Admin: 1\r\n", raw=None):
+        r, w = await asyncio.open_connection("127.0.0.1", self.web.sockets[0].getsockname()[1])
+        data = json.dumps(body).encode() if body is not None else b""
+        w.write(raw or f"{'POST' if body is not None else 'GET'} {path} HTTP/1.1\r\nHost: x\r\nCookie: {self.cookie}\r\n{headers}Content-Length: {len(data)}\r\n\r\n".encode() + data)
+        head, _, body = (await asyncio.wait_for(r.read(), 10)).partition(b"\r\n\r\n")
+        w.close()
+        head = head.decode()
+        return int(head.split(" ")[1]) if head else 0, head, body
+
+    async def log_in(self, **kw):
+        status, head, _ = await self.http("/api/login", dict({"password": self.password, "stay": True}, **kw))
+        if status == 200:
+            self.cookie = head.split("Set-Cookie: ")[1].split(";")[0]
+        return status
+
+    async def get(self, path):
+        status, _, body = await self.http(path)
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def told(self, **want):
+        return [(l["who"], l["w"]) for l in self.admin.journal.recent if all(l[k] == v for k, v in want.items())]
+
+    async def test_the_log_tells_a_journey(self):
+        cid, a, b = await self.together()
+        for p in (a, b):
+            await p.ask("setout")
+        a.tell("at", a="world/0", t=1, p=[], n=1, s=0)
+        for p, name in ((a, "Mira"), (b, "Rolf")):
+            for area in ("river_0/23", "", "river_0/23", "river_1/5", "river_0/23", "river_1/5"):
+                p.tell("at", a=area, t=1, p=[actor(name, 8)] if area else [], n=1, s=2)
+        for hp in (8, 0, 0, 4):
+            b.tell("at", a="river_1/5", t=2, p=[actor("Rolf", hp)], n=1, s=2)
+        for p in (a, b, a):                                       # a game says it itself, an older one only in its prizes
+            await p.ask("ping")
+            p.tell("tell", m={"a": "river_1/5", "L": "done"} if p is a else {"a": "river_1/5", "pz": {"r": True}})
+        await b.ask("leave"); a.close()
+        await asyncio.sleep(0.1)
+        self.assertEqual(self.told(k="join"), [("Mira", "joined"), ("Rolf", "joined")])
+        self.assertEqual([w for who_, w in self.told(k="area") if who_ == "Mira"],
+                         ["set out", "is on the world map", "entered River Belle Path", "reached part 2 of River Belle Path"])
+        self.assertEqual(self.told(k="fall"), [("Rolf", "fell in River Belle Path"), ("Rolf", "got up again in River Belle Path")])
+        self.assertEqual(self.told(k="clear"), [("Mira, Rolf", "completed River Belle Path (year 1)")])
+        self.assertEqual([(n, w.split(" after")[0]) for n, w in self.told(k="leave")], [("Rolf", "left"), ("Mira", "quit the game")])
+        self.assertEqual({l["c"] for l in self.admin.journal.recent if l["k"] != "admin"}, {cid})
+
+    async def test_the_next_level_counts_again(self):
+        a = await self.peer()
+        await self.travel(a, 1, "Mira", caravan(1))
+        for area in ("river_1/5", "village_0/1", "mine_3/1", "world/0"):       # towns are not completed
+            a.tell("at", a=area, t=1, p=[actor("Mira", 8)] if area != "world/0" else [])
+            a.tell("tell", m={"a": area, "L": "done"})
+        await a.ask("ping")
+        self.assertEqual([w for _, w in self.told(k="clear")], ["completed River Belle Path (year 1)", "completed the Mine of Cathuriges (year 1)"])
+
+    async def test_nobody_can_fill_the_log(self):
+        a = await self.peer()
+        await self.travel(a, 1, "Mira", caravan(1))
+        for i in range(400):
+            a.tell("at", a=f"x{i}\u3042<b>_0/1", t=1, p=[["x"], [0] * 19, None, {}, actor("M", 8)][:4])
+        await a.ask("ping")
+        lines = list(self.admin.journal.recent)
+        self.assertLess(len(lines), cs.NEWS_BURST + 5)
+        self.assertEqual(sum("too many" in l["w"] for l in lines), 1)
+        self.assertTrue(all(ord(c) < 127 for l in lines for c in l["w"]))
+
+    async def test_the_log_outlives_the_server(self):
+        j = self.admin.journal
+        j.add("join", "joined", "c1", "Tipa", "Mira", "10.0.0.1")
+        with open(os.path.join(self.folder.name, "events-2020-01-01.jsonl"), "w") as f:
+            f.write("{}\n[]\n{\"id\":")
+        with open(os.path.join(self.folder.name, j.files()[-1]), "a") as f:
+            f.write('{"id":5,"k":')
+        again = admin_web.Journal(self.folder.name, 90, cs.log)
+        self.assertEqual([l["who"] for l in again.recent], ["Mira"])
+        self.assertEqual(again.caravans["c1"]["who"], ["Mira"])
+        again.add("leave", "left")
+        again.file.close()
+        self.assertEqual(len(again.files()), 1)                                 # the old day is gone
+
+    async def test_old_lines_are_found_in_pages(self):
+        keep, admin_web.KEEP = admin_web.KEEP, 50
+        try:
+            j = self.admin.journal = admin_web.Journal(self.folder.name, 90, cs.log)
+            for i in range(230):
+                j.add("area", f"line {i}", "c%d" % (i % 2), "Tipa", "Mira", "10.0.0.1")
+            await self.log_in()
+            for ask, want in (("", [i for i in range(230)]), ("&c=c1", [i for i in range(230) if i % 2]), ("&q=LINE%2022", [22, *range(220, 230)]), ("&k=clear", [])):
+                got, before = [], ""
+                while True:
+                    r = await self.get(f"/api/logs?n=7{ask}{before}")
+                    got = [int(l["w"].split()[1]) for l in r["lines"] if l["k"] == "area"] + got
+                    if not r["more"]:
+                        break
+                    before = f"&before={r['lines'][0]['id']}"
+                self.assertEqual(got, want)
+            r = await self.get(f"/api/logs?after={j.recent[-3]['id']}")
+            self.assertEqual(len(r["lines"]), 2)
+        finally:
+            j.file.close()
+            admin_web.KEEP = keep
+
+    async def test_the_page_needs_the_password(self):
+        self.assertIn(b"<!DOCTYPE html>", (await self.http("/"))[2])
+        for path, body in (("/api/state", None), ("/api/logs", None), ("/api/stats", None), ("/api/clearstats", {}), ("/api/ban", {"address": "10.0.0.1"}), ("/api/kick", {"id": "x"}), ("/api/password", {"old": "x", "new": "y"})):
+            self.assertEqual((await self.http(path, body))[0], 401, path)
+        self.assertEqual(self.admin.bans.list, [])
+        self.assertEqual((await self.http("/api/login", {"password": self.password}, headers=""))[0], 403)      # another site's form
+        self.assertEqual(await self.log_in(password="wrong"), 400)
+        self.assertEqual(await self.log_in(), 200)
+        self.assertEqual((await self.get("/api/state"))["players"], 0)
+        with open(os.path.join(self.folder.name, "admin.json")) as f:
+            held = f.read()
+        self.assertNotIn(self.password, held); self.assertNotIn(self.cookie.split("=")[1], held)
+        self.assertTrue(admin_web.Login(os.path.join(self.folder.name, "admin.json"), cs.log).knows(self.cookie.split("=")[1]))     # after a restart
+        before = self.cookie
+        self.assertEqual((await self.http("/api/password", {"old": "wrong", "new": "longenough"}))[0], 400)
+        status, head, _ = await self.http("/api/password", {"old": self.password, "new": "longenough"})
+        self.assertEqual(status, 200)
+        self.assertEqual((await self.http("/api/state"))[0], 401)                 # the old cookie is worth nothing now
+        self.cookie = head.split("Set-Cookie: ")[1].split(";")[0]
+        await self.get("/api/state")
+        await self.http("/api/logout", {})
+        self.assertEqual((await self.http("/api/state"))[0], 401)
+        self.assertNotEqual(before, self.cookie)
+        codes = await asyncio.gather(*(self.log_in(password="wrong") for _ in range(12)))
+        self.assertEqual(set(codes), {400})
+        self.assertEqual(await self.log_in(password="longenough"), 400)           # locked
+        self.assertEqual((await self.http("/api/login", {"password": "longenough"}, headers="X-Admin: 1\r\nX-Forwarded-For: 10.9.9.9\r\nX-Forwarded-Proto: https\r\n"))[0], 200)
+
+    async def test_junk_does_not_hurt_the_page(self):
+        await self.log_in()
+        for raw in (b"\r\n\r\n", b"GET\r\n\r\n", b"PUT / HTTP/1.1\r\n\r\n", b"POST /api/ban HTTP/1.1\r\nX-Admin: 1\r\nContent-Length: 99999\r\n\r\n",
+                    b"POST /api/login HTTP/1.1\r\nX-Admin: 1\r\nContent-Length: 2\r\n\r\n[]", b"GET /../admin.json HTTP/1.1\r\n\r\n"):
+            self.assertIn((await self.http("", raw=raw))[0], (400, 403, 404, 413), raw)
+        for path, body in (("/api/ban", {}), ("/api/ban", {"address": 5}), ("/api/ban", {"address": "10.0.0.1", "minutes": -1}), ("/api/ban", {"address": "*"}), ("/api/kick", {"id": "x"}), ("/api/serve", {})):
+            self.assertIn((await self.http(path, body))[0], (400, 404), body)
+        await self.get("/api/logs?after=x&before=-1&n=99999999999999999999&k=,,")
+        await self.get("/api/state")
+
+    async def test_the_page_shows_who_is_there_but_no_secrets(self):
+        cid, a, b = await self.together()
+        lys = {"name": "Lys", "tribe": 2, "gender": 1, "look": 3}
+        b.tell("at", a="", t=0, p=[], n=2, s=0, w=[lys])
+        await a.ask("setout")
+        a.tell("at", a="gob_1/2", t=1, p=[actor("Mira", 8)], n=1, s=1)
+        await a.ask("ping"); await b.ask("ping")
+        await self.log_in()
+        s = await self.get("/api/state")
+        self.assertEqual((s["players"], s["pcs"], len(s["caravans"])), (3, 2, 1))
+        c = s["caravans"][0]
+        self.assertEqual((c["id"], c["name"], c["players"], c["where"]), (cid, "Tipa", 3, "Goblin Wall"))
+        self.assertEqual({(m["now"]["name"], m["now"]["where"], m["now"]["ip"]) for m in c["members"]}, {("Mira", "Goblin Wall", "127.0.0.1"), ("Rolf + Lys", "In camp".lower(), "127.0.0.1")})
+        text = json.dumps(s)
+        for secret in (caravan(1)["id"], who(1)["uid"], who(2)["uid"]):
+            self.assertNotIn(secret, text)
+
+    async def test_a_banned_address_is_disconnected_and_stays_out(self):
+        cid, a, b = await self.together()
+        await self.log_in()
+        self.assertEqual((await self.http("/api/ban", {"address": "127.0.0.*", "minutes": 5, "reason": "tests"}))[0], 200)
+        rest = await asyncio.wait_for(a.r.read(), 5)
+        self.assertEqual([json.loads(l)["why"] for l in rest.splitlines() if b'"bye"' in l], [cs.BANNED])
+        await asyncio.sleep(0.05)
+        self.assertEqual(self.s.clients, set())
+        for _ in range(3):
+            c = await self.peer()
+            got = await c.ask("status", n=4)
+            self.assertEqual((got["ok"], got["error"], got["n"]), (False, cs.BANNED, 4))
+            self.assertEqual(await asyncio.wait_for(c.r.read(), 5), b"")
+        self.assertEqual(sum("turned away" in w for _, w in self.told(k="ban")), 1)
+        self.assertEqual([w.split(" after")[0] for _, w in self.told(k="leave")], ["was banned"] * 2)
+        again = admin_web.Bans(os.path.join(self.folder.name, "bans.json"))
+        self.assertTrue(again.hit("127.0.0.1"))                                   # after a restart
+        self.assertEqual((await self.http("/api/unban", {"address": (await self.get("/api/state"))["bans"][0]["address"]}))[0], 200)
+        self.assertTrue((await (await self.peer()).ask("status"))["ok"])
+
+    async def test_the_statistics_count_logins_and_players(self):
+        cid, a, b = await self.together()
+        b.tell("at", a="", t=0, p=[], n=3, s=0)
+        await b.ask("leave")
+        await b.ask("join", id=cid, member=who(2, "Rolf"))                        # back at once: the same visit
+        await b.ask("leave")
+        self.admin.stats.left.clear()                                            # later
+        await b.ask("join", id=cid, member=who(2, "Rolf"))
+        await self.log_in()
+        want = {"logins": 3, "players": 2, "addresses": 1, "caravans": 1, "peak": 4}
+        for again in range(2):
+            s = await self.get("/api/stats")
+            for p in s["periods"] + s["days"]:
+                self.assertEqual({k: p[k] for k in want}, want)
+            self.admin.stats = admin_web.Stats(self.admin.stats.path, cs.log)     # after a restart
+        c = (await self.get("/api/state"))["caravans"][0]
+        self.assertEqual((c["logins"], c["unique"]), (3, 2))
+        with open(self.admin.stats.path) as f:
+            held = f.read()
+        self.assertNotIn(who(1)["uid"], held); self.assertNotIn("127.0.0.1", held)
+        self.assertEqual((await self.http("/api/clearstats", {}))[0], 200)
+        s = await self.get("/api/stats")
+        self.assertEqual((s["periods"][3]["logins"], s["periods"][3]["peak"]), (0, self.admin.players()))
+
+    def test_statistics_of_other_days(self):
+        path, now = os.path.join(self.folder.name, "s.txt"), int(time.time())
+        with open(path, "w") as f:
+            f.write(f"start {now - 9000000} 00\n" + "".join(f"login {now - d * 86400} {w} ad c1\n" for d, w in ((40, "a"), (20, "a"), (20, "b"), (3, "b"), (0, "c"))) + f"peak {now - 40 * 86400} 9\npeak x\nlogin {now} c")
+        s = admin_web.Stats(path, cs.log)
+        s.note("login", now, "d", "ad", "c1")                                      # after a line that was cut off
+        s = admin_web.Stats(path, cs.log).show()
+        self.assertEqual([(p["logins"], p["players"], p["peak"]) for p in s["periods"]], [(2, 2, 0), (3, 3, 0), (5, 4, 0), (6, 4, 9)])
+        self.assertEqual(len(s["days"]), 4)
+
+    async def test_a_disconnected_player_may_come_back(self):
+        cid, a, b = await self.together()
+        await self.log_in()
+        there = next(m["now"]["id"] for m in (await self.get("/api/state"))["caravans"][0]["members"] if m["name"] == "Rolf")
+        self.assertEqual((await self.http("/api/kick", {"id": there}))[0], 200)
+        self.assertIn(b'"bye"', await asyncio.wait_for(b.r.read(), 5))
+        self.assertTrue((await a.ask("ping"))["ok"])
+        self.assertTrue((await (await self.peer()).ask("join", id=cid, member=who(2, "Rolf")))["joined"])
+
+    def test_what_a_ban_covers(self):
+        path = os.path.join(self.folder.name, "b.json")
+        bans = admin_web.Bans(path)
+        for ban, hits, misses in (("10.1.2.3", ["10.1.2.3"], ["10.1.2.4", "?", "2001:db8::/64"]), ("10.1.2.*", ["10.1.2.200"], ["10.1.3.1"]), ("10.1.*", ["10.1.9.9"], ["10.2.0.0"]),
+                                  ("10.1.2.0/30", ["10.1.2.3"], ["10.1.2.4"]), ("::ffff:10.1.2.3", ["10.1.2.3"], ["10.1.2.2"]),
+                                  ("2001:db8:1:2::5", [cs.network("2001:db8:1:2:ffff::1")], [cs.network("2001:db8:1:3::5")])):
+            address = bans.add(ban, 0, "")["address"]
+            self.assertTrue(all(bans.hit(h) for h in hits), ban)
+            self.assertFalse(any(bans.hit(m) for m in misses), ban)
+            self.assertTrue(admin_web.Bans(path).hit(hits[0]))
+            self.assertTrue(bans.lift(address))
+        for bad in ("", "*", "0.0.0.0/0", "::/0", "10.1.2", "300.1.1.*", "example.org", "10.0.0.1; x"):
+            self.assertRaises(admin_web.Wrong, bans.add, bad, 0, "")
+        bans.add("10.1.2.3", 1, "")
+        bans.list[0]["until"] = int(time.time()) - 1
+        self.assertIsNone(bans.hit("10.1.2.3"))
 
 
 if __name__ == "__main__":

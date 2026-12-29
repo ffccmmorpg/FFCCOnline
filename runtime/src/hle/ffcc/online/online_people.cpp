@@ -445,6 +445,8 @@ extern uint32_t g_poseBlocks;
 void PeopleFrame(CpuContext* ctx, bool travelling) {
     ++g_time;
     const std::string scene = travelling ? SceneName() : std::string();
+    static std::string before;                                         // the last level has no prizes; the story's ending follows it
+    if (std::exchange(before, scene) != scene && scene == "ff44_2") Tell(Json().Set("a", g_area).Set("L", "done"));
     // Not on the world map, and not in scenes that only tell a story.
     const bool alone = scene.empty() || scene == "world" || scene == "title" || scene.rfind("ffcc_", 0) == 0 || scene.rfind("ff44", 0) == 0 || scene.rfind("farewell", 0) == 0;
     const std::vector<Actor> mine = alone ? std::vector<Actor>() : MyParty();
