@@ -5,6 +5,22 @@ one screen, and caravans that travel together online. No Game Boy Advances, no l
 
 **You need your own dumped disc of the European version.** Nothing from the game is in this repository or in the setup.
 
+## Multiplayer
+
+**On one screen:** one to four players, each with a controller (two can share the keyboard) and a full menu in their own quarter of
+the screen, where the original needed a Game Boy Advance for everybody.
+
+**Online:** make a caravan and travel with friends, with several players on each PC.
+
+- **Towns are shared.** You meet the players of other caravans there, with their names, up to 16 characters at a time.
+- **Ghosts in levels.** Other caravans in the same level appear see-through. You see them play, but nobody gets in anybody's way.
+- **Your caravan stays together.** Fights, bosses, loot, puzzles, conversations and the journey across the world map are shared.
+- **Drop in and out.** Join a level halfway, come back after a lost connection, and carry on when the host leaves.
+- **No waiting for the network.** Everybody's own PC moves their characters and decides what hits them.
+- **The caravan is yours.** Every member keeps a copy of its progress, so anybody can open it again.
+
+In the game, choose **Multiplayer**, then **Online**. A server comes with the setup, and you can [run your own](server/README.md).
+
 ## Setup
 
 **What you need**
@@ -32,16 +48,13 @@ the `.obb`. If something fails, `setup.log` in that folder says why.
 
 Send friends the setup, never your installed folder or texture packs: those are made from the game.
 
-**First steps:** controllers are given out in the order they are connected, and a player without one uses the keyboard. **F1** shows
+**First steps:** controllers are given out in the order they are connected, and players 1 and 2 can use the keyboard instead. **F1** shows
 the controls, **F10** the settings, **Start** or **Y** opens your own menu. More in the [guide](docs/ffcc.md).
 
 ## Enhancements
 
 **Multiplayer**
-- One to four players on one screen without handhelds, each with a full menu in their own quarter of it.
-- Online caravans with friends, with several players on each PC: shared fights, loot, bosses, conversations and world map.
-- Everybody's own PC decides what hits them, so a slow connection does not slow the game down.
-- Every member keeps a copy of the caravan, and you can [run your own server](server/README.md).
+- Local play without handhelds and online caravans, as [described above](#multiplayer).
 
 **Resolution**
 - 2x, 4x and more, with shadows and heat haze to match, and blurs that stay as soft as they were meant to be.
@@ -62,7 +75,6 @@ the controls, **F10** the settings, **Start** or **Y** opens your own menu. More
 - Colours of text, and flicker in light trails and effects.
 
 **Quality of life**
-- Drop in, reconnect, and carry on when the host leaves.
 - Openings are skipped together, the game waits for everybody after scenes, and joint spells with online friends need no timing.
 - Enemies scale with the whole caravan, and it can choose how prizes are shared.
 - Characters are made on the game's own screen, with typing on the keyboard, and button hints follow your controller.
