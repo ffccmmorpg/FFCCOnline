@@ -522,7 +522,7 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
         if (p.caravan == around.caravan) friends.push_back({p.key, a, p.clock, p.body, p.weapon, p.shield});
         ++it;
     }
-    StandsFrame(ctx, area, g_time, friends);
+    StandsFrame(ctx, around, area, g_time, friends);
     *ctx = *registers;
 }
 

@@ -13,6 +13,7 @@
 #include <cstring>
 #include <unordered_map>
 
+namespace FfccOnline { void PaintCorner(CpuContext* ctx); }     // online_stand.cpp
 extern "C" {
 void func_800FC0B0(CpuContext*); void func_800955DC(CpuContext*); void func_800958FC(CpuContext*);
 void func_800EAB98(CpuContext*); void func_800EAD94(CpuContext*); void func_800E9BA0(CpuContext*);
@@ -96,7 +97,7 @@ REGISTER_NATIVE_FUNCTION_AS(0x800FC0B0, world_draw_800fc0b0, "world_draw_800fc0b
 
 extern "C" void world_rect_800955dc(CpuContext* ctx) { if (g_inWorld) PassRect(ctx, 1, 4, 5); func_800955DC(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800955DC, world_rect_800955dc, "world_rect_800955dc");
-extern "C" void world_rect_800958fc(CpuContext* ctx) { if (g_inWorld) PassRect(ctx, 1, 4, 5); func_800958FC(ctx); }
+extern "C" void world_rect_800958fc(CpuContext* ctx) { FfccOnline::PaintCorner(ctx); if (g_inWorld) PassRect(ctx, 1, 4, 5); func_800958FC(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800958FC, world_rect_800958fc, "world_rect_800958fc");
 extern "C" void world_rect2_800ead94(CpuContext* ctx) { if (g_inWorld) PassRect(ctx, 2, 4, 5); func_800EAD94(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800EAD94, world_rect2_800ead94, "world_rect2_800ead94");

@@ -18,12 +18,13 @@ struct FriendBody { std::string key; Actor now; double clock = 0; uint32_t body 
 struct FriendAim { int state = 0, item = 0, charged = 0, released = 0; float x = 0, y = 0, z = 0; };
 
 void StandsHear(CpuContext* ctx, const Told& told);
-void StandsFrame(CpuContext* ctx, const std::string& area, int64_t time, const std::vector<FriendBody>& friends);      // after they have been posed
+void StandsFrame(CpuContext* ctx, const Scene& around, const std::string& area, int64_t time, const std::vector<FriendBody>& friends);      // after they have been posed
 void StandUndressed(CpuContext* ctx, const std::string& key);                   // its model is about to go
 void StandsGone(CpuContext* ctx);
 void StandAim(const std::string& key, const FriendAim* aim);                    // null: aims at nothing
 uint32_t Stand(const std::string& key);                                         // the object; 0: no such friend here
 uint32_t StandAt(int seat);                                                     // by its place among the four players
+void PaintCorner(CpuContext* ctx);                                               // before a menu rectangle: a corner's frame in its player's colour
 int CornerOf(const std::string& id);                                            // 0..3, -1: none
 bool StandsMoogle(uint32_t object);                                             // our moogle, and a friend's PC leads him (online_share.cpp)
 

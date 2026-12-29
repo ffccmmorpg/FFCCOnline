@@ -10,6 +10,7 @@
 #include "runtime_log.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -50,7 +51,7 @@ constexpr int kMost = 8, kStatuses = 39, kCursors = 16;       // kCursors: from 
 
 struct Friend {
     std::string key;
-    int index = 0, seat = -1;
+    int index = 0, seat = -1, colour = -1;      // colour: what the friend's PC says; -1: nothing yet
     bool dressed = false, fresh = true;
     double clock = 0;
     FriendAim aim;
@@ -71,6 +72,15 @@ std::string g_area;
 Json g_out = Json::List();
 size_t g_count = 0;
 std::map<uint32_t, Json> g_lasting;             // our effects that last, for whoever comes later
+
+// The game's colours go with a player's place: blue, red, green, yellow. Everybody is first on their own PC, so here a player
+// has a colour besides the place, and it is the same on every PC.
+int g_colour[4] = {0, 1, 2, 3};                 // of the players on this PC
+bool g_coloured = false;                        // out with a caravan
+int g_painting = -1;                            // the friend whose effect is being made
+int g_frame = -1;                               // the colour of the corner that is being drawn
+struct Ring { std::array<uint32_t, 41> made; uint32_t number; int who, colour; };       // who: 0-3 a place, from 4 on a friend
+std::map<uint32_t, Ring> g_rings;               // by effect slot: what is there in somebody's colour
 
 float GetF(uint32_t a) { const uint32_t v = Mem::Read32(a); float f; std::memcpy(&f, &v, 4); return f; }
 void PutF(uint32_t a, float f) { uint32_t v; std::memcpy(&v, &f, 4); Mem::Write32(a, v); }
@@ -120,6 +130,15 @@ uint32_t ByColour(uint32_t bank, uint32_t number, int seat) {       // four in a
     if (bank == 1) for (const uint32_t first : {0x42u, 0x47u, 0x4Bu, 0x4Fu}) if (number >= first && number < first + 4) return first + uint32_t(seat);
     return number;
 }
+bool HasColour(uint32_t bank, uint32_t number) { return ByColour(bank, number, 0) != ByColour(bank, number, 1); }
+int ColourOf(const Friend& f) { return f.colour >= 0 ? f.colour : f.seat >= 0 ? f.seat : f.index % 4; }
+int ColourAt(int who) {
+    if (who >= 4) { for (const auto& [key, f] : g_friends) if (f->index == who - 4) return ColourOf(*f); return (who - 4) % 4; }
+    if (!g_coloured) return who;
+    if (Player(uint32_t(who)) && !(who && OnePlayer())) return g_colour[who];
+    for (const auto& [key, f] : g_friends) if (f->seat == who) return ColourOf(*f);
+    return who;
+}
 uint32_t SourceOf() {                                               // the object behind SetParticleWorkParam
     const uint32_t id = Mem::Read16(kFx + 0x44 + 4);
     if (id) for (uint32_t i = 0; i < 4; ++i) if (const uint32_t p = Player(i); p && Mem::Read16(p + kId) == id) return p;
@@ -159,7 +178,7 @@ void TellAbout() {
         const auto add = [&](int64_t v) { row.Add(v); now += std::to_string(v) + ","; };
         add(i); add(int32_t(Mem::Read32(p + kStateNow))); add(Mem::Read32(p + kSub)); add(statuses);
         for (const uint32_t at : {kWorkId, kTribe, kGender, kLook, kStrength, kStrength + 2, kStrength + 4, kCommandCount, kChosen}) add(Mem::Read16(work + at));
-        add(Mem::Read16(p + kCommandMode) & 9);
+        add(Mem::Read16(p + kCommandMode) & 9); add(g_colour[i]);
         rows.Add(std::move(row));
     }
     if (now == before && g_time - toldAt < 75 && g_time >= toldAt) return;
@@ -223,13 +242,11 @@ void HearEffect(CpuContext* ctx, Friend& f, const std::vector<int64_t>& v) {
     uint32_t slot = 0;
     if (v[3]) { uint32_t& mine = f.slots[v[3]]; if (!mine) mine = Call(ctx, 0x8006A178, {kFlat}); slot = mine; f.running.insert(v[3]); }
     const bool cursor = Cursor(bank, number);
-    int whose = f.index, seat = f.seat;                             // several of them may play on that PC
+    int whose = f.index;                                            // several of them may play on that PC
     for (const uint32_t o : {cursor ? Named(v[6], f) : 0u, bind, look}) if (IsStand(o)) {
         whose = int((o - Object(0)) / 0x2000);
-        for (const auto& [key, one] : g_friends) if (one->index == whose) seat = one->seat;
         break;
     }
-    number = ByColour(bank, number, seat >= 0 ? seat : whose % 4);
     Call(ctx, 0x8006A350, {kFlat, bank << 8 | number, slot});
     Mem::Write32(kFx + 0x14, bind); Mem::Write32(kFx + 0x18, look);
     Mem::Write32(kFx + 0x1C, uint32_t(v[8])); Mem::Write32(kFx + 0x20, uint32_t(v[9]));
@@ -248,7 +265,9 @@ void HearEffect(CpuContext* ctx, Friend& f, const std::vector<int64_t>& v) {
     const uint32_t to[] = {kFxAt, kFxTurn, kFxScale, kFxGoal};
     size_t n = 16;
     for (uint32_t i = 0; i < 4; ++i) if (has >> i & 1) { for (uint32_t c = 0; c < 3; ++c) PutF(to[i] + c * 4, Part(v[n++])); Mem::Write32(kFx + i * 4, to[i]); }
+    g_painting = whose;
     const int made = int32_t(Call(ctx, 0x8006A500, {kFlat}));
+    g_painting = -1;
     if (Logs()) RT_LOG(RT_TAG_OS) << "stand: " << f.key << " effect " << std::hex << (bank << 8 | number) << std::dec << " item " << v[7] << (made < 0 ? " not made" : "") << std::endl;
 }
 void HearSound(CpuContext* ctx, Friend& f, const std::vector<int64_t>& v) {
@@ -320,6 +339,49 @@ void Update(Friend& f, const FriendBody& b) {
     const int count = int(std::clamp<int64_t>(w[11], 2, 8));
     Mem::Write16(work + kCommandCount, uint16_t(count)); Mem::Write16(work + kChosen, uint16_t(std::clamp<int64_t>(w[12], 0, count - 1)));
     if (w.size() > 13) Mem::Write16(o + kCommandMode, uint16_t(w[13] & 9));
+}
+
+// Who keeps a colour that two players have: the host's before the others', then by name. The other one takes one that is free
+// or, with more than four players, one that fewer have. Every PC decides for its own players only and says what it chose.
+void ChooseColours(const Scene& around) {
+    static std::string caravan;
+    static int since[4] = {};
+    if (caravan != around.caravan) { caravan = around.caravan; for (int i = 0; i < 4; ++i) g_colour[i] = i; }
+    const auto rank = [&](const std::string& id, const std::string& slot) { return (id == around.host ? "0" : "1") + id + "/" + slot; };
+    for (int i = 0; i < 4; ++i) {
+        if (!Player(uint32_t(i)) || (i && OnePlayer())) { since[i] = 0; continue; }
+        int count[4] = {}, before = 0, after = 0;
+        const std::string me = rank(around.me, std::to_string(i));
+        const auto meet = [&](int colour, const std::string& other) { ++count[colour]; if (colour == g_colour[i]) ++(other < me ? before : after); };
+        for (int k = 0; k < 4; ++k) if (k != i && Player(uint32_t(k)) && !(k && OnePlayer())) meet(g_colour[k], rank(around.me, std::to_string(k)));
+        for (const auto& [key, f] : g_friends) if (f->colour >= 0) { const size_t at = key.rfind('/'); meet(f->colour, rank(key.substr(0, at), key.substr(at + 1))); }
+        const int best = int(std::min_element(count, count + 4) - count);
+        if (!before || after || count[best] >= count[g_colour[i]]) { since[i] = 0; continue; }
+        if (++since[i] < 10) continue;                               // the other one may be moving already
+        since[i] = 0;
+        RT_LOG(RT_TAG_OS) << "online: player " << i + 1 << " changes from colour " << g_colour[i] << " to " << best << std::endl;
+        g_colour[i] = best;
+    }
+}
+// What lies on the ground in somebody's old colour is made again in the new one.
+void Repaint(CpuContext* ctx) {
+    for (auto it = g_rings.begin(); it != g_rings.end();) {
+        const uint32_t slot = it->first;
+        const Ring ring = it->second;
+        if (ColourAt(ring.who) == ring.colour) { ++it; continue; }
+        it = g_rings.erase(it);
+        if (!Lasts(slot)) continue;
+        ctx->gpr[3] = kFlat; ctx->gpr[4] = slot; ctx->gpr[5] = 0;
+        func_8006A0E8(ctx);                                          // not told: it is the same effect
+        for (uint32_t i = 0; i < ring.made.size(); ++i) Mem::Write32(kFx + i * 4, ring.made[i]);
+        Mem::Write32(kFxNumber, ByColour(1, ring.number, ColourAt(ring.who)));
+        ctx->gpr[3] = kFlat;
+        func_8006A500(ctx);
+        it = g_rings.insert_or_assign(slot, Ring{ring.made, ring.number, ring.who, ColourAt(ring.who)}).first;
+        ++it;
+        if (Logs()) RT_LOG(RT_TAG_OS) << "stand: slot " << slot << " of " << ring.who << " now in colour " << ColourAt(ring.who) << std::endl;
+    }
+    if (g_time % 100 == 0) for (auto it = g_rings.begin(); it != g_rings.end();) if (Lasts(it->first)) ++it; else it = g_rings.erase(it);
 }
 
 // Four places, as in the game: ours keep theirs, friends take the others in the order they come. When there are more friends
@@ -415,6 +477,7 @@ void StandsHear(CpuContext* ctx, const Told& told) {
         const std::vector<int64_t> v = numbers(row);
         Friend* f = v.size() >= 13 ? find(v[0]) : nullptr;
         if (!f) continue;
+        if (v.size() > 14) f->colour = int(v[14] & 3);
         f->about = v; f->state = int(std::clamp<int64_t>(v[1], -100, 100)); f->sub = int(std::clamp<int64_t>(v[2], 0, 100)); f->statuses = v[3];
     }
     for (const Json& row : m["c4"].Items()) {
@@ -435,11 +498,12 @@ void StandsHear(CpuContext* ctx, const Told& told) {
     if (first) for (const Json& row : m["f"].Items()) if (std::vector<int64_t> v = numbers(row); v.size() >= 4 && first->due.size() < 400) first->due.push_back(std::move(v));
 }
 
-void StandsFrame(CpuContext* ctx, const std::string& area, int64_t time, const std::vector<FriendBody>& friends) {
+void StandsFrame(CpuContext* ctx, const Scene& around, const std::string& area, int64_t time, const std::vector<FriendBody>& friends) {
     using namespace StandCode;
     g_time = time;
     g_area = area;
     if (!Player(0)) return;
+    g_coloured = true;
     for (auto it = g_friends.begin(); it != g_friends.end();) {
         if (std::any_of(friends.begin(), friends.end(), [&](const FriendBody& b) { return b.key == it->first; })) { ++it; continue; }
         Leave(*it->second);
@@ -462,6 +526,8 @@ void StandsFrame(CpuContext* ctx, const std::string& area, int64_t time, const s
         Update(*f, b);
     }
     Seat();
+    if (around.area == area) ChooseColours(around);
+    Repaint(ctx);
     for (auto& [key, f] : g_friends) Play(ctx, *f);
     if (g_friends.empty()) { g_out = Json::List(); g_count = 0; return; }
     // Again now and then: when it was told first, this player was perhaps not there yet on the other PC.
@@ -482,7 +548,17 @@ void StandUndressed(CpuContext* ctx, const std::string& key) {
 void StandsGone(CpuContext* ctx) {
     using namespace StandCode;
     for (auto& [key, f] : g_friends) { Leave(*f); EndSlots(ctx, *f); Forget(ctx, Object(f->index)); }
+    g_rings.clear(); g_coloured = false;
     g_friends.clear(); g_lasting.clear(); g_out = Json::List(); g_count = 0;
+}
+
+// The four corners' frames are one drawing in four colours, on one picture, those on the right the other way round.
+void PaintCorner(CpuContext* ctx) {
+    using namespace StandCode;
+    if (g_frame < 0 || ctx->fpr[3].d != 128 || ctx->fpr[4].d != 56) return;
+    const uint32_t place = (ctx->fpr[5].d != 0 ? 2u : 0u) | (ctx->fpr[6].d != 0 ? 1u : 0u), colour = uint32_t(g_frame);
+    ctx->fpr[5].d = colour & 2 ? 128 : 0; ctx->fpr[6].d = colour & 1 ? 56 : 0;
+    if ((place ^ colour) & 1) ctx->gpr[4] ^= 8;
 }
 
 } // namespace FfccOnline
@@ -493,7 +569,15 @@ extern "C" void online_fxput_8006a500(CpuContext* ctx) {
     using namespace StandCode;
     if (g_onlyOurs && IsStand(Mem::Read32(kFx + 0x14))) { ctx->gpr[3] = 0xFFFFFFFFu; return; }
     if (!g_quiet) TellEffect();
+    const uint32_t bank = Mem::Read32(kFxBank), number = Mem::Read32(kFxNumber), slot = Mem::Read32(kFx + 0x10);
+    if (!g_coloured || !HasColour(bank, number)) { func_8006A500(ctx); return; }
+    int place = 0;
+    while (ByColour(bank, number, place) != number) ++place;
+    const int who = g_painting >= 0 ? 4 + g_painting : place, colour = ColourAt(who);
+    if (slot) { Ring& ring = g_rings[slot]; for (uint32_t i = 0; i < ring.made.size(); ++i) ring.made[i] = Mem::Read32(kFx + i * 4); ring.number = number; ring.who = who; ring.colour = colour; }
+    Mem::Write32(kFxNumber, ByColour(bank, number, colour));
     func_8006A500(ctx);
+    Mem::Write32(kFxNumber, number);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8006A500, online_fxput_8006a500, "online_fxput_8006a500");
 
@@ -558,7 +642,15 @@ extern "C" void online_cursor_800143a4(CpuContext* ctx) {
 }
 REGISTER_NATIVE_FUNCTION_AS(0x800143A4, online_cursor_800143a4, "online_cursor_800143a4");
 
-extern "C" void online_panel_8009bedc(CpuContext* ctx) { StandCorner corner(StandCode::Mem::Read32(ctx->gpr[3] + 0x18)); func_8009BEDC(ctx); }
+extern "C" void online_panel_8009bedc(CpuContext* ctx) {
+    using namespace StandCode;
+    const uint32_t place = Mem::Read32(ctx->gpr[3] + 0x18);
+    const int colour = place < 4 ? ColourAt(int(place)) : -1;
+    StandCorner corner(place);
+    g_frame = colour;
+    func_8009BEDC(ctx);
+    g_frame = -1;
+}
 REGISTER_NATIVE_FUNCTION_AS(0x8009BEDC, online_panel_8009bedc, "online_panel_8009bedc");
 extern "C" void online_command_800a39c4(CpuContext* ctx) {
     using namespace StandCode;
@@ -573,7 +665,18 @@ extern "C" void online_command_800a39c4(CpuContext* ctx) {
 REGISTER_NATIVE_FUNCTION_AS(0x800A39C4, online_command_800a39c4, "online_command_800a39c4");
 extern "C" void online_commandcalc_800a4c3c(CpuContext* ctx) { StandCorner corner(StandCode::Mem::Read32(ctx->gpr[3] + 8)); func_800A4C3C(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800A4C3C, online_commandcalc_800a4c3c, "online_commandcalc_800a4c3c");
-extern "C" void online_arrow_800a2dd4(CpuContext* ctx) { StandCorner corner(StandCode::Mem::Read32(ctx->gpr[3] + 8)); func_800A2DD4(ctx); }
+extern "C" void online_arrow_800a2dd4(CpuContext* ctx) {
+    using namespace StandCode;
+    const uint32_t place = Mem::Read32(ctx->gpr[3] + 8);
+    const int colour = place < 4 ? ColourAt(int(place)) : -1;
+    StandCorner corner(place);
+    const uint32_t work = colour >= 0 ? Mem::Read32(kWorks + place * 4) : 0;
+    if (!work) { func_800A2DD4(ctx); return; }
+    const uint32_t before = Mem::Read32(work + kSeatOf);            // read here for the arrow's colour only
+    Mem::Write32(work + kSeatOf, uint32_t(colour));
+    func_800A2DD4(ctx);
+    Mem::Write32(work + kSeatOf, before);
+}
 REGISTER_NATIVE_FUNCTION_AS(0x800A2DD4, online_arrow_800a2dd4, "online_arrow_800a2dd4");
 
 #endif // RECOMP_PROJECT_FFCC
