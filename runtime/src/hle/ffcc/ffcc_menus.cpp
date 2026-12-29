@@ -1,4 +1,5 @@
 #include "ffcc_menus.h"
+#include "ffcc_wide.h"
 
 #include "online/online_draw.h"
 #include "online/online_people.h"
@@ -427,16 +428,16 @@ void Draw(CpuContext* ctx) {
         for (uint32_t n = 0; n < 7; ++n) { const char c = char(Mem::Read8(g_players[i].work + 0x3CA + n)); if (!c) break; name += c; }
         const Rgb c = PlayerColor(i);
         const uint32_t rgb = uint32_t(c.r) << 16 | uint32_t(c.g) << 8 | c.b;
-        const float x = i & 1 ? 320.f : 0.f, y = i & 2 ? 224.f : 0.f;
-        for (const auto& [ex, ey, ew, eh] : {std::array{x, y, 320.f, 2.f}, std::array{x, y + 222, 320.f, 2.f}, std::array{x, y, 2.f, 224.f}, std::array{x + 318, y, 2.f, 224.f}})
+        const float half = 320 * FfccWide::Factor(), x = i & 1 ? 320.f : 320 - half, y = i & 2 ? 224.f : 0.f;
+        for (const auto& [ex, ey, ew, eh] : {std::array{x, y, half, 2.f}, std::array{x, y + 222, half, 2.f}, std::array{x, y, 2.f, 224.f}, std::array{x + half - 2, y, 2.f, 224.f}})
             paint.Image(-1, ex, ey, ew, eh, 0, 0, 1, 1, 1, rgb);
         const std::string label = "P" + std::to_string(i + 1) + "  " + name, goal = Goal(i);
         paint.Text(-200, -200, " ", kCream, 0.6f);         // the menu leaves its font in another mode; measure in ours
         const float w = paint.Width(label, 0.6f) + 16;
-        const float at = goal.empty() ? x + 160 - w / 2 : x + 2;
+        const float at = goal.empty() ? x + half / 2 - w / 2 : x + 2;
         paint.Image(-1, at, y + 207, w, 15, 0, 0, 1, 1, 0.85f, rgb);
         paint.Line(at + w / 2, y + 214.5f, label, kCream, 0.6f, 0.5f);
-        if (!goal.empty()) paint.Line(at + w + 6, y + 214.5f, goal, kGold, std::min(0.55f, 0.55f * (310 - w) / std::max(1.0f, paint.Width(goal, 0.55f))));
+        if (!goal.empty()) paint.Line(at + w + 6, y + 214.5f, goal, kGold, std::min(0.55f, 0.55f * (half - 10 - w) / std::max(1.0f, paint.Width(goal, 0.55f))));
     }
     *ctx = *registers;
 }

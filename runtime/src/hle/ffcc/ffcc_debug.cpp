@@ -14,6 +14,7 @@
 //       "WIICOMPILED_RECORD=film": while the file film.txt is there, a picture per game step (25 a second), as f<number>.png.
 //   WIICOMPILED_TEXTURE_FLIP=<n> - switch between the disc's and the replacement textures every n scene
 //       frames (disc first), to compare them from the same spot.
+#include "ffcc_wide.h"
 #include "hle_stubs.h"
 #include "ffcc_smooth.h"
 #include "abi_bridge.h"
@@ -152,22 +153,22 @@ REGISTER_NATIVE_FUNCTION_AS(0x800148F4, draw_pokes_800148f4, "draw_pokes_800148f
 
 // Registered one by one: the translator finds overrides by scanning for literal addresses.
 extern "C" void func_8008EEC8(CpuContext* ctx);
-extern "C" void note_8008eec8(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("YmDeformationShp", calls); if (!Skipped(0x8008EEC8u)) func_8008EEC8(ctx); }
+extern "C" void note_8008eec8(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("YmDeformationShp", calls); FfccWide::Screen whole; if (!Skipped(0x8008EEC8u)) func_8008EEC8(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x8008EEC8, note_8008eec8, "note_8008eec8");
 extern "C" void func_8009159C(CpuContext* ctx);
-extern "C" void note_8009159c(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("YmDeformationScreen", calls); if (!Skipped(0x8009159Cu)) func_8009159C(ctx); }
+extern "C" void note_8009159c(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("YmDeformationScreen", calls); FfccWide::Screen whole; if (!Skipped(0x8009159Cu)) func_8009159C(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x8009159C, note_8009159c, "note_8009159c");
 extern "C" void func_800D19F0(CpuContext* ctx);
-extern "C" void note_800d19f0(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("YmDeformationMdl", calls); if (!Skipped(0x800D19F0u)) func_800D19F0(ctx); }
+extern "C" void note_800d19f0(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("YmDeformationMdl", calls); FfccWide::Screen whole; if (!Skipped(0x800D19F0u)) func_800D19F0(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800D19F0, note_800d19f0, "note_800d19f0");
 extern "C" void func_800DC9A0(CpuContext* ctx);
-extern "C" void note_800dc9a0(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("Crystal", calls); if (!Skipped(0x800DC9A0u)) func_800DC9A0(ctx); }
+extern "C" void note_800dc9a0(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("Crystal", calls); FfccWide::Screen whole; if (!Skipped(0x800DC9A0u)) func_800DC9A0(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800DC9A0, note_800dc9a0, "note_800dc9a0");
 extern "C" void func_8013E694(CpuContext* ctx);
-extern "C" void note_8013e694(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("Crystal2", calls); if (!Skipped(0x8013E694u)) func_8013E694(ctx); }
+extern "C" void note_8013e694(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("Crystal2", calls); FfccWide::Screen whole; if (!Skipped(0x8013E694u)) func_8013E694(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x8013E694, note_8013e694, "note_8013e694");
 extern "C" void func_800DDAF8(CpuContext* ctx);
-extern "C" void note_800ddaf8(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("BlurChara", calls); if (!Skipped(0x800DDAF8u)) func_800DDAF8(ctx); }
+extern "C" void note_800ddaf8(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("BlurChara", calls); FfccWide::Screen whole; if (!Skipped(0x800DDAF8u)) func_800DDAF8(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800DDAF8, note_800ddaf8, "note_800ddaf8");
 extern "C" void func_8012D458(CpuContext* ctx);
 extern "C" void note_8012d458(CpuContext* ctx) { static uint32_t calls = 0; NoteEffect("ScreenBreak", calls); if (!Skipped(0x8012D458u)) func_8012D458(ctx); }

@@ -5,6 +5,7 @@
 #if defined(RECOMP_PROJECT_FFCC)
 #include "abi_bridge.h"
 #include "ffcc_smooth.h"
+#include "ffcc_wide.h"
 #include "hle_stubs.h"
 #include "memory.h"
 
@@ -95,11 +96,12 @@ extern "C" void world_draw_800fc0b0(CpuContext* ctx) {
 }
 REGISTER_NATIVE_FUNCTION_AS(0x800FC0B0, world_draw_800fc0b0, "world_draw_800fc0b0");
 
-extern "C" void world_rect_800955dc(CpuContext* ctx) { if (g_inWorld) PassRect(ctx, 1, 4, 5); func_800955DC(ctx); }
+static bool AllAcross(const CpuContext* ctx) { return ctx->fpr[1].d <= 0 && ctx->fpr[1].d + ctx->fpr[3].d >= 640; }      // widescreen: goes to the edges
+extern "C" void world_rect_800955dc(CpuContext* ctx) { if (g_inWorld) PassRect(ctx, 1, 4, 5); FfccWide::Screen whole(AllAcross(ctx)); func_800955DC(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800955DC, world_rect_800955dc, "world_rect_800955dc");
-extern "C" void world_rect_800958fc(CpuContext* ctx) { FfccOnline::PaintCorner(ctx); if (g_inWorld) PassRect(ctx, 1, 4, 5); func_800958FC(ctx); }
+extern "C" void world_rect_800958fc(CpuContext* ctx) { FfccOnline::PaintCorner(ctx); if (g_inWorld) PassRect(ctx, 1, 4, 5); FfccWide::Screen whole(AllAcross(ctx)); func_800958FC(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800958FC, world_rect_800958fc, "world_rect_800958fc");
-extern "C" void world_rect2_800ead94(CpuContext* ctx) { if (g_inWorld) PassRect(ctx, 2, 4, 5); func_800EAD94(ctx); }
+extern "C" void world_rect2_800ead94(CpuContext* ctx) { if (g_inWorld) PassRect(ctx, 2, 4, 5); FfccWide::Screen whole(AllAcross(ctx)); func_800EAD94(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800EAD94, world_rect2_800ead94, "world_rect2_800ead94");
 extern "C" void world_rect3d_800eab98(CpuContext* ctx) { if (g_inWorld) PassRect(ctx, 3, 5, 6); func_800EAB98(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800EAB98, world_rect3d_800eab98, "world_rect3d_800eab98");
@@ -110,6 +112,7 @@ extern "C" void world_filter_800e9ba0(CpuContext* ctx) {
         Pass(WorldKey(4, uint32_t(v[0])), v, 256, true);
         ctx->gpr[7] = uint32_t(std::lround(v[3]));
     }
+    FfccWide::Screen whole;
     func_800E9BA0(ctx);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x800E9BA0, world_filter_800e9ba0, "world_filter_800e9ba0");

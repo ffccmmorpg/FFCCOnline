@@ -1,4 +1,5 @@
 #include "hle/ffcc/ffcc_smooth.h"
+#include "hle/ffcc/ffcc_wide.h"
 #include "settings_overlay.h"
 #include "audio_backend.h"
 #include "aurora_events.h"
@@ -1124,6 +1125,11 @@ void DrawGraphicsSettings() {
         RuntimeConfigFile::SetSkipUnreadyPipelines(g_skipUnreadyPipelines);
     }
 #if defined(RECOMP_PROJECT_FFCC)
+    bool wide = FfccWide::Enabled();
+    if (ImGui::Checkbox("Widescreen (off: 4:3, as on the GameCube)", &wide)) {
+        FfccWide::SetEnabled(wide);
+        RuntimeConfigFile::SetWidescreen(wide);
+    }
     bool smooth = FfccSmooth::Enabled();
     if (ImGui::Checkbox("Smooth motion (off: 25 FPS, as on the GameCube)", &smooth)) {
         FfccSmooth::SetEnabled(smooth);

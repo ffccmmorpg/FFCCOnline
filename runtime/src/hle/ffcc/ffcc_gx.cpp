@@ -3,6 +3,7 @@
 // GxOff in project_guest_addresses.h). Addresses: config/GCCP01/symbols.txt.
 #include "../gx/gx_internal.h"
 #include "ffcc_smooth.h"
+#include "ffcc_wide.h"
 // GXCpu2Efb.h has no extern "C" guards of its own (the other dolphin headers do); aurora
 // compiles GXPeekZ with C linkage, so declare it that way here or the link fails.
 extern "C" {
@@ -241,9 +242,10 @@ void WhileBlurring(CpuContext* ctx, Blurring kind, void (*original)(CpuContext*)
 extern "C" void small_back_texture_80016968(CpuContext* ctx) {
     // The trail of the motion blur is made of earlier game frames; pictures in between show it and add nothing.
     if (FfccSmooth::Drawing() && ctx->gpr[4] == ::Memory::Read32(0x80230E48u + 0x71EC)) return;
+    FfccWide::Screen whole;
     WhileBlurring(ctx, Blurring::SmallPicture, func_80016968);
 }
-extern "C" void blur_chara_800de29c(CpuContext* ctx) { WhileBlurring(ctx, Blurring::Glow, func_800DE29C); }
+extern "C" void blur_chara_800de29c(CpuContext* ctx) { FfccWide::Screen whole; WhileBlurring(ctx, Blurring::Glow, func_800DE29C); }
 extern "C" void back_buffer_rect_80017980(CpuContext* ctx) {
     g_copyIsThere = FfccSmooth::KeepsCopy(ctx, ctx->gpr[4] + ctx->gpr[10], ctx->gpr[6] << 16 | (ctx->gpr[7] & 0xFFFF), ctx->gpr[8] << 16 | (ctx->gpr[9] & 0xFFFF));
     ++g_blurCopies;

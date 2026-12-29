@@ -6,6 +6,7 @@
 // picture of a game frame is the original one, shown when the original showed it, and the game never notices the others.
 #include "guest_flat_memory.h"
 #include "ffcc_smooth.h"
+#include "ffcc_wide.h"
 #include "ffcc_menus.h"
 #include "ffcc_stats.h"
 #include "online/online_people.h"
@@ -297,6 +298,7 @@ bool LeftOut() {
 }
 
 void DrawAgain(CpuContext* ctx) {
+    FfccWide::Middle middle;                          // an effect in the middle of its work wanted the copy
     const int32_t interrupts = OS__DisableInterrupts_801a65ac();
     AxDspHle::JoinMixWorker();
     Copy(false, [](uint32_t, size_t) {});
@@ -487,6 +489,7 @@ REGISTER_NATIVE_FUNCTION_AS(0x80047528, smooth_flip_80047528, "smooth_flip_80047
 // from the count before. Its own picture shows that one, or every game frame the light would jump ahead and back again.
 // A fade that has just begun or was set anew is left alone: it may hide something.
 extern "C" void smooth_fades_80045178(CpuContext* ctx) {
+    FfccWide::Screen whole;
     using namespace SmoothImpl;
     constexpr uint32_t kFades = 0x80268E90u + 4, kFadeSize = 0x2C;
     if (g_drawing || !g_known || !g_now.p) { func_80045178(ctx); return; }
@@ -511,7 +514,12 @@ REGISTER_NATIVE_FUNCTION_AS(0x80071B64, smooth_pose_80071b64, "smooth_pose_80071
 extern "C" void smooth_swing_80071078(CpuContext* ctx) { if (!SmoothImpl::Swing(ctx)) func_80071078(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x80071078, smooth_swing_80071078, "smooth_swing_80071078");
 
-extern "C" void smooth_model_80074598(CpuContext* ctx) { if (!SmoothImpl::g_drawing) SmoothImpl::NoteDrawn(ctx->gpr[3]); func_80074598(ctx); }
+extern "C" void smooth_model_80074598(CpuContext* ctx) {
+    if (!SmoothImpl::g_drawing) SmoothImpl::NoteDrawn(ctx->gpr[3]);
+    const uint32_t model = ::Memory::Read32(ctx->gpr[3] + 0x168);
+    FfccWide::Pulled pulled(model != 0 && ::Memory::Read32(model + 0xF0) == 0x8012E130u);      // SB_BeforeDrawCallback: the screen breaks to pieces
+    func_80074598(ctx);
+}
 REGISTER_NATIVE_FUNCTION_AS(0x80074598, smooth_model_80074598, "smooth_model_80074598");
 
 #endif

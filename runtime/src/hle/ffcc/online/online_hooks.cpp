@@ -2,6 +2,7 @@
 //
 // A caravan's journey uses the game's single-player path. The world's progress comes from the caravan's copy in place
 // of a memory card; the characters come from this PC and never leave it.
+#include "../ffcc_wide.h"
 #include "../ffcc_sound_files.h"
 #include "online_skip.h"
 #include "online_draw.h"
@@ -573,6 +574,8 @@ extern "C" void online_layer_8006a764(CpuContext* ctx) {
         if (std::strcmp(name, "mode_m") == 0) DrawMenu(ctx);
         return;
     }
+    const bool bends = (::Memory::Read32(ctx->gpr[1] + 16) >> 1 & 3) == 3, across = int32_t(ctx->gpr[6]) <= 0 && int32_t(ctx->gpr[6]) + int32_t(ctx->gpr[8]) * ctx->fpr[1].d >= 640;
+    FfccWide::Screen whole(bends || across || std::strncmp(name, "playmode_bg", 11) == 0);       // what is behind it, or a backdrop
     func_8006A764(ctx);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8006A764, online_layer_8006a764, "online_layer_8006a764");

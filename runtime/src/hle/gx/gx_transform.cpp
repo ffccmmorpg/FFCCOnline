@@ -1,6 +1,10 @@
 // gx_transform.cpp - Viewport, Projection, and Matrix Functions
 #include "isa/big_endian.h"
 #include "gx_internal.h"
+#include <cmath>
+#if defined(RECOMP_PROJECT_FFCC)
+#include "../ffcc/ffcc_wide.h"
+#endif
 
 namespace {
     static inline void SwapBeF32ArrayToHost(const uint32_t* srcBe, float* dst, size_t count) {
@@ -56,11 +60,65 @@ static void QuarterViewport(float&, float&, float&, float&) {}
 static void QuarterScissor(uint32_t&, uint32_t&, uint32_t&, uint32_t&) {}
 #endif
 
+#if defined(RECOMP_PROJECT_FFCC)
+// Widescreen (hle/ffcc/ffcc_wide.cpp): what is drawn to all of the 640 x 448 is drawn into its middle, as wide as 4:3 is on
+// this screen. Smaller viewports are pictures on their way into a texture and stay as they are, or windows in a menu.
+static struct { float m[16] = {}; GXProjectionType type = GX_PERSPECTIVE; bool middle = true; } g_shape;
+static bool g_allOfIt = true, g_menuView = false;
+static int g_side = 0;
+static bool g_pulled = false;
+static float g_menuWindow[4] = {};
+static float FromMiddle(float x) { return 320 + (x - 320) / FfccWide::Factor(); }
+static void SendShape() {
+    float m[16];
+    std::memcpy(m, g_shape.m, sizeof(m));
+    if (g_shape.middle && g_allOfIt && !(g_pulled && g_shape.type == GX_PERSPECTIVE)) for (int i = 0; i < 4; ++i) m[i] /= FfccWide::Factor();
+    if (g_shape.middle && g_allOfIt && g_shape.type == GX_ORTHOGRAPHIC) m[3] += float(g_side) * (1 - 1 / FfccWide::Factor());
+    GXSetProjection(m, g_shape.type);
+}
+static void SetShape(const float* m, GXProjectionType type) {
+    std::memcpy(g_shape.m, m, sizeof(g_shape.m)); g_shape.type = type; g_shape.middle = !FfccWide::Whole();
+    SendShape();
+}
+static void WideViewport(float& l, float t, float& w, float h) {
+    const bool all = l == 0 && t == 0 && w == 640 && h == 448;
+    const float window[4] = {l, t, w, h};
+    if (g_menuView) std::memcpy(g_menuWindow, window, sizeof(window));
+    if (!all && w > 0 && std::memcmp(window, g_menuWindow, sizeof(window)) == 0) { const float r = FromMiddle(l + w); l = FromMiddle(l); w = r - l; }
+    if (all != g_allOfIt) { g_allOfIt = all; if (FfccWide::Factor() != 1) SendShape(); }
+}
+static void WideScissor(uint32_t& l, uint32_t& w) {
+    if (!g_menuView || w >= 640 || FfccWide::Factor() == 1) return;
+    const float r = std::ceil(FromMiddle(float(l + w)));
+    l = uint32_t(std::max(0.0f, FromMiddle(float(l)))); w = uint32_t(r) - l;
+}
+static void ToSide(int side) { g_side = side; if (FfccWide::Factor() != 1 && g_shape.type == GX_ORTHOGRAPHIC) SendShape(); }
+FfccWide::Side::Side(int side) { ToSide(side); }
+FfccWide::Side::~Side() { ToSide(0); }
+FfccWide::Pulled::Pulled(bool wanted) : m_on(wanted && Factor() != 1 && !g_pulled) { if (m_on) { g_pulled = true; SendShape(); } }
+FfccWide::Pulled::~Pulled() { if (m_on) { g_pulled = false; SendShape(); } }
+void FfccWide::Cover(bool on) {
+    if (g_shape.type != GX_ORTHOGRAPHIC || Whole() || g_shape.middle != on) return;
+    g_shape.middle = !on;
+    if (Factor() != 1) SendShape();
+}
+void FfccWide::MenuView(bool on) { g_menuView = on; }
+void FfccWide::MiddleAgain(bool whole) {
+    if (g_shape.type == GX_ORTHOGRAPHIC) { g_shape.middle = !whole; SendShape(); }
+    else if (!whole && !g_shape.middle) { for (int i = 0; i < 4; ++i) g_shape.m[i] *= Factor(); g_shape.middle = true; }      // the wide camera's: the same again
+}
+#else
+static void SetShape(const float* m, GXProjectionType type) { GXSetProjection(m, type); }
+static void WideViewport(float&, float, float&, float) {}
+static void WideScissor(uint32_t&, uint32_t&) {}
+#endif
+
 // Viewport and scissor go to aurora in guest EFB coordinates, mapped to the active render target
 // exactly once inside gx::map_logical_viewport/map_logical_scissor. A prior VI origin/scale
 // transform double-transformed menu viewports and broke 640x480 overscan, so it was removed.
 extern "C" void GX__SetViewportJitter_80173378(float l, float t, float w, float h, float nz, float fz, uint32_t f) {
     g_viewportState[0]=l; g_viewportState[1]=t; g_viewportState[2]=w; g_viewportState[3]=h; g_viewportState[4]=nz; g_viewportState[5]=fz;
+    WideViewport(l, t, w, h);
     QuarterViewport(l, t, w, h);
     GXSetViewportJitter(l, t, w, h, nz, fz, f);
 }
@@ -68,6 +126,7 @@ PPC_NATIVE_OVERRIDE_VOID(80173378, GX__SetViewportJitter_80173378, (float l, flo
 
 extern "C" void GX__SetViewport_801733b4(float l, float t, float w, float h, float nz, float fz) {
     g_viewportState[0]=l; g_viewportState[1]=t; g_viewportState[2]=w; g_viewportState[3]=h; g_viewportState[4]=nz; g_viewportState[5]=fz;
+    WideViewport(l, t, w, h);
     QuarterViewport(l, t, w, h);
     GXSetViewport(l, t, w, h, nz, fz);
 }
@@ -129,6 +188,7 @@ extern "C" void GX__SetScissor_80173430(uint32_t l, uint32_t t, uint32_t w, uint
     // No viewport replay here: aurora recomputes viewport and scissor together
     // on every scissor change (set_logical_scissor -> apply_logical_render_state),
     // so re-issuing the current viewport would be duplicate work.
+    WideScissor(l, w);
     QuarterScissor(l, t, w, h);
     GXSetScissor(l, t, w, h);
 }
@@ -149,7 +209,7 @@ void FfccSetQuarter(int quarter) {
 extern "C" void GX__SetProjection_8017301c(uint32_t ma, uint32_t pt) {
     const uint32_t* raw=(const uint32_t*)GuestToHostPtr(ma, 64); float m[16];
     SwapBeF32ArrayToHost(raw, m, 16);
-    GXSetProjection(m, (GXProjectionType)pt);
+    SetShape(m, (GXProjectionType)pt);
     UpdateProjectionVectorFromMatrix(m, (GXProjectionType)pt);
 }
 PPC_NATIVE_OVERRIDE_VOID(8017301c, GX__SetProjection_8017301c, (uint32_t ma, uint32_t pt), (ma, pt));
@@ -160,7 +220,7 @@ extern "C" void GX__SetProjectionv_80173080(uint32_t pa) {
     GXProjectionType pt=(v[0]!=0.f)?GX_ORTHOGRAPHIC:GX_PERSPECTIVE;
     float m[16]={0.f}; m[0]=v[1]; m[5]=v[3]; m[10]=v[5]; m[11]=v[6];
     if(pt==GX_PERSPECTIVE){ m[2]=v[2]; m[6]=v[4]; m[14]=-1.f; } else { m[3]=v[2]; m[7]=v[4]; m[15]=1.f; }
-    GXSetProjection(m, pt);
+    SetShape(m, pt);
     UpdateProjectionVectorFromProjV(v);
 }
 PPC_NATIVE_OVERRIDE_VOID(80173080, GX__SetProjectionv_80173080, (uint32_t pa), (pa));
@@ -168,7 +228,11 @@ PPC_NATIVE_OVERRIDE_VOID(80173080, GX__SetProjectionv_80173080, (uint32_t pa), (
 extern "C" void GX__GetProjectionv_801730cc(uint32_t pa) {
     uint8_t* out = static_cast<uint8_t*>(GuestToHostPtr(pa, 28));
     for (int i = 0; i < 7; ++i) {
-        BigEndian::WriteFloat32(out + i * sizeof(float), g_projectionVector[i]);
+        float value = g_projectionVector[i];
+#if defined(RECOMP_PROJECT_FFCC)
+        if ((i == 1 || i == 2) && FfccWide::Whole() && g_shape.middle) value /= FfccWide::Factor();
+#endif
+        BigEndian::WriteFloat32(out + i * sizeof(float), value);
     }
 }
 PPC_NATIVE_OVERRIDE_VOID(801730cc, GX__GetProjectionv_801730cc, (uint32_t pa), (pa));

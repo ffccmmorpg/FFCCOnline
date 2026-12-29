@@ -1,3 +1,4 @@
+#include "../ffcc_wide.h"
 #include "online_stand.h"
 
 #include "online_draw.h"
@@ -648,6 +649,8 @@ extern "C" void online_panel_8009bedc(CpuContext* ctx) {
     const int colour = place < 4 ? ColourAt(int(place)) : -1;
     StandCorner corner(place);
     g_frame = colour;
+    const bool brush = place == 0 && (Mem::Read8(0x80299F60u + 0x12E4) & 2) != 0;      // painting the moogle: a pointer that goes everywhere
+    FfccWide::Side side(place > 3 || brush ? 0 : place & 1 ? 1 : -1);
     func_8009BEDC(ctx);
     g_frame = -1;
 }
@@ -660,6 +663,7 @@ extern "C" void online_command_800a39c4(CpuContext* ctx) {
         Mem::Write32(ring + 0x40 + button * 12, 0);
     }
     StandCorner corner(seat);
+    FfccWide::Side side(seat & 1 ? 1 : -1);
     func_800A39C4(ctx);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x800A39C4, online_command_800a39c4, "online_command_800a39c4");

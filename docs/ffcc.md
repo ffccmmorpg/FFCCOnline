@@ -127,6 +127,13 @@ kept in `Config.toml` (`resolution_multiplier`). 2x suits a 1080p screen, 4x a 4
 effects that reuse the picture follow it. The pictures the game blurs with stay small on purpose, so that a soft background or
 a glow is as soft as it was meant to be.
 
+### Widescreen
+
+The picture fills the window, whatever its shape: the cameras show more to the left and the right, and nothing is stretched. Menus,
+text and logos keep their shape in the middle; hearts, commands and names go to the corners of the screen, and backdrops and fades to its edges.
+F10 > Graphics > "Widescreen" switches back to 4:3 (`widescreen` in `Config.toml`). The rules of the game stay those of a 4:3 screen: where the
+camera goes and how far the party can walk apart. The code is `runtime/src/hle/ffcc/ffcc_wide.cpp` and `runtime/src/hle/gx/gx_transform.cpp`.
+
 ### Smooth motion
 
 The game works out 25 frames a second and counts everything in them: rules, enemies, scripts, hits. It still does. In between,

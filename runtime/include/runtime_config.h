@@ -708,6 +708,11 @@ inline bool SetDynamicFramerate(bool value) {
     return WriteSetting("video", "dynamic_framerate", value ? "true" : "false");
 }
 
+inline bool SetWidescreen(bool value) {
+    Mutable().widescreen = value;
+    return WriteSetting("video", "widescreen", value ? "true" : "false");
+}
+
 inline bool SetShowFps(bool value) {
     Mutable().showFps = value;
     return WriteSetting("video", "show_fps", value ? "true" : "false");

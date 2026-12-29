@@ -4,6 +4,7 @@
 #include <algorithm>
 #include "aurora_events.h"
 #include "hle/gx/gx_dynamic_aspect.h"
+#include "hle/ffcc/ffcc_wide.h"
 
 #include <dolphin/vi.h>
 
@@ -167,6 +168,10 @@ void AssertMkwOffscreenScreenBypass() {
 }
 
 void UpdateMkwDynamicAspectSurface(uint32_t surfaceWidth, uint32_t surfaceHeight) {
+#if defined(RECOMP_PROJECT_FFCC)
+    FfccWide::Surface(surfaceWidth, surfaceHeight);
+    return;
+#endif
     if (!g_widescreenConfigured || surfaceWidth == 0 || surfaceHeight == 0) {
         return;
     }
@@ -175,6 +180,11 @@ void UpdateMkwDynamicAspectSurface(uint32_t surfaceWidth, uint32_t surfaceHeight
 }
 
 void ConfigureMkwDynamicAspect(bool widescreen, uint32_t surfaceWidth, uint32_t surfaceHeight) {
+#if defined(RECOMP_PROJECT_FFCC)
+    g_dynamicAspectRatioEnabled = widescreen;
+    if (!widescreen) VILockAspectRatio(4, 3);
+    return;                                             // the rest writes to addresses of Mario Kart Wii
+#endif
     g_widescreenConfigured = widescreen;
     g_dynamicAspectRatioEnabled = widescreen;
     g_lastEggWidth43 = 0;

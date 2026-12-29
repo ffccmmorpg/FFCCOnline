@@ -80,6 +80,7 @@ the controls, **F10** the settings, **Start** or **Y** opens your own menu. More
 - Local play without handhelds and online caravans, as [described above](#multiplayer).
 
 **Resolution**
+- Widescreen: the cameras show more at the sides, in windows of any shape.
 - 2x, 4x and more, with shadows and heat haze to match, and blurs that stay as soft as they were meant to be.
 - Sharper and seasonal textures from the [mobile version](#upgraded-textures-from-the-mobile-version).
 
