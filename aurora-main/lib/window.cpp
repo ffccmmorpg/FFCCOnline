@@ -666,7 +666,8 @@ void set_display_mode(AuroraDisplayMode mode) {
   } else {
     const SDL_DisplayID display = SDL_GetDisplayForWindow(g_window);
     const SDL_DisplayMode* desktop = display != 0 ? SDL_GetDesktopDisplayMode(display) : nullptr;
-    constexpr float targetHz = 60.0f;
+    // Smooth motion fills the refresh rate of the display, so keep the desktop's.
+    const float targetHz = desktop != nullptr && desktop->refresh_rate > 0.0f ? desktop->refresh_rate : 60.0f;
     SDL_DisplayMode closest{};
     if (desktop == nullptr ||
         !SDL_GetClosestFullscreenDisplayMode(display, desktop->w, desktop->h, targetHz, true, &closest)) {

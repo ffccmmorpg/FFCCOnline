@@ -1029,7 +1029,7 @@ void DrawGraphicsSettings() {
     }
     if (g_displayMode == AURORA_DISPLAY_MODE_EXCLUSIVE) {
         ImGui::TextDisabled(
-            "Requests the display mode closest to the desktop's resolution at 60 Hz.");
+            "Uses the desktop's resolution and refresh rate.");
     }
     if (ImGui::Checkbox("Disable copy filter", &g_disableCopyFilter)) {
         aurora_set_disable_copy_filter(g_disableCopyFilter);
