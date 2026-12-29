@@ -1,5 +1,9 @@
 # Final Fantasy Crystal Chronicles for PC
 
+> [!WARNING]
+> **This is a work in progress, and there are likely to be bugs.** See the [known issues](#known-issues), and please
+> [report](../../issues) what you find, with the log if you can.
+
 An unofficial fan project that runs the GameCube game natively on Windows, made for playing it together: one to four players on
 one screen, and caravans that travel together online. It can also use the upgraded textures of the mobile version. No Game Boy Advances, no link cables, no emulator.
 
