@@ -1,11 +1,10 @@
 name: Installer
 
 # Builds CrystalChroniclesPC-Setup.exe. It holds nothing from the game: the setup makes the game on the player's PC from
-# the player's own disc image. Every run leaves the file under "Artifacts"; a tag that starts with v also makes a draft
-# release with it, for a person to look at and publish.
+# the player's own disc image. Runs only for a tag that starts with v, or by hand: every run stores the file (about 140 MB)
+# under "Artifacts", which has limited space. A tag also makes a draft release with it, for a person to look at and publish.
 on:
   push:
-    branches: [main, ffcc-port]
     tags: ['v*']
   workflow_dispatch:
     inputs:
