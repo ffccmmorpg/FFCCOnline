@@ -25,7 +25,7 @@ def run(cmd, **kw): return subprocess.run([str(c) for c in cmd], check=True, tex
 
 class Edge:
     """How ninja would link the game: its objects, libraries and the files that go beside it."""
-    def __init__(self, build, name="WiiCompiled.exe"):
+    def __init__(self, build, name="FFCCOnline.exe"):
         text = (build / "build.ninja").read_text(encoding="utf8").replace("$\n", "")
         head, _, rest = text[text.index("\nbuild %s:" % name) + 1:].partition("\n")
         plain = lambda s: s.replace("$:", ":").replace("$ ", "\0")

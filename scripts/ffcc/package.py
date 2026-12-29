@@ -5,11 +5,11 @@
 
 The result holds no disc files, settings, characters or saves. On its first start the game asks for the
 player's own disc image and unpacks it into <out folder>/game; after that the whole folder can be moved
-to another PC. WiiCompiled.exe itself is translated from the game's program, see docs/ffcc.md.
+to another PC. FFCCOnline.exe itself is translated from the game's program, see docs/ffcc.md.
 """
 import argparse, os, pathlib, re, shutil, struct, sys
 
-KEEP = ["WiiCompiled.exe", "dsp_coef.bin", "initial_pipeline_cache.db", "servers.txt"]
+KEEP = ["FFCCOnline.exe", "dsp_coef.bin", "initial_pipeline_cache.db", "servers.txt"]
 PAPERS = ["LICENSE", "THIRD-PARTY-NOTICES.md"]
 REPO = pathlib.Path(__file__).resolve().parents[2]
 SYSTEM = pathlib.Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32"

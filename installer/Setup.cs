@@ -86,7 +86,7 @@ class Work {
         string kit = Path.Combine(w.To, "setup.kit");
         bool ours = !Directory.Exists(w.To);
         try {
-            if (!ours && !File.Exists(Path.Combine(w.To, "WiiCompiled.exe")) && !File.Exists(Path.Combine(w.To, "setup.log")) && Directory.GetFileSystemEntries(w.To).Length > 0 && !Directory.Exists(kit))
+            if (!ours && !Installed.In(w.To) && !File.Exists(Path.Combine(w.To, "setup.log")) && Directory.GetFileSystemEntries(w.To).Length > 0 && !Directory.Exists(kit))
                 throw new Failure("The folder " + w.To + " has other files in it. Please choose an empty or a new one.");
             Directory.CreateDirectory(kit);
             Tell("Getting the tools ready", 0);
@@ -99,7 +99,7 @@ class Work {
             if (list != null) args += " --servers " + Quote(list);
             Python(Path.Combine(kit, "python\\python.exe"), args);
             Installed.Remember(w.To);
-            if (w.Shortcut) Link();
+            if (w.Shortcut || Installed.OldShortcut(w.To)) Link();
         } finally {
             Clear(kit);
             if (Exe == "") foreach (string left in new string[] { "setup.tmp", "game.unpacking" }) Clear(Path.Combine(w.To, left));
@@ -172,7 +172,13 @@ static class Installed {
     const string Key = "Software\\Crystal Chronicles PC port";
     public static string Shortcut { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Crystal Chronicles.lnk"); } }
 
-    public static bool In(string folder) { try { return File.Exists(Path.Combine(folder, "WiiCompiled.exe")); } catch (Exception) { return false; } }
+    static readonly string[] Names = { "FFCCOnline.exe", "WiiCompiled.exe" };       // the second is what it was called up to 0.2.0
+
+    static string Game(string folder) {
+        try { foreach (string n in Names) if (File.Exists(Path.Combine(folder, n))) return Path.Combine(folder, n); } catch (Exception) { }
+        return null;
+    }
+    public static bool In(string folder) { return Game(folder) != null; }
 
     public static void Remember(string folder) {
         try { using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Key)) k.SetValue("Folder", folder); } catch (Exception) { }
@@ -182,14 +188,24 @@ static class Installed {
     public static string Find() {
         try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Key)) { string f = k == null ? null : k.GetValue("Folder") as string; if (f != null && In(f)) return f; } } catch (Exception) { }
         try {
-            if (!File.Exists(Shortcut)) return null;
-            Type t = Type.GetTypeFromProgID("WScript.Shell"); object shell = Activator.CreateInstance(t);
-            object link = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { Shortcut });
-            string target = (string)link.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, link, null);
+            string target = Target();
+            if (target == null || Array.FindIndex(Names, n => n.Equals(Path.GetFileName(target), StringComparison.OrdinalIgnoreCase)) < 0) return null;
             string folder = Path.GetDirectoryName(target);
-            if (Path.GetFileName(target).Equals("WiiCompiled.exe", StringComparison.OrdinalIgnoreCase) && In(folder)) return folder;
+            if (In(folder)) return folder;
         } catch (Exception) { }
         return null;
+    }
+
+    static string Target() {                                         // of the desktop shortcut
+        if (!File.Exists(Shortcut)) return null;
+        Type t = Type.GetTypeFromProgID("WScript.Shell"); object shell = Activator.CreateInstance(t);
+        object link = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { Shortcut });
+        return (string)link.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, link, null);
+    }
+
+    /// Whether the desktop shortcut still names the program as it was called before.
+    public static bool OldShortcut(string folder) {
+        try { return string.Equals(Target(), Path.Combine(folder, Names[1]), StringComparison.OrdinalIgnoreCase); } catch (Exception) { return false; }
     }
 
     static string wanted;
@@ -206,9 +222,12 @@ static class Installed {
 
     /// Windows lets nobody write to a program that is running.
     public static bool Running(string folder) {
-        if (!In(folder)) return false;
-        try { using (new FileStream(Path.Combine(folder, "WiiCompiled.exe"), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)) return false; }
-        catch (IOException) { return true; } catch (UnauthorizedAccessException) { return false; }
+        foreach (string n in Names) {
+            string program = Path.Combine(folder, n);
+            try { if (File.Exists(program)) using (new FileStream(program, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)) { } }
+            catch (IOException) { return true; } catch (Exception) { }
+        }
+        return false;
     }
 }
 

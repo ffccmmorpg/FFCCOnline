@@ -16,6 +16,8 @@ OTHERS = {"GCCE01": "American", "GCCJGC": "Japanese"}
 NEEDED = 6_000_000_000                                      # bytes free: the unpacked disc and room to compile in
 QUIET = {"creationflags": 0x08000000} if os.name == "nt" else {}
 
+GAME, OLD = "FFCCOnline.exe", "WiiCompiled.exe"            # the second is what it was called up to 0.2.0
+
 class Stop(Exception): pass
 
 def say(*words): print(*words, flush=True)
@@ -49,6 +51,8 @@ def running(exe):
     try:
         with open(exe, "r+b"): return False
     except PermissionError: return True
+
+def busy(folder): return any(running(folder / n) for n in (GAME, OLD))
 
 def run(cmd, log, on_line=None, **kw):
     log.write("\n> %s\n" % " ".join(map(str, cmd))); log.flush()
@@ -105,7 +109,7 @@ def compile_all(kit, work, steps, log, jobs):
     ours = [w if w.startswith("-") else quote(kit / w) for w in facts["link"]]
     first = [w for w in ours if w.endswith('.obj"')]
     (obj / "link.rsp").write_text("\n".join([*first, *map(quote, order), *[w for w in ours if w not in first]]), encoding="utf8")
-    exe = work / "WiiCompiled.exe"
+    exe = work / GAME
     run([clang, *facts["link_flags"], "@%s" % (obj / "link.rsp"), "-o", exe.name], log, cwd=work)      # by its name only: the linker stumbles over a % in the folder
     return exe
 
@@ -123,10 +127,10 @@ def main():
         if not good(to / "game"):
             if not a.iso: raise Stop("Please choose your disc image first.")
             check_disc(a.iso)
-        if running(to / "WiiCompiled.exe"): raise Stop("The game is still running. Please close it first.")
+        if busy(to): raise Stop("The game is still running. Please close it first.")
         if a.obb and not a.obb.is_file(): raise Stop("The remaster's data file was not found: %s" % a.obb)
         ours = {"setup.kit", "setup.tmp", "setup.log", "game", "game.unpacking", "UserData"}
-        if to.exists() and not (to / "WiiCompiled.exe").exists() and any(f.name not in ours for f in to.iterdir()):
+        if to.exists() and not any((to / n).exists() for n in (GAME, OLD)) and any(f.name not in ours for f in to.iterdir()):
             raise Stop("The folder %s has other files in it. Please choose an empty or a new one." % to)
         to.mkdir(parents=True, exist_ok=True)
         fresh = not (to / "game/sys/main.dol").exists()
@@ -162,11 +166,11 @@ def main():
         steps.next(); translate(kit, work, steps, log, jobs)
         steps.next(); exe = compile_all(kit, work, steps, log, jobs)
 
-        if running(to / "WiiCompiled.exe"):                     # started again meanwhile
+        if busy(to):                                            # started again meanwhile
             say("@step", steps.at + 1, len(steps.titles), "Please close the game to finish")
             for _ in range(1200):
                 time.sleep(.5)
-                if not running(to / "WiiCompiled.exe"): break
+                if not busy(to): break
             else: raise Stop("The game was still running. Please close it and start the setup again.")
         steps.next()
         own = to / "servers.txt"
@@ -179,13 +183,14 @@ def main():
         shutil.copytree(kit / "licenses", to / "licenses", dirs_exist_ok=True)
         if not (to / "portable.txt").exists(): (to / "portable.txt").write_text("Everything the game saves is kept in the UserData folder here.\n")
         (to / "UserData").mkdir(exist_ok=True)
-        shutil.move(str(exe), str(to / "WiiCompiled.exe"))
+        shutil.move(str(exe), str(to / GAME))
+        (to / OLD).unlink(missing_ok=True)
 
         if a.obb:
             steps.next()
             try: textures(a.obb, game, to / "UserData", steps, log, jobs)
             except Stop as e: say("@note The game is installed, but the sharper textures could not be made: %s" % e)
-        say("@done", to / "WiiCompiled.exe")
+        say("@done", to / GAME)
         return 0
     except Stop as e: say("@fail", e); return 1
     except PermissionError as e: say("@fail", "Windows did not allow access to %s. Is the game still running?" % e.filename); return 1

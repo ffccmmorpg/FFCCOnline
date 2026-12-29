@@ -115,7 +115,7 @@ would be published with your disc (`--history`: also all older versions, `--dir 
 ## Configuration
 
 The runtime keeps its user data (config, saves, caches, logs) in `%LOCALAPPDATA%\WiiCompiled` unless an
-empty file named `portable.txt` sits next to `WiiCompiled.exe`, in which case everything lives in a
+empty file named `portable.txt` sits next to `FFCCOnline.exe`, in which case everything lives in a
 `UserData` folder beside it. For a build tree, create the marker once:
 
 ```
@@ -179,7 +179,7 @@ a pack, or for a texture that is not in it, the game uses its own. Do not share 
 
 ### First start, and moving the game to another PC
 
-Without a disc folder the game looks for a `.iso`/`.gcm` of the PAL disc beside `WiiCompiled.exe`, or asks for one, and
+Without a disc folder the game looks for a `.iso`/`.gcm` of the PAL disc beside `FFCCOnline.exe`, or asks for one, and
 unpacks it into a `game` folder next to the program. The image is only read and can be moved away afterwards. No Python or
 other tools are needed for this step; compressed images (RVZ, GCZ, CISO) have to be converted to ISO first (Dolphin can).
 

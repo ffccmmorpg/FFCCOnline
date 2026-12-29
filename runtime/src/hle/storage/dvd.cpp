@@ -150,7 +150,7 @@ static bool IsDvdDataRoot(const fs::path& path) {
         details += HostPathText(path);
     }
 #if defined(RECOMP_PROJECT_FFCC)
-    details += "\n\nPut your own disc image (.iso, European version) next to WiiCompiled.exe and start the game "
+    details += "\n\nPut your own disc image (.iso, European version) next to FFCCOnline.exe and start the game "
                "again: its files are then unpacked into the \"game\" folder.";
 #else
     details += "\n\nSet [paths] dvd_root in Config.toml to the extracted "
