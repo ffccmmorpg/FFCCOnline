@@ -9,7 +9,6 @@ struct DrawData {
   gfx::Range vertRange;
   gfx::Range idxRange;
   gfx::Range uniformRange;
-  std::array<gfx::Range, MaxInterpolatedFrames> interpolatedUniformRanges;
   uint32_t vtxCount;
   uint32_t indexCount;
   uint32_t instanceCount;
@@ -73,7 +72,7 @@ struct DrawEncodeState {
 };
 
 void render(const DrawData& data, const wgpu::RenderPassEncoder& pass, DrawEncodeState& state,
-            bool requireReadyPipeline, const gfx::Range* uniformRangeOverride = nullptr);
+            bool requireReadyPipeline);
 
 void queue_surface(const u8* dlStart, uint32_t dlSize, bool bigEndian) noexcept;
 } // namespace aurora::gx

@@ -1082,9 +1082,6 @@ static bool begin_frame_impl(bool clearEfb) {
   if (g_keptFull) {
     give_up_kept();
   }
-  if (clearEfb) {
-    gx::begin_frame_interpolation();
-  }
   discard_suspended_efb_pass();
   webgpu::clear_present_source_override();
 
@@ -1127,9 +1124,6 @@ void abort_frame() noexcept {
     g_textureUpload.release();
   }
   if (s_mappingState.load(std::memory_order_acquire) == BufferMapState::Mapped) {
-    // Pending interpolation tasks hold raw pointers into the mapped staging
-    // range; they must be dropped before the buffer is unmapped and rotated.
-    gx::drop_pending_frame_interpolation_uniforms();
     g_stagingBuffers[currentStagingBuffer].Unmap();
     s_mappingState.store(BufferMapState::Unmapped, std::memory_order_release);
     currentStagingBuffer = (currentStagingBuffer + 1) % g_stagingBuffers.size();
@@ -1149,13 +1143,6 @@ void abort_frame() noexcept {
 static void end_batch_impl(const wgpu::CommandEncoder& cmd, bool advanceFrame) {
   ZoneScoped;
   ASSERT(!g_inOffscreen, "end_frame called while offscreen rendering is active");
-  if (advanceFrame) {
-    gx::finalize_frame_interpolation();
-  } else {
-    // Mid-frame batch split: the staging buffer is about to be unmapped and rotated, so pending
-    // interpolation tasks pointing into it would dangle. Tie the clear to the rotation itself.
-    gx::drop_pending_frame_interpolation_uniforms();
-  }
   g_uniforms.append_zeroes(gx::MaxUniformSize); // Pad the end of the buffer
   uint64_t bufferOffset = 0;
   const auto writeBuffer = [&](ByteBuffer& buf, wgpu::Buffer& out, uint64_t size, std::string_view label) {
@@ -1250,28 +1237,21 @@ static const char* render_pass_label(u32 index) noexcept {
   return index < kRenderPassLabels.size() ? kRenderPassLabels[index] : "Render pass";
 }
 
-static void render_pass_impl(const wgpu::RenderPassEncoder& pass, const std::vector<RenderPass>& passes, u32 idx,
-                             int32_t interpolatedFrame);
+static void render_pass_impl(const wgpu::RenderPassEncoder& pass, const std::vector<RenderPass>& passes, u32 idx);
 
-static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEncoder& cmd, int32_t interpolatedFrame,
-                        bool finalize) {
+static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEncoder& cmd, bool finalize) {
   ZoneScoped;
-  // Palette conversions, MSAA resolves and EFB copies depend on sealed frame state, not on the
-  // interpolation weight, so encode them on the native render and let replay slots sample them.
-  const bool encodeTextureBakes = interpolatedFrame < 0;
   for (u32 i = 0; i < renderPasses.size(); ++i) {
     const auto& passInfo = renderPasses[i];
-    if (encodeTextureBakes) {
-      for (const auto& conv : passInfo.paletteConvs) {
-        tex_palette_conv::run(cmd, conv);
-      }
+    for (const auto& conv : passInfo.paletteConvs) {
+      tex_palette_conv::run(cmd, conv);
     }
     const bool hasRenderWork = passInfo.clearColor || passInfo.clearDepth || !passInfo.commands.empty();
     if (i == renderPasses.size() - 1) {
       ASSERT(!passInfo.resolveTarget, "Final render pass must not have resolve target");
-    } else if (!(passInfo.resolveTarget && encodeTextureBakes) && !hasRenderWork) {
+    } else if (!passInfo.resolveTarget && !hasRenderWork) {
       // Skip only empty intermediate passes: offscreen and scratch passes with resolves still have to
-      // run for later samplers, and on a replay slot a resolve-only pass has nothing to encode.
+      // run for later samplers.
       continue;
     }
 
@@ -1304,7 +1284,7 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
     };
 
     auto pass = cmd.BeginRenderPass(&renderPassDescriptor);
-    render_pass_impl(pass, renderPasses, i, interpolatedFrame);
+    render_pass_impl(pass, renderPasses, i);
     pass.End();
 
     if (finalize && i == renderPasses.size() - 1) {
@@ -1408,12 +1388,12 @@ void seal_frame(SealedFrame& out) noexcept {
   g_currentRenderPass = UINT32_MAX;
 }
 
-void render(SealedFrame& frame, wgpu::CommandEncoder& cmd, int32_t interpolatedFrame, bool finalize) {
-  render_impl(frame.data().passes, cmd, interpolatedFrame, finalize);
+void render(SealedFrame& frame, wgpu::CommandEncoder& cmd, bool finalize) {
+  render_impl(frame.data().passes, cmd, finalize);
 }
 
-void render(wgpu::CommandEncoder& cmd, int32_t interpolatedFrame, bool finalize) {
-  render_impl(g_renderPasses, cmd, interpolatedFrame, finalize);
+void render(wgpu::CommandEncoder& cmd, bool finalize) {
+  render_impl(g_renderPasses, cmd, finalize);
   if (finalize) {
     g_currentRenderPass = UINT32_MAX;
     expire_bind_group_cache();
@@ -1430,8 +1410,7 @@ void after_submit() noexcept {
   }
 }
 
-static void render_pass_impl(const wgpu::RenderPassEncoder& pass, const std::vector<RenderPass>& renderPasses, u32 idx,
-                             int32_t interpolatedFrame) {
+static void render_pass_impl(const wgpu::RenderPassEncoder& pass, const std::vector<RenderPass>& renderPasses, u32 idx) {
   // Per-invocation, not per-process: two encoders can be recording at once.
   gx::DrawEncodeState encodeState{};
   encodeState.boundTextureBindGroup = gx::g_emptyTextureBindGroup.Get();
@@ -1503,13 +1482,7 @@ static void render_pass_impl(const wgpu::RenderPassEncoder& pass, const std::vec
       const auto& draw = cmd.data.draw;
       switch (draw.type) {
       case ShaderType::GX: {
-        const gfx::Range* uniformOverride = nullptr;
-        if (interpolatedFrame >= 0 &&
-            static_cast<size_t>(interpolatedFrame) < draw.gx.interpolatedUniformRanges.size() &&
-            draw.gx.interpolatedUniformRanges[interpolatedFrame].size != 0) {
-          uniformOverride = &draw.gx.interpolatedUniformRanges[interpolatedFrame];
-        }
-        gx::render(draw.gx, pass, encodeState, renderPasses[idx].requireReadyPipelines, uniformOverride);
+        gx::render(draw.gx, pass, encodeState, renderPasses[idx].requireReadyPipelines);
       } break;
       case ShaderType::Clear:
         clear::render(draw.clear, pass, renderPasses[idx].targetSize, encodeState.currentPipeline);

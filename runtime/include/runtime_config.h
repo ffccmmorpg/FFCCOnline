@@ -40,7 +40,6 @@ struct RuntimeUserConfig {
     std::optional<float> resolutionMultiplier;
     std::optional<std::string> graphicsApi;
     std::optional<std::string> displayMode;
-    std::optional<uint32_t> frameInterpolationFps;
     std::optional<bool> skipUnreadyPipelines;
     std::optional<bool> disableCopyFilter;
     std::optional<bool> textureReplacements;
@@ -186,12 +185,6 @@ inline bool IsSupportedDisplayMode(std::string_view value) {
     return std::find(values.begin(), values.end(), value) != values.end();
 }
 
-// 240 was offered by an early build and is no longer supported; a saved 240 is
-// migrated to 180 at the parse site.
-inline bool IsSupportedFrameInterpolationFps(uint32_t value) {
-    return value == 0 || value == 120 || value == 180;
-}
-
 inline std::optional<std::filesystem::path> ExecutableDirectory() {
 #ifdef _WIN32
     std::wstring buffer(MAX_PATH, L'\0');
@@ -309,7 +302,6 @@ inline void EnsureConfigFile() {
               "[video]\n"
               "widescreen = true\n"
               "resolution_multiplier = 1.0\n"
-              "frame_interpolation_fps = 0\n"
               "display_mode = \"windowed\"\n"
               "graphics_api = \"auto\"\n"
               "skip_unready_pipelines = true\n"
@@ -470,12 +462,6 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     if (auto value = FindConfigValue<std::string>(document, "video", "display_mode");
         value && IsSupportedDisplayMode(*value)) {
         config.displayMode = *value;
-    }
-    if (auto value = FindConfigUint(document, "video", "frame_interpolation_fps")) {
-        const uint32_t migrated = *value == 240u ? 180u : *value;
-        if (IsSupportedFrameInterpolationFps(migrated)) {
-            config.frameInterpolationFps = migrated;
-        }
     }
     config.skipUnreadyPipelines = FindConfigValue<bool>(document, "video", "skip_unready_pipelines");
     config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
@@ -670,14 +656,6 @@ inline bool SetWindowPosition(int32_t x, int32_t y) {
     const bool wroteX = WriteSetting("video", "window_x", std::to_string(x));
     const bool wroteY = WriteSetting("video", "window_y", std::to_string(y));
     return wroteX && wroteY;
-}
-
-inline bool SetFrameInterpolationFps(uint32_t value) {
-    if (!IsSupportedFrameInterpolationFps(value)) {
-        return false;
-    }
-    Mutable().frameInterpolationFps = value;
-    return WriteSetting("video", "frame_interpolation_fps", std::to_string(value));
 }
 
 inline bool SetDisplayMode(std::string value) {
@@ -936,11 +914,6 @@ inline bool SetWiiAccelOffset(const std::array<double, 3>& offset) {
     return ok;
 }
 
-// Target frame rate for frame interpolation, or 0 to disable it.
-inline uint32_t FrameInterpolationFps(uint32_t fallback = 0) {
-    return Get().frameInterpolationFps.value_or(fallback);
-}
-
 // Whether to skip draws whose graphics pipeline has not finished compiling yet.
 inline bool SkipUnreadyPipelines(bool fallback = true) {
     return Get().skipUnreadyPipelines.value_or(fallback);
@@ -1068,9 +1041,6 @@ inline void LogLoadedConfig() {
             }
             if (config.graphicsApi) {
                 std::cout << " graphics_api=" << *config.graphicsApi;
-            }
-            if (config.frameInterpolationFps) {
-                std::cout << " frame_interpolation_fps=" << *config.frameInterpolationFps;
             }
             if (config.skipUnreadyPipelines) {
                 std::cout << " skip_unready_pipelines=" << (*config.skipUnreadyPipelines ? "true" : "false");

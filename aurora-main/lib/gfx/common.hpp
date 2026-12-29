@@ -333,11 +333,11 @@ void seal_frame(SealedFrame& out) noexcept;
 
 // Encode a sealed frame. Never touches the producer-visible recording state,
 // so this may run concurrently with the producer's FIFO drains.
-void render(SealedFrame& frame, wgpu::CommandEncoder& cmd, int32_t interpolatedFrame = -1, bool finalize = true);
+void render(SealedFrame& frame, wgpu::CommandEncoder& cmd, bool finalize = true);
 
 // Encode the frame that is still being recorded. Only for the synchronous
 // EFB-readback split path, which runs on the producer thread.
-void render(wgpu::CommandEncoder& cmd, int32_t interpolatedFrame = -1, bool finalize = true);
+void render(wgpu::CommandEncoder& cmd, bool finalize = true);
 
 // Sweep bind groups that have not been used for a while. Mutates the cache the producer inserts
 // into, so it may only run with the producer excluded, inside the seal prologue.

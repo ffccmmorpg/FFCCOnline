@@ -1856,9 +1856,7 @@ static u32 calculate_last_vtx_size(GXVtxFmt fmt) {
 }
 
 static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u32 vtxCount, ArrayRef<u16> indices,
-                                 gfx::Range vertRange, uint16_t usedPnMtxMask,
-                                 HashType matrixTopologySignature,
-                                 HashType geometrySignature, bool interpolationIdentityActive,
+                                 gfx::Range vertRange,
                                  gfx::Range keptIndices = {});
 
 // Vertex arrays that stay the same are kept on the graphics card. The game announces most writes, and a write into the
@@ -1932,120 +1930,6 @@ static gfx::Range array_range(const void* data, u32 size) {
   }
   return gfx::push_storage(bytes, size);
 }
-
-// The per-draw geometry signature, matrix-usage mask and draw-identity hashes exist purely to feed frame interpolation (build_uniform consumes them only after its `frame_interpolation_fps() == 0` early-out).
-static inline bool frame_interpolation_identity_needed() noexcept {
-  return frame_interpolation_active() && g_gxState.projType == GX_PERSPECTIVE;
-}
-
-static uint32_t matrix_index_prefix_size(GXVtxFmt fmt) noexcept {
-  const auto& vtxFmt = g_gxState.vtxFmts[fmt];
-  uint32_t size = 0;
-  for (int i = GX_VA_PNMTXIDX; i < GX_VA_POS; ++i) {
-    const auto attr = static_cast<GXAttr>(i);
-    switch (g_gxState.vtxDesc[i]) {
-    case GX_NONE:
-      break;
-    case GX_DIRECT:
-      size += comp_type_size(attr, vtxFmt.attrs[i].type) *
-              comp_cnt_count(attr, vtxFmt.attrs[i].cnt);
-      break;
-    case GX_INDEX8:
-      ++size;
-      break;
-    case GX_INDEX16:
-      size += 2;
-      break;
-    }
-  }
-  return size;
-}
-
-static HashType draw_geometry_signature(GXVtxFmt fmt, const uint8_t* vertices,
-                                        uint16_t vtxCount, uint32_t vtxStride) noexcept {
-  Hasher hasher;
-  hasher.update(vtxCount);
-  hasher.update(vtxStride);
-
-  // Matrix-index bytes select an instance's current XF palette slots, so they are deliberately excluded from mesh identity.
-  const uint32_t matrixPrefix = std::min(matrix_index_prefix_size(fmt), vtxStride);
-  if (matrixPrefix == 0) {
-    // Most draws have no direct matrix-index prefix.
-    hasher.update(vertices, static_cast<size_t>(vtxCount) * vtxStride);
-  } else {
-    for (uint16_t vertex = 0; vertex < vtxCount; ++vertex) {
-      hasher.update(vertices + static_cast<size_t>(vertex) * vtxStride + matrixPrefix,
-                    vtxStride - matrixPrefix);
-    }
-  }
-
-  // Identical index streams can address different vertex arrays.
-  for (int i = GX_VA_POS; i <= GX_VA_TEX7; ++i) {
-    if (g_gxState.vtxDesc[i] != GX_INDEX8 && g_gxState.vtxDesc[i] != GX_INDEX16) {
-      continue;
-    }
-    const auto& array = g_gxState.arrays[i];
-    const auto attribute = static_cast<uint32_t>(i);
-    const auto source = reinterpret_cast<uintptr_t>(array.data);
-    hasher.update(attribute);
-    hasher.update(source);
-    hasher.update(array.stride);
-  }
-  return static_cast<HashType>(hasher.digest());
-}
-
-struct PnMtxUsage {
-  uint16_t mask = 0;
-  HashType topologySignature = 0;
-};
-
-// Slot mask only.
-static uint16_t pn_mtx_mask(const uint8_t* vertices, uint16_t vtxCount,
-                            uint32_t vtxStride) noexcept {
-  if (g_gxState.vtxDesc[GX_VA_PNMTXIDX] != GX_DIRECT) {
-    return static_cast<uint16_t>(1u << std::min<uint32_t>(g_gxState.currentPnMtx, MaxPnMtx - 1));
-  }
-  uint16_t mask = 0;
-  for (uint16_t vertex = 0; vertex < vtxCount; ++vertex) {
-    const uint32_t matrixIndex = vertices[static_cast<size_t>(vertex) * vtxStride] / 3u;
-    if (matrixIndex < MaxPnMtx) {
-      mask |= static_cast<uint16_t>(1u << matrixIndex);
-    }
-  }
-  return mask;
-}
-
-static PnMtxUsage pn_mtx_usage(const uint8_t* vertices, uint16_t vtxCount,
-                               uint32_t vtxStride) noexcept {
-  if (g_gxState.vtxDesc[GX_VA_PNMTXIDX] != GX_DIRECT) {
-    const uint32_t matrixIndex = std::min<uint32_t>(g_gxState.currentPnMtx, MaxPnMtx - 1);
-    return {
-        .mask = static_cast<uint16_t>(1u << matrixIndex),
-        // There is no vertex matrix-index topology in this path.
-        .topologySignature = 0,
-    };
-  }
-
-  Hasher topologyHasher;
-  topologyHasher.update(vtxCount);
-  uint16_t mask = 0;
-  for (uint16_t vertex = 0; vertex < vtxCount; ++vertex) {
-    // GX matrix-index attributes precede every other vertex attribute and are always one byte.
-    const uint8_t rawMatrixIndex = vertices[static_cast<size_t>(vertex) * vtxStride];
-    topologyHasher.update(rawMatrixIndex);
-    const uint32_t matrixIndex = rawMatrixIndex / 3u;
-    if (matrixIndex < MaxPnMtx) {
-      mask |= static_cast<uint16_t>(1u << matrixIndex);
-    }
-  }
-  return {
-      .mask = mask,
-      .topologySignature = static_cast<HashType>(topologyHasher.digest()),
-  };
-}
-
-// Whether the most recent unmerged draw recorded an interpolation snapshot, so a draw merged into it knows there is a snapshot to extend.
-static bool s_lastDrawRecordedInterpolation = false;
 
 struct CachedIndexTemplate {
   bool valid = false;
@@ -2247,14 +2131,7 @@ bool submit_raw_draw(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, ui
   // This entry point bypasses process(), so it owns the renderer lock itself.
   std::lock_guard gpuLock(aurora::renderer_gpu_mutex());
   const gfx::Range vertRange = gfx::push_verts(vertices, vertexBytes);
-  const bool interpolationIdentityActive = frame_interpolation_identity_needed();
-  const PnMtxUsage matrixUsage = interpolationIdentityActive
-                                     ? pn_mtx_usage(vertices, vtxCount, vtxSize)
-                                     : PnMtxUsage{};
-  handle_draw_unmerged(prim, fmt, vtxCount, whole_template(prim, vtxCount), vertRange,
-                       matrixUsage.mask, matrixUsage.topologySignature,
-                       interpolationIdentityActive ? draw_geometry_signature(fmt, vertices, vtxCount, vtxSize) : 0,
-                       interpolationIdentityActive);
+  handle_draw_unmerged(prim, fmt, vtxCount, whole_template(prim, vtxCount), vertRange);
   return true;
 }
 
@@ -2297,7 +2174,7 @@ bool prepare_list(const u8* data, u32 size, PreparedList& out) {
 
 bool submit_prepared_list(const PreparedList& list) {
   ZoneScoped;
-  if (in_display_list() || frame_interpolation_active()) UNLIKELY {
+  if (in_display_list()) UNLIKELY {
     return false;
   }
   if (__gx->dirtyState != 0) {
@@ -2335,7 +2212,7 @@ bool submit_prepared_list(const PreparedList& list) {
       const auto vertexBytes = static_cast<u32>(list.vertices.size());
       const auto indexBytes = static_cast<u32>(list.indices.size() * sizeof(u16));
       handle_draw_unmerged(list.prim, list.fmt, list.vtxCount, ArrayRef<u16>{list.indices.data(), list.indices.size()},
-                           {list.keptVertices, vertexBytes}, 0, 0, 0, false, {list.keptIndices, indexBytes});
+                           {list.keptVertices, vertexBytes}, {list.keptIndices, indexBytes});
       return true;
     }
   } else {
@@ -2367,7 +2244,7 @@ bool submit_prepared_list(const PreparedList& list) {
     }
   }
   handle_draw_unmerged(list.prim, list.fmt, list.vtxCount, ArrayRef<u16>{list.indices.data(), list.indices.size()},
-                       vertRange, 0, 0, 0, false);
+                       vertRange);
   return true;
 }
 
@@ -2423,29 +2300,16 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
       lastDraw->vtxCount += vtxCount;
       lastDraw->indexCount += numIndices;
       ++gfx::g_mergedDrawCallCount;
-      // This primitive now renders through the draw we merged into, so its palette slots belong to that draw's interpolation snapshot as well.
-      if (s_lastDrawRecordedInterpolation) UNLIKELY {
-        extend_interpolation_draw(pn_mtx_mask(vertices, vtxCount, vtxSize));
-      }
       return true;
     }
   }
 
-  const bool interpolationIdentityActive = frame_interpolation_identity_needed();
-  const PnMtxUsage matrixUsage = interpolationIdentityActive
-                                     ? pn_mtx_usage(vertices, vtxCount, vtxSize)
-                                     : PnMtxUsage{};
-  handle_draw_unmerged(prim, fmt, vtxCount, whole_template(prim, vtxCount), vertRange,
-                       matrixUsage.mask, matrixUsage.topologySignature,
-                       interpolationIdentityActive ? draw_geometry_signature(fmt, vertices, vtxCount, vtxSize) : 0,
-                       interpolationIdentityActive);
+  handle_draw_unmerged(prim, fmt, vtxCount, whole_template(prim, vtxCount), vertRange);
   return true;
 }
 
 static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u32 vtxCount, ArrayRef<u16> indices,
-                                 gfx::Range vertRange, uint16_t usedPnMtxMask,
-                                 HashType matrixTopologySignature,
-                                 HashType geometrySignature, bool interpolationIdentityActive,
+                                 gfx::Range vertRange,
                                  gfx::Range keptIndices) {
   ZoneScoped;
   // GX_CULL_ALL rasterizes nothing on hardware - no color, no depth.
@@ -2484,29 +2348,9 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u32 vtxCount, A
   const bool general = draw_with_general_shader(pipelineState);
   const auto pipeline = general ? pipelineState.generalRef : pipelineState.ref;
 
-  // Draw-identity hashing only feeds frame interpolation, and only for perspective draws: build_uniform reads the identity exclusively past its `!perspective || frame_interpolation_fps() == 0` early-out.
-  FrameInterpolationDrawIdentity drawIdentity{};
-  if (interpolationIdentityActive) UNLIKELY {
-    const HashType drawShape = static_cast<HashType>(vtxCount) |
-                               (static_cast<HashType>(underlying(prim)) << 16) |
-                               (static_cast<HashType>(underlying(fmt)) << 24);
-    const HashType pipelineDrawSignature = xxh3_hash(pipelineState.configHash, drawShape);
-    const HashType textureSignature = xxh3_hash(bindGroups.textureBindGroup);
-    const HashType materialAndTopology =
-        xxh3_hash(matrixTopologySignature,
-                  xxh3_hash(bindGroups.textureBindGroup, pipelineDrawSignature));
-    drawIdentity = FrameInterpolationDrawIdentity{
-        .combined = xxh3_hash(geometrySignature, materialAndTopology),
-        .pipeline = pipelineDrawSignature,
-        .texture = textureSignature,
-        .matrixTopology = matrixTopologySignature,
-    };
-  }
-  const auto uniformRanges =
-      build_uniform(general ? pipelineState.generalInfo : info, vertRange.offset, ranges, drawIdentity,
-                    interpolationIdentityActive, usedPnMtxMask, pipelineState.attrScales,
+  const auto uniformRange =
+      build_uniform(general ? pipelineState.generalInfo : info, vertRange.offset, ranges, pipelineState.attrScales,
                     pipelineState.generalSetup.data());
-  s_lastDrawRecordedInterpolation = interpolationIdentityActive;
 
   uint32_t instanceCount = 1;
   if (prim == GX_LINES) {
@@ -2520,8 +2364,7 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u32 vtxCount, A
       .pipeline = pipeline,
       .vertRange = vertRange,
       .idxRange = idxRange,
-      .uniformRange = uniformRanges.current,
-      .interpolatedUniformRanges = uniformRanges.interpolated,
+      .uniformRange = uniformRange,
       .vtxCount = vtxCount,
       .indexCount = numIndices,
       .instanceCount = instanceCount,

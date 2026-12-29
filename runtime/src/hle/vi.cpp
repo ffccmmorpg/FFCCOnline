@@ -573,25 +573,8 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
         const uint32_t retracesElapsed = retraceCount - s_lastPacedRetraceCount;
         paceThisFrame = retracesElapsed == 0;
         s_lastPacedRetraceCount = retraceCount;
-        // aurora_report_producer_paced needs a different signal than the pace-wait above: the guest
-        // self-paces via VIWaitForRetrace, so one retrace per produced frame is the healthy locked-60
-        // cadence, and zero only happens when production outruns VI. "Kept up" means <=1 retrace
-        // elapsed; 2+ means a boundary was missed, so Aurora seals that frame without its interpolated
-        // slots (a windowed backstop lowers the slot target only under sustained overload).
-#if defined(RECOMP_PROJECT_FFCC)
-        // FFCC PAL renders one frame per TWO retraces (measured: FPS 25.0 on the 50 Hz signal), so the
-        // Wii locked-60 assumption of "<= 1 retrace means kept up" judged EVERY frame as a missed
-        // boundary and sealed it without interpolated slots. Two retraces is the healthy cadence here.
-        constexpr uint32_t kRetracesPerProducedFrame = 2u;
-        aurora_report_producer_paced(retracesElapsed <= kRetracesPerProducedFrame);
-#else
-        aurora_report_producer_paced(retracesElapsed <= 1);
-#endif
-        // Stamp the sealed frame's presentation schedule so Aurora paces interpolated slots against
-        // this same VI timeline. Anchor to the NEXT retrace boundary, not the period just produced,
-        // since slots anchored to the current period would already be expired by seal time. Encoding
-        // overruns are corrected by sliding the whole slot group forward onto a later boundary of this
-        // same grid, so this stays the single cadence authority. Anchors must also be strictly
+        // Stamp the sealed frame's presentation schedule so Aurora shows it on this same VI timeline.
+        // Anchor to the NEXT retrace boundary, not the period just produced. Anchors must be strictly
         // monotonic: two frames sealed before lastRetrace advances would collide on one boundary and
         // burst-present, so a colliding anchor steps onto the next grid point instead of repeating it.
         uint64_t anchorNanos = baseNanos + intervalNanos;

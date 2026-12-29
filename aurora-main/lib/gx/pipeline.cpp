@@ -67,14 +67,12 @@ void clear_shader_module_cache() {
 }
 
 void render(const DrawData& data, const wgpu::RenderPassEncoder& pass, DrawEncodeState& state,
-            bool requireReadyPipeline, const gfx::Range* uniformRangeOverride) {
+            bool requireReadyPipeline) {
   if (!gfx::bind_pipeline(data.pipeline, pass, state.currentPipeline, requireReadyPipeline)) {
     return;
   }
 
-  // An interpolated presentation slot re-encodes the identical draw with only this range replaced; overriding here avoids copying the whole DrawData per draw per slot.
-  const gfx::Range& uniformRange = uniformRangeOverride != nullptr ? *uniformRangeOverride : data.uniformRange;
-  const std::array offsets{uniformRange.offset};
+  const std::array offsets{data.uniformRange.offset};
   pass.SetBindGroup(1, gfx::g_uniformBindGroup, offsets.size(), offsets.data());
   // Resolved when the draw was recorded; see GXBindGroups.
   if (data.bindGroups.resolvedTextureBindGroup != nullptr &&

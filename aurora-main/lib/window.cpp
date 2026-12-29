@@ -641,8 +641,8 @@ void set_display_mode(AuroraDisplayMode mode) {
     return;
   }
   const AuroraDisplayMode currentMode = g_displayMode.load(std::memory_order_acquire);
-  // Exclusive mode is re-applied even when already active: the desired refresh
-  // rate tracks the frame interpolation target, which can change at runtime.
+  // Exclusive mode is re-applied even when already active: the window can
+  // have moved to another display.
   if (mode == currentMode && mode != AURORA_DISPLAY_MODE_EXCLUSIVE) {
     return;
   }
@@ -666,8 +666,7 @@ void set_display_mode(AuroraDisplayMode mode) {
   } else {
     const SDL_DisplayID display = SDL_GetDisplayForWindow(g_window);
     const SDL_DisplayMode* desktop = display != 0 ? SDL_GetDesktopDisplayMode(display) : nullptr;
-    const uint32_t interpolationFps = aurora_get_frame_interpolation_fps();
-    const float targetHz = interpolationFps > 60 ? static_cast<float>(interpolationFps) : 60.0f;
+    constexpr float targetHz = 60.0f;
     SDL_DisplayMode closest{};
     if (desktop == nullptr ||
         !SDL_GetClosestFullscreenDisplayMode(display, desktop->w, desktop->h, targetHz, true, &closest)) {

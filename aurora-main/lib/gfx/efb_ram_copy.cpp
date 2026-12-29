@@ -23,7 +23,7 @@ using webgpu::g_device;
 using webgpu::g_instance;
 
 // A CPU-consumed EFB copy this small is the lens-flare occlusion probe (4x4 Z24X8, 64 bytes).
-// Resolving it synchronously stalls the producer and kills interpolation, so read it back async.
+// Resolving it synchronously stalls the producer, so read it back async.
 constexpr size_t kAsyncReadbackMaxBytes = 256;
 // Each destination keeps its readback buffer forever. Only a handful are expected, and the cap
 // stops an unexpected pattern of one-shot destinations from leaking GPU buffers.

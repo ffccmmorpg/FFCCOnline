@@ -570,10 +570,8 @@ static Mat4x4<float> effective_projection() noexcept {
 }
 } // namespace
 
-UniformRanges build_uniform(const ShaderInfo& info, u32 vtxStart, const BindGroupRanges& ranges,
-                            const FrameInterpolationDrawIdentity& drawIdentity, bool perspective,
-                            uint16_t usedPnMtxMask, const std::array<u32, 2>& attrScales,
-                            const u32* generalSetup) noexcept {
+gfx::Range build_uniform(const ShaderInfo& info, u32 vtxStart, const BindGroupRanges& ranges,
+                         const std::array<u32, 2>& attrScales, const u32* generalSetup) noexcept {
   ZoneScoped;
 
   auto [buf, range] = gfx::map_uniform(info.uniformSize);
@@ -621,11 +619,9 @@ UniformRanges build_uniform(const ShaderInfo& info, u32 vtxStart, const BindGrou
     std::memset(staged.data() + stagedSize, 0, 16);
     stagedSize += 16;
   }
-  const size_t projectionOffset = stagedSize;
   const Mat4x4<float> effectiveProj = effective_projection();
   stage(&effectiveProj, sizeof(effectiveProj));
 
-  const size_t positionOffset = stagedSize;
   for (u32 i = 0; i < layout.postexCount; ++i) {
     const u32 slot =
         layout.postexSlots[i] == UniformMatrixLayout::kCurrentPnMtx ? currentPostexSlot
@@ -634,7 +630,6 @@ UniformRanges build_uniform(const ShaderInfo& info, u32 vtxStart, const BindGrou
           sizeof(Mat3x4<float>));
   }
 
-  const size_t normalOffset = stagedSize;
   for (u32 i = 0; i < layout.nrmCount; ++i) {
     const u32 slot = layout.nrmSlots[i] == UniformMatrixLayout::kCurrentPnMtx ? currentNrmSlot
                                                                              : layout.nrmSlots[i];
@@ -730,32 +725,7 @@ UniformRanges build_uniform(const ShaderInfo& info, u32 vtxStart, const BindGrou
     buf.append(generalSetup, sizeof(GeneralSetup));
   }
 
-  if (!perspective || frame_interpolation_fps() == 0) {
-    g_gxState.stateDirty = false;
-    return {
-        .current = range,
-        .interpolated = {},
-    };
-  }
-
-  const auto interpolatedRanges = record_interpolation_draw(
-      drawIdentity, effectiveProj, usedPnMtxMask,
-      InterpolatedUniformLayout{
-          .sourceUniformData = buf.data(),
-          .uniformSize = range.size,
-          .projectionOffset = projectionOffset,
-          .positionOffset = positionOffset,
-          .normalOffset = normalOffset,
-          // A compacted position region holds the current matrix at slot 0.
-          .currentMatrix = layout.absolutePosRegion
-                               ? std::min<size_t>(g_gxState.currentPnMtx, MaxPnMtx - 1)
-                               : 0,
-          .indexedMatrices = info.indexAttr.test(GX_VA_PNMTXIDX),
-      });
   g_gxState.stateDirty = false;
-  return {
-      .current = range,
-      .interpolated = interpolatedRanges,
-  };
+  return range;
 }
 } // namespace aurora::gx

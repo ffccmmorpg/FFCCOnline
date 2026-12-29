@@ -42,7 +42,6 @@ if (AURORA_ENABLE_GX)
     ../lib/gx/fifo.cpp
     ../lib/gx/command_processor.cpp
     ../lib/gx/shader_info.cpp
-    ../lib/gx/frame_interpolation.cpp
   )
 
   target_include_directories(gx_fifo_tests PRIVATE

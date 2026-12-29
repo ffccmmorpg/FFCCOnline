@@ -45,14 +45,6 @@
 #include <thread>
 #include <vector>
 
-#ifdef AURORA_ENABLE_GX
-namespace aurora::gx {
-// Producer pacing feedback for the adaptive slot count, defined in lib/gx/shader_info.cpp;
-// declared here so the C entry point at the bottom of this file can forward to it.
-void report_producer_paced(bool paced) noexcept;
-} // namespace aurora::gx
-#endif
-
 namespace aurora {
 AuroraConfig g_config;
 uint32_t g_sdlCustomEventsStart;
@@ -76,9 +68,6 @@ using PresentClock = std::chrono::steady_clock;
 struct PresentTimingSample {
   PresentClock::time_point presentedAt{};
   std::chrono::nanoseconds interval{};
-  // Slot carried a copy of the native image instead of replayed interpolation, so the present
-  // counts toward the rate but shows no new motion.
-  bool duplicated = false;
 };
 
 std::mutex g_presentTimingMutex;
@@ -136,14 +125,14 @@ void wait_until_precise(PresentClock::time_point deadline) noexcept {
   }
 }
 
-void record_successful_present(bool, uint32_t,
+void record_successful_present(uint32_t,
                                std::chrono::nanoseconds,
                                std::chrono::nanoseconds,
                                std::chrono::nanoseconds,
                                std::chrono::nanoseconds,
                                std::chrono::nanoseconds,
-                               std::chrono::nanoseconds, bool duplicated,
-                               uint32_t, std::chrono::nanoseconds) noexcept {
+                               std::chrono::nanoseconds,
+                               std::chrono::nanoseconds) noexcept {
   const auto now = PresentClock::now();
   std::chrono::nanoseconds interval{};
   {
@@ -155,7 +144,6 @@ void record_successful_present(bool, uint32_t,
     g_presentTimingSamples[g_presentTimingWriteIndex] = {
         .presentedAt = now,
         .interval = interval,
-        .duplicated = duplicated,
     };
     g_presentTimingWriteIndex = (g_presentTimingWriteIndex + 1) % g_presentTimingSamples.size();
     g_presentTimingSampleCount = std::min(g_presentTimingSampleCount + 1, g_presentTimingSamples.size());
@@ -168,7 +156,6 @@ AuroraPresentTiming snapshot_present_timing() noexcept {
   const auto cutoff = PresentClock::now() - kWindow;
   std::vector<double> milliseconds;
   uint64_t totalPresentCount = 0;
-  size_t newMotionSamples = 0;
   {
     std::lock_guard lock(g_presentTimingMutex);
     totalPresentCount = g_totalPresentCount;
@@ -178,9 +165,6 @@ AuroraPresentTiming snapshot_present_timing() noexcept {
       if (sample.presentedAt >= cutoff && sample.interval.count() > 0) {
         milliseconds.push_back(
             std::chrono::duration<double, std::milli>(sample.interval).count());
-        if (!sample.duplicated) {
-          ++newMotionSamples;
-        }
       }
     }
   }
@@ -199,11 +183,6 @@ AuroraPresentTiming snapshot_present_timing() noexcept {
   }
   result.averageFrameTimeMs = totalMilliseconds / static_cast<double>(milliseconds.size());
   result.framesPerSecond = result.averageFrameTimeMs > 0.0 ? 1000.0 / result.averageFrameTimeMs : 0.0;
-  // Duplicated presentation slots keep the presented cadence but carry no new
-  // motion; scale them out so this reads as the rate the eye actually sees.
-  result.effectiveFramesPerSecond =
-      result.framesPerSecond *
-      (static_cast<double>(newMotionSamples) / static_cast<double>(milliseconds.size()));
   for (const double value : milliseconds) {
     const double difference = value - result.averageFrameTimeMs;
     result.jitterMs += difference * difference;
@@ -836,20 +815,12 @@ struct PresentationJob {
   // Absolute deadline on PresentClock stamped by the producer's schedule.
   // Default (epoch) means "present as soon as ready" (no software pacing).
   PresentClock::time_point presentAt{};
-  bool interpolated = false;
-  // Slot carries a copy of the native image rather than a replayed interpolation. It counts as a
-  // present but not toward effectiveFramesPerSecond.
-  bool duplicated = false;
-  // Whole display periods the group slid forward at encode time (late group).
-  uint32_t slidPeriods = 0;
 };
 
-std::array<std::vector<std::shared_ptr<PresentationImage>>, gx::MaxInterpolatedFrames + 1>
-    g_presentationImagePools;
+std::vector<std::shared_ptr<PresentationImage>> g_presentationImagePool;
 
-std::shared_ptr<PresentationImage> acquire_presentation_image(size_t slot, uint32_t width,
-                                                              uint32_t height) {
-  auto& pool = g_presentationImagePools.at(slot);
+std::shared_ptr<PresentationImage> acquire_presentation_image(uint32_t width, uint32_t height) {
+  auto& pool = g_presentationImagePool;
   // A use count of one means only the pool holds the image, so no job can be reading it. Idle
   // images from an older surface size are dropped here instead of leaking for the run.
   for (auto it = pool.begin(); it != pool.end();) {
@@ -995,11 +966,11 @@ bool present_presentation_job(const PresentationJob& job) {
           if (presentStatus == wgpu::Status::Success) {
             presented = true;
             record_successful_present(
-                job.interpolated, job.logicalFrame, acquireDuration, encodeDuration,
+                job.logicalFrame, acquireDuration, encodeDuration,
                 finishDuration, submitDuration, presentDuration,
                 std::chrono::duration_cast<std::chrono::nanoseconds>(PresentClock::now() -
                                                                      submissionStarted),
-                job.duplicated, job.slidPeriods, lateBy);
+                lateBy);
           } else {
             Log.warn("Surface present failed: {}", static_cast<int>(presentStatus));
             request_surface_reconfigure();
@@ -1118,12 +1089,8 @@ void wait_for_presenter_idle() noexcept {
 
 void enqueue_presentations(std::vector<PresentationJob>&& jobs) {
   ensure_presenter_started();
-  // Scale the bound with the group being handed over: a 240 Hz frame enqueues four jobs at once,
-  // and a bound sized for two groups blocked the frame worker on a draining one.
   // Pictures drawn between game frames (runtime hle/ffcc/ffcc_smooth.cpp) come one by one, up to a dozen ahead.
-  constexpr size_t kDrawnAhead = 24;
-  const size_t maximumQueuedJobs =
-      (std::max)({static_cast<size_t>(2 * (gx::MaxInterpolatedFrames + 1)), 3 * jobs.size(), kDrawnAhead});
+  constexpr size_t maximumQueuedJobs = 24;
   std::unique_lock lock(g_presenter.mutex);
   if (g_presenter.stop) {
     return;
@@ -1200,7 +1167,7 @@ void encode_presentation_snapshot(const wgpu::CommandEncoder& encoder,
         },
     };
     const wgpu::RenderPassDescriptor renderPassDescriptor{
-        .label = "Interpolation snapshot pass",
+        .label = "Presentation snapshot pass",
         .colorAttachmentCount = attachments.size(),
         .colorAttachments = attachments.data(),
     };
@@ -1238,7 +1205,7 @@ void shutdown() noexcept {
   stop_frame_worker();
 #ifdef AURORA_ENABLE_GX
   stop_presenter();
-  g_presentationImagePools = {};
+  g_presentationImagePool = {};
   imgui::shutdown();
   gfx::shutdown();
   webgpu::shutdown();
@@ -1341,16 +1308,13 @@ bool begin_frame_render_state_impl(ImGuiFramePolicy imguiPolicy, bool* imguiNewF
 // Everything the mutex-free encode phase needs, latched while the renderer GPU mutex is held.
 // None of it may be re-read from a global later; the producer has already begun the next frame.
 struct SealedFrameContext {
-  wgpu::CommandEncoder encoder; // slot 0's encoder; already holds the staging copies
+  wgpu::CommandEncoder encoder; // already holds the staging copies
   webgpu::PresentSource presentSource{};
   uint64_t scheduleBaseNanos = 0;
   uint64_t scheduleIntervalNanos = 0;
-  uint32_t interpolatedFrameCount = 0;
   uint32_t snapshotWidth = 1;
   uint32_t snapshotHeight = 1;
   uint32_t logicalFrame = 0;
-  bool interpolationActive = false;
-  bool replayInterpolatedFrames = false;
   bool skipPresentation = false;
 };
 
@@ -1367,12 +1331,6 @@ void seal_frame_locked(gfx::SealedFrame& sealedFrame, SealedFrameContext& ctx) {
   gfx::efb_ram::seal_async_downloads();
   gfx::end_frame(ctx.encoder);
   gfx::g_stats.presentedFrameCount = 0;
-  gfx::g_stats.interpolatedFrameCount = 0;
-  // Latched before the producer's next gfx::begin_frame() calls
-  // gx::begin_frame_interpolation(), which resets both of these.
-  ctx.interpolatedFrameCount = gx::interpolated_frame_count();
-  ctx.interpolationActive = ctx.interpolatedFrameCount != 0;
-  ctx.replayInterpolatedFrames = ctx.interpolationActive && gx::frame_interpolation_replay_safe();
   ctx.skipPresentation = g_skipPresentation.exchange(false, std::memory_order_acq_rel);
   ctx.scheduleBaseNanos = g_presentScheduleBaseNanos.load(std::memory_order_acquire);
   ctx.scheduleIntervalNanos = g_presentScheduleIntervalNanos.load(std::memory_order_acquire);
@@ -1383,7 +1341,7 @@ void seal_frame_locked(gfx::SealedFrame& sealedFrame, SealedFrameContext& ctx) {
   // Latched before webgpu::clear_present_source_override() in the producer's
   // next gfx::begin_frame().
   ctx.presentSource = webgpu::current_present_source();
-  // ImGui draw lists are built once per frame and replayed by each slot's ImGui pass, which is why
+  // The encode phase replays these ImGui draw lists, which is why
   // the next ImGui frame cannot start until the encode phase is done.
   imgui::render_frame_data();
   // Drop the sealed frame's lazy RAM-readback requests while the producer is still excluded; it
@@ -1395,133 +1353,41 @@ void seal_frame_locked(gfx::SealedFrame& sealedFrame, SealedFrameContext& ctx) {
   gfx::expire_bind_group_cache();
 }
 
-// Phase 2: encode every presentation slot. Reads only `ctx` and the sealed passes, so it runs
+// Phase 2: encode the picture. Reads only `ctx` and the sealed passes, so it runs
 // without the renderer GPU mutex while the producer records the next frame.
 std::vector<PresentationJob> encode_sealed_frame(gfx::SealedFrame& sealedFrame, SealedFrameContext& ctx) {
   ZoneScopedN("Encode sealed frame");
   auto encoder = std::move(ctx.encoder);
-  const auto encoderDescriptor = wgpu::CommandEncoderDescriptor{
-      .label = "Redraw encoder",
-  };
-  // Absolute slot deadlines: slot k of jobCount presents at base + k * interval / jobCount. With
-  // interpolation off, pace to the boundary that just passed plus 6.5 ms; late frames free-run.
-  constexpr uint64_t kNativePresentOffsetNanos = 6'500'000;
-  const uint32_t presentationJobCount = ctx.interpolatedFrameCount + 1;
-  const auto slotPresentDeadline = [&](uint32_t slot) -> PresentClock::time_point {
-    if (ctx.scheduleBaseNanos == 0 || ctx.scheduleIntervalNanos == 0) {
-      return {};
-    }
-    if (!ctx.interpolationActive) {
-      return PresentClock::time_point{std::chrono::nanoseconds{
-          ctx.scheduleBaseNanos - ctx.scheduleIntervalNanos + kNativePresentOffsetNanos}};
-    }
-    const uint64_t offsetNanos =
-        (ctx.scheduleIntervalNanos * static_cast<uint64_t>(slot)) / presentationJobCount;
-    return PresentClock::time_point{std::chrono::nanoseconds{ctx.scheduleBaseNanos + offsetNanos}};
-  };
-  std::vector<PresentationJob> presentationJobs;
-  presentationJobs.reserve(presentationJobCount);
-
-  // Each slot is submitted as soon as it is encoded, so the GPU starts slot 0 while slot 1 is still
-  // recording. Queue order preserves the ordering the single batched buffer gave.
-  const wgpu::CommandBufferDescriptor cmdBufDescriptor{
-      .label = "Presentation slot command buffer",
-  };
-  const auto submitEncodedSlot = [&](wgpu::CommandEncoder& target) {
-    const auto buffer = target.Finish(&cmdBufDescriptor);
-    std::lock_guard submitLock(g_queueSubmitMutex);
-    g_queue.Submit(1, &buffer);
-  };
-
-  if (ctx.replayInterpolatedFrames) {
-    for (uint32_t interpolatedFrame = 0; interpolatedFrame < ctx.interpolatedFrameCount;
-         ++interpolatedFrame) {
-      gfx::render(sealedFrame, encoder, static_cast<int32_t>(interpolatedFrame), false);
-      auto image =
-          acquire_presentation_image(interpolatedFrame, ctx.snapshotWidth, ctx.snapshotHeight);
-      encode_presentation_snapshot(encoder, ctx.presentSource, *image, true);
-      presentationJobs.push_back({
-          .image = std::move(image),
-          .logicalFrame = ctx.logicalFrame,
-          .presentAt = slotPresentDeadline(interpolatedFrame),
-          .interpolated = true,
-      });
-      submitEncodedSlot(encoder);
-      encoder = g_device.CreateCommandEncoder(&encoderDescriptor);
-    }
+  // Pace to the boundary that just passed plus 6.5 ms; late frames free-run.
+  constexpr uint64_t kPresentOffsetNanos = 6'500'000;
+  PresentClock::time_point presentAt{};
+  if (ctx.scheduleBaseNanos != 0 && ctx.scheduleIntervalNanos != 0) {
+    presentAt = PresentClock::time_point{std::chrono::nanoseconds{
+        ctx.scheduleBaseNanos - ctx.scheduleIntervalNanos + kPresentOffsetNanos}};
   }
 
-  // A demanded CPU-visible EFB readback submits a prefix of the frame, so replaying the resumed
-  // stream would mutate an already-rendered EFB. Render once, then duplicate into the slots.
-  gfx::render(sealedFrame, encoder, -1, true);
+  gfx::render(sealedFrame, encoder);
   // The copy targets now hold this frame's resolves, so queue their readbacks on the same encoder;
   // completion is harvested in gfx::after_submit, never waited on here.
   gfx::efb_ram::encode_async_downloads(encoder);
-  if (!ctx.replayInterpolatedFrames) {
-    for (uint32_t interpolatedFrame = 0; interpolatedFrame < ctx.interpolatedFrameCount;
-         ++interpolatedFrame) {
-      auto image =
-          acquire_presentation_image(interpolatedFrame, ctx.snapshotWidth, ctx.snapshotHeight);
-      encode_presentation_snapshot(encoder, ctx.presentSource, *image, true);
-      presentationJobs.push_back({
-          .image = std::move(image),
-          .logicalFrame = ctx.logicalFrame,
-          .presentAt = slotPresentDeadline(interpolatedFrame),
-          .interpolated = true,
-          .duplicated = true,
-      });
-      submitEncodedSlot(encoder);
-      encoder = g_device.CreateCommandEncoder(&encoderDescriptor);
-    }
-  }
-  auto finalImage =
-      acquire_presentation_image(ctx.interpolatedFrameCount, ctx.snapshotWidth, ctx.snapshotHeight);
-  encode_presentation_snapshot(encoder, ctx.presentSource, *finalImage, true);
+  auto image = acquire_presentation_image(ctx.snapshotWidth, ctx.snapshotHeight);
+  encode_presentation_snapshot(encoder, ctx.presentSource, *image, true);
   auto pendingFrameCapture = encode_frame_capture(encoder, ctx.presentSource);
-  presentationJobs.push_back({
-      .image = std::move(finalImage),
-      .logicalFrame = ctx.logicalFrame,
-      .presentAt = slotPresentDeadline(ctx.interpolatedFrameCount),
-      .interpolated = false,
-  });
-  submitEncodedSlot(encoder);
-  if (ctx.skipPresentation) {
-    presentationJobs.clear();
+  {
+    const wgpu::CommandBufferDescriptor cmdBufDescriptor{
+        .label = "Presentation command buffer",
+    };
+    const auto buffer = encoder.Finish(&cmdBufDescriptor);
+    std::lock_guard submitLock(g_queueSubmitMutex);
+    g_queue.Submit(1, &buffer);
   }
-
-  // A group that finished encoding past its anchor slides forward by whole display periods, never
-  // per slot. The cursor keeps two groups off one anchor, which bursts then holds for a period.
-  static PresentClock::time_point s_lastGroupAnchor{};
-  if (ctx.interpolationActive && ctx.scheduleIntervalNanos != 0 && !presentationJobs.empty() &&
-      presentationJobs.front().presentAt != PresentClock::time_point{}) {
-    const std::chrono::nanoseconds interval{static_cast<int64_t>(ctx.scheduleIntervalNanos)};
-    auto anchor = presentationJobs.front().presentAt;
-    const auto now = PresentClock::now();
-    if (now > anchor) {
-      const auto behind = std::chrono::duration_cast<std::chrono::nanoseconds>(now - anchor);
-      const uint64_t periods =
-          static_cast<uint64_t>(behind.count()) / ctx.scheduleIntervalNanos + 1u;
-      anchor += std::chrono::nanoseconds{static_cast<int64_t>(periods * ctx.scheduleIntervalNanos)};
-    }
-    if (s_lastGroupAnchor != PresentClock::time_point{} && anchor <= s_lastGroupAnchor) {
-      anchor = s_lastGroupAnchor + interval;
-    }
-    const auto shift =
-        std::chrono::duration_cast<std::chrono::nanoseconds>(anchor - presentationJobs.front().presentAt);
-    if (shift.count() > 0) {
-      const uint32_t slidPeriods = static_cast<uint32_t>(
-          (static_cast<uint64_t>(shift.count()) + ctx.scheduleIntervalNanos - 1u) /
-          ctx.scheduleIntervalNanos);
-      for (auto& job : presentationJobs) {
-        job.presentAt += shift;
-        job.slidPeriods = slidPeriods;
-      }
-    }
-    s_lastGroupAnchor = anchor;
-  } else {
-    // No schedule (interpolation off, boot/black presents): the grid is gone,
-    // so the cursor must not constrain the next scheduled group.
-    s_lastGroupAnchor = {};
+  std::vector<PresentationJob> presentationJobs;
+  if (!ctx.skipPresentation) {
+    presentationJobs.push_back({
+        .image = std::move(image),
+        .logicalFrame = ctx.logicalFrame,
+        .presentAt = presentAt,
+    });
   }
 
   if (pendingFrameCapture.has_value()) {
@@ -1529,25 +1395,21 @@ std::vector<PresentationJob> encode_sealed_frame(gfx::SealedFrame& sealedFrame, 
   }
   gfx::after_submit();
   gfx::g_stats.presentedFrameCount = static_cast<uint32_t>(presentationJobs.size());
-  gfx::g_stats.interpolatedFrameCount = ctx.interpolatedFrameCount;
   return presentationJobs;
 }
 
-// Phase 3: hand the encoded group to whoever owns presentation.
-void publish_presentations(std::vector<PresentationJob>&& presentationJobs, bool interpolationActive) {
+// Phase 3: hand the encoded picture to whoever owns presentation.
+void publish_presentations(std::vector<PresentationJob>&& presentationJobs) {
 #if defined(__APPLE__)
-  (void)interpolationActive;
   // Presenting reaches SDL/AppKit, whose window operations must stay on the
-  // main thread. Interpolation normally starts the presenter worker, so keep
-  // its jobs synchronous on Apple platforms.
+  // main thread.
   for (const auto& job : presentationJobs) {
     present_presentation_job(job);
   }
 #else
-  // Keep presentation on the presenter whenever the async frame worker runs, even with
-  // interpolation off, so every mode shares one surface/resize path. RenderDoc keeps the sync path.
-  if (frame_worker_requested() || interpolationActive ||
-      g_presenterStarted.load(std::memory_order_acquire)) {
+  // Keep presentation on the presenter whenever the async frame worker runs. RenderDoc keeps
+  // the sync path.
+  if (frame_worker_requested() || g_presenterStarted.load(std::memory_order_acquire)) {
     enqueue_presentations(std::move(presentationJobs));
   } else {
     for (const auto& job : presentationJobs) {
@@ -1602,8 +1464,8 @@ void record_frame_telemetry() {
   FrameMarkNamed("Aurora frame");
 }
 
-// One complete frame-worker cycle. The scene encode only leaves the renderer mutex when
-// interpolation actually inserts slots; otherwise both phases publish together.
+// One complete frame-worker cycle. Where the scene encode does not leave the renderer mutex,
+// both phases publish together.
 bool run_frame_worker_cycle(gfx::SealedFrame& sealedFrame) noexcept {
   ZoneScopedN("Frame worker cycle");
   webgpu::fail_if_device_lost();
@@ -1613,18 +1475,17 @@ bool run_frame_worker_cycle(gfx::SealedFrame& sealedFrame) noexcept {
   {
     std::lock_guard gpuLock(g_rendererGpuMutex);
     seal_frame_locked(sealedFrame, ctx);
-    overlapEncode = ctx.interpolationActive;
 #if defined(RECOMP_PROJECT_FFCC)
-    // The game may record its next picture meanwhile, also without interpolation. WIICOMPILED_OVERLAP=0: not, to compare.
+    // The game may record its next picture meanwhile. WIICOMPILED_OVERLAP=0: not, to compare.
     static const char* const overlap = std::getenv("WIICOMPILED_OVERLAP");
-    overlapEncode = overlapEncode || overlap == nullptr || *overlap != '0';
+    overlapEncode = overlap == nullptr || *overlap != '0';
 #endif
     if (!overlapEncode) {
       presentationJobs = encode_sealed_frame(sealedFrame, ctx);
     }
   }
   if (!overlapEncode) {
-    publish_presentations(std::move(presentationJobs), ctx.interpolationActive);
+    publish_presentations(std::move(presentationJobs));
   }
 
   {
@@ -1657,9 +1518,9 @@ bool run_frame_worker_cycle(gfx::SealedFrame& sealedFrame) noexcept {
     // Mutex-free: the producer drains and records the next frame in parallel, taking the renderer
     // mutex per drain, and this phase never takes it.
     presentationJobs = encode_sealed_frame(sealedFrame, ctx);
-    publish_presentations(std::move(presentationJobs), ctx.interpolationActive);
+    publish_presentations(std::move(presentationJobs));
     if (imguiNewFrameOwed) {
-      // Safe only now: every slot has replayed this frame's ImGui draw lists.
+      // Safe only now: the encode has replayed this frame's ImGui draw lists.
       std::lock_guard gpuLock(g_rendererGpuMutex);
       imgui::new_frame(window::get_window_size());
     }
@@ -1695,7 +1556,7 @@ void end_frame_impl(bool pumpEvents, bool drainFifo) noexcept {
     seal_frame_locked(sealedFrame, ctx);
     presentationJobs = encode_sealed_frame(sealedFrame, ctx);
   }
-  publish_presentations(std::move(presentationJobs), ctx.interpolationActive);
+  publish_presentations(std::move(presentationJobs));
   record_frame_telemetry();
 #else
   (void)pumpEvents;
@@ -1835,37 +1696,10 @@ void aurora_set_present_schedule(uint64_t baseNanos, uint64_t intervalNanos) {
   aurora::g_presentScheduleIntervalNanos.store(intervalNanos, std::memory_order_release);
 }
 void aurora_skip_next_presentation() { aurora::g_skipPresentation.store(true, std::memory_order_release); }
-void aurora_report_producer_paced(bool paced) {
-#ifdef AURORA_ENABLE_GX
-  aurora::gx::report_producer_paced(paced);
-#else
-  (void)paced;
-#endif
-}
-void aurora_get_frame_interpolation_diagnostics(AuroraFrameInterpolationDiagnostics* diagnostics) {
-  if (diagnostics != nullptr) {
-    aurora::gx::get_frame_interpolation_diagnostics(*diagnostics);
-  }
-}
-
 void aurora_get_present_timing(AuroraPresentTiming* timing) {
   if (timing != nullptr) {
     *timing = aurora::snapshot_present_timing();
   }
-}
-void aurora_set_frame_interpolation_fps(uint32_t targetFps) {
-#ifdef AURORA_ENABLE_GX
-  aurora::gx::set_frame_interpolation_fps(targetFps);
-#else
-  (void)targetFps;
-#endif
-}
-uint32_t aurora_get_frame_interpolation_fps() {
-#ifdef AURORA_ENABLE_GX
-  return aurora::gx::frame_interpolation_fps();
-#else
-  return 0;
-#endif
 }
 void aurora_request_frame_capture(uint32_t frame, const char* outputPath) {
   aurora::g_captureOutputPath = outputPath != nullptr ? outputPath : "frame_capture.bmp";
@@ -1883,9 +1717,6 @@ bool aurora_flush_efb_copies_to_ram() {
   // This finalizes the frame still being recorded, on the producer thread, so join the whole cycle
   // first: the encode phase owns the previous passes, EFB targets and image pool.
   aurora::wait_for_frame_worker();
-  // The renderer is about to submit a prefix of the active frame. Its resumed
-  // suffix cannot safely be replayed against the same mutable EFB resources.
-  aurora::gx::mark_frame_interpolation_replay_unsafe();
   aurora::gx::fifo::drain();
   const wgpu::CommandEncoderDescriptor encoderDescriptor{
       .label = "GX CPU-visible EFB copy encoder",
@@ -1920,9 +1751,6 @@ bool aurora_flush_efb_copy_to_ram(void* dest) {
   // See aurora_flush_efb_copies_to_ram: this encodes the in-progress frame on
   // the producer thread, so the worker's overlapped encode has to be finished.
   aurora::wait_for_frame_worker();
-  // Preserve the requested output cadence by duplicating the completed native
-  // image instead of replaying this split frame.
-  aurora::gx::mark_frame_interpolation_replay_unsafe();
   aurora::gx::fifo::drain();
   const wgpu::CommandEncoderDescriptor encoderDescriptor{
       .label = "GX demanded EFB copy encoder",

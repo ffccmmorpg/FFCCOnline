@@ -140,7 +140,7 @@ wgpu::PresentMode best_present_mode() {
   // deadline after the first is missed. Reaching this means neither is offered, so say so loudly.
   Log.warn("Surface supports neither Immediate nor Mailbox; falling back to Fifo. Presentation "
            "is capped at the display refresh rate, so the game may run slower than its own "
-           "pace and frame interpolation cannot exceed the refresh rate.");
+           "pace and smooth motion cannot exceed the refresh rate.");
   return wgpu::PresentMode::Fifo;
 }
 

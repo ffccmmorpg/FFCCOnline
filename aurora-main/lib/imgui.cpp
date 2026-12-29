@@ -25,8 +25,7 @@ namespace aurora::imgui {
 static float g_scale;
 static std::string g_imguiLog{};
 static bool g_useSdlRenderer = false;
-// Set once ImGui::Render() has produced this frame's draw data. Interpolation encodes up to four
-// ImGui passes per frame, and every one of them used to rebuild the draw lists from scratch.
+// Set once ImGui::Render() has produced this frame's draw data.
 static bool g_frameDataBuilt = false;
 
 static std::vector<SDL_Texture*> g_sdlTextures;
@@ -69,8 +68,8 @@ void initialize() noexcept {
     ImGui_ImplWGPU_InitInfo info;
     info.Device = webgpu::g_device.Get();
     info.RenderTargetFormat = static_cast<WGPUTextureFormat>(webgpu::g_graphicsConfig.surfaceConfiguration.format);
-    // Interpolation records up to four ImGui passes in one command buffer, so keep three logical
-    // frames of renderer resources to stop them overwriting each other's vertex/index buffers.
+    // Smooth motion's pictures follow each other quickly, so keep plenty of frames of renderer
+    // resources to stop them overwriting each other's vertex/index buffers.
     info.NumFramesInFlight = 12;
     ImGui_ImplWGPU_Init(&info);
   }
