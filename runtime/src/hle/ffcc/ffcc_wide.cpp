@@ -24,7 +24,7 @@ void func_800164C4(CpuContext*); void func_80016FB0(CpuContext*); void func_8002
 void func_80038050(CpuContext*); void func_80042010(CpuContext*); void func_800462B8(CpuContext*); void func_800771C4(CpuContext*);
 void func_80078ED4(CpuContext*); void func_8007D0E4(CpuContext*); void func_800D7FF8(CpuContext*); void func_800DE8C4(CpuContext*);
 void func_800E46DC(CpuContext*); void func_800F67E0(CpuContext*); void func_80107744(CpuContext*); void func_80109B6C(CpuContext*);
-void func_80023014(CpuContext*); void func_80095F58(CpuContext*); void func_800235C0(CpuContext*); void func_801432E0(CpuContext*); void func_801862A0(CpuContext*); void func_80104594(CpuContext*);
+void func_80023014(CpuContext*); void func_80095F58(CpuContext*); void func_800235C0(CpuContext*); void func_801432E0(CpuContext*); void func_801862A0(CpuContext*); void func_80104594(CpuContext*); void func_80054588(CpuContext*);
 }
 
 namespace {
@@ -147,6 +147,20 @@ extern "C" void wide_light_801862a0(CpuContext* ctx) {
     func_801862A0(ctx);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x801862A0, wide_light_801862a0, "wide_light_801862a0");
+
+// pppDrawMesh(model, places, ...): an effect with a model of its own. The skies and lights of the opening are such, flat and
+// hardly wider than 4:3. Only there: what a spell lays on the ground is a flat model too, and keeps its size.
+extern "C" void wide_backdrop_80054588(CpuContext* ctx) {
+    constexpr uint32_t kScriptName = 0x8021EEC0u + 0xC7F4;             // "ff44_1" is the opening
+    if (g_wide == 1 || ::Memory::Read32(kScriptName) != 0x66663434 || ::Memory::Read8(kScriptName + 4) != '_') { func_80054588(ctx); return; }
+    const uint32_t model = ctx->gpr[3], n = ::Memory::Read16(model), at = ctx->gpr[4] ? ctx->gpr[4] : ::Memory::Read32(model + 0x2C);
+    std::array<std::array<float, 3>, 128> corners;
+    const uint32_t some = n <= corners.size() ? n : 0;
+    for (uint32_t i = 0; i < some; ++i) for (uint32_t k = 0; k < 3; ++k) corners[i][k] = std::bit_cast<float>(::Memory::Read32(at + i * 12 + k * 4));
+    FfccWide::Backdrop wide(std::span(corners.data(), some));
+    func_80054588(ctx);
+}
+REGISTER_NATIVE_FUNCTION_AS(0x80054588, wide_backdrop_80054588, "wide_backdrop_80054588");
 
 // THPSimpleDrawCurrentFrame: the film is 4:3, and what was drawn before it would be seen beside it.
 extern "C" void wide_film_80104594(CpuContext* ctx) {

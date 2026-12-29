@@ -85,7 +85,7 @@ the controls, **F10** the settings, **Start** or **Y** opens your own menu. More
 - Sharper and seasonal textures from the [mobile version](#upgraded-textures-from-the-mobile-version).
 
 **Framerate**
-- Smooth motion up to 240 Hz. It replaces WiiCompiled's experimental interpolation: the game itself draws each extra picture, with
+- High Framerates, up to 240 Hz. It replaces WiiCompiled's experimental interpolation: the game itself draws each extra picture, with
   characters, camera, effects and menus placed for that moment. The rules still run at the original 25 steps a second.
 
 **Optimisations**

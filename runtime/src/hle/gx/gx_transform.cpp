@@ -1,7 +1,10 @@
 // gx_transform.cpp - Viewport, Projection, and Matrix Functions
 #include "isa/big_endian.h"
 #include "gx_internal.h"
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <vector>
 #if defined(RECOMP_PROJECT_FFCC)
 #include "../ffcc/ffcc_wide.h"
 #endif
@@ -68,11 +71,13 @@ static bool g_allOfIt = true, g_menuView = false;
 static int g_side = 0;
 static bool g_pulled = false;
 static float g_menuWindow[4] = {};
+static float g_place[12] = {};                          // where the next thing drawn stands before the camera
+static float g_stretch = 1;
 static float FromMiddle(float x) { return 320 + (x - 320) / FfccWide::Factor(); }
 static void SendShape() {
     float m[16];
     std::memcpy(m, g_shape.m, sizeof(m));
-    if (g_shape.middle && g_allOfIt && !(g_pulled && g_shape.type == GX_PERSPECTIVE)) for (int i = 0; i < 4; ++i) m[i] /= FfccWide::Factor();
+    if (g_shape.middle && g_allOfIt && !(g_pulled && g_shape.type == GX_PERSPECTIVE)) for (int i = 0; i < 4; ++i) m[i] *= g_stretch / FfccWide::Factor();
     if (g_shape.middle && g_allOfIt && g_shape.type == GX_ORTHOGRAPHIC) m[3] += float(g_side) * (1 - 1 / FfccWide::Factor());
     GXSetProjection(m, g_shape.type);
 }
@@ -97,6 +102,43 @@ FfccWide::Side::Side(int side) { ToSide(side); }
 FfccWide::Side::~Side() { ToSide(0); }
 FfccWide::Pulled::Pulled(bool wanted) : m_on(wanted && Factor() != 1 && !g_pulled) { if (m_on) { g_pulled = true; SendShape(); } }
 FfccWide::Pulled::~Pulled() { if (m_on) { g_pulled = false; SendShape(); } }
+FfccWide::Backdrop::Backdrop(std::span<const std::array<float, 3>> corners) {
+    const float wide = Factor();
+    if (wide == 1 || corners.size() < 3 || g_shape.type != GX_PERSPECTIVE || !g_shape.middle || !g_allOfIt || g_pulled || g_quarter >= 0) return;
+    std::vector<std::array<float, 2>> at;                     // on the screen: from -1 to 1 is 4:3
+    float low = 1e9f, high = -1e9f, left = 1e9f, right = -1e9f;
+    for (const auto& c : corners) {
+        const auto along = [&](int r) { return g_place[r] * c[0] + g_place[r + 1] * c[1] + g_place[r + 2] * c[2] + g_place[r + 3]; };
+        const float x = along(0), y = along(4), z = along(8);
+        if (z >= 0) return;
+        const auto seen = [&](int r) { return (g_shape.m[r] * x + g_shape.m[r + 1] * y + g_shape.m[r + 2] * z + g_shape.m[r + 3]) / -z; };
+        at.push_back({seen(0), seen(4)});
+        left = std::min(left, at.back()[0]); right = std::max(right, at.back()[0]);
+        low = std::min(low, at.back()[1]); high = std::max(high, at.back()[1]);
+    }
+    if (left > -1 || right < 1) return;
+    // It may be tilted: how far it reaches at one height after the other, wherever it filled 4:3 or nearly.
+    float reach = wide;
+    int filled = 0;
+    const float from = std::max(low, -1.0f), to = std::min(high, 1.0f);
+    for (int i = 0; i <= 64; ++i) {
+        const float y = from + (to - from) * (float(i) + 0.05f) / 64.1f;
+        float l = 1e9f, r = -1e9f;
+        for (size_t a = 0; a < at.size(); ++a) for (size_t b = 0; b < at.size(); ++b) {
+            if (at[a][1] > y || at[b][1] < y || at[a][1] == at[b][1]) continue;
+            const float x = at[a][0] + (at[b][0] - at[a][0]) * (y - at[a][1]) / (at[b][1] - at[a][1]);
+            l = std::min(l, x); r = std::max(r, x);
+        }
+        if (l > -0.8f || r < 0.8f) continue;                  // a corner may be missing at 4:3 too, and shows more here
+        reach = std::min({reach, -l, r});
+        if (l <= -1 && r >= 1) ++filled;
+    }
+    if (filled < 22 || reach >= wide) return;
+    m_on = true;
+    g_stretch = wide / reach;
+    SendShape();
+}
+FfccWide::Backdrop::~Backdrop() { if (m_on) { g_stretch = 1; SendShape(); } }
 void FfccWide::Cover(bool on) {
     if (g_shape.type != GX_ORTHOGRAPHIC || Whole() || g_shape.middle != on) return;
     g_shape.middle = !on;
@@ -244,6 +286,9 @@ PPC_NATIVE_OVERRIDE_VOID(801730cc, GX__GetProjectionv_801730cc, (uint32_t pa), (
 extern "C" void GX__LoadPosMtxImm_8017310c(uint32_t ma, uint32_t id) {
     const uint32_t* raw=(const uint32_t*)GuestToHostPtr(ma); float m[12];
     SwapBeF32ArrayToHost(raw, m, 12);
+#if defined(RECOMP_PROJECT_FFCC)
+    if (id == 0) std::memcpy(g_place, m, sizeof(m));
+#endif
     GXLoadPosMtxImm((float(*)[4])m, id);
 }
 PPC_NATIVE_OVERRIDE_VOID(8017310c, GX__LoadPosMtxImm_8017310c, (uint32_t ma, uint32_t id), (ma, id));

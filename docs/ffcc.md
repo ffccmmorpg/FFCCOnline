@@ -136,7 +136,7 @@ text and logos keep their shape in the middle; hearts, commands and names go to 
 F10 > Graphics > "Widescreen" switches back to 4:3 (`widescreen` in `Config.toml`). The rules of the game stay those of a 4:3 screen: where the
 camera goes and how far the party can walk apart. The code is `runtime/src/hle/ffcc/ffcc_wide.cpp` and `runtime/src/hle/gx/gx_transform.cpp`.
 
-### Smooth motion
+### High Framerates
 
 The game works out 25 frames a second and counts everything in them: rules, enemies, scripts, hits. It still does. In between,
 the port draws as many extra pictures as the screen shows (up to 240 Hz): each has characters posed and the camera, effects,

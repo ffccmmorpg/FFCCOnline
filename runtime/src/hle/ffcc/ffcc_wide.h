@@ -1,6 +1,11 @@
 // Widescreen, see ffcc_wide.cpp.
 #pragma once
+#include <array>
 #include <cstdint>
+#include <span>
+
+struct CpuContext;
+extern "C" void wide_mapview_8002fdb0(CpuContext* ctx);     // CMapMng::SetViewMtx for a screen of any width
 
 namespace FfccWide {
 float Factor();                                         // how much wider than 4:3 the picture is, 1: not at all
@@ -41,6 +46,18 @@ public:
     Pulled& operator=(const Pulled&) = delete;
 private:
     bool m_on;
+};
+
+// While this lives, a backdrop made to fill a 4:3 picture and little more is as wide as the screen. It is one if these
+// corners, drawn next, reach from one side of 4:3 to the other but not across all of the picture.
+class Backdrop {
+public:
+    explicit Backdrop(std::span<const std::array<float, 3>> corners);
+    ~Backdrop();
+    Backdrop(const Backdrop&) = delete;
+    Backdrop& operator=(const Backdrop&) = delete;
+private:
+    bool m_on = false;
 };
 
 void MiddleAgain(bool whole);                           // gx_transform.cpp: the drawing of menus follows the scope

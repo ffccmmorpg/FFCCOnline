@@ -53,7 +53,6 @@ extern "C" void func_80071B64(CpuContext* ctx);   // CChara::CModel::calcMatrix
 extern "C" void func_80071078(CpuContext* ctx);   // CChara::CModel::dynamics
 extern "C" void func_80074598(CpuContext* ctx);   // CCharaPcs::CHandle::draw
 extern "C" void func_800722F4(CpuContext* ctx);   // CChara::CModel::CalcSkin
-extern "C" void func_8002FDB0(CpuContext* ctx);   // CMapMng::SetViewMtx
 extern "C" void func_8002E1C0(CpuContext* ctx);   // COctTree::SetDrawFlag
 extern "C" void func_80028FD8(CpuContext* ctx);   // CMapObj::SetDrawFlag
 

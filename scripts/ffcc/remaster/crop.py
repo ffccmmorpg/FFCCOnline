@@ -110,6 +110,27 @@ def fit(original, sheet, x, y, w, h):
     return tuple(round(float(n), 3) for n in best[1])
 
 
+def _clean(new, old):
+    """Many cells of the sheets, the repainted ones above all, have a few rows of what lies next to them at a side, which
+    shows as a line where two pieces of scenery meet. Finds them by the original, which has no such step there, and
+    repeats the first good row over them, so that the picture itself stays in its place."""
+    new = new.copy()
+    for axis in (0, 1):
+        for flip in (1, -1):
+            a, b = np.moveaxis(new, axis, 0)[::flip], np.moveaxis(old, axis, 0)[::flip]
+            most, scale = max(4, len(a) // 40), len(a) // len(b)
+            if len(a) < 32 or (a[:most, :, 3] > 127).mean() < .9 or (b[:max(most // scale, 1), :, 3] > 127).mean() < .9:
+                continue
+            rows = a[..., :3].mean(1) - b[..., :3].mean(1).repeat(scale, 0)       # what is not in the original, row by row
+            inner = rows[most:3 * most]
+            off = np.abs(rows[:most + 1] - inner.mean(0)).max(1)
+            bad = np.flatnonzero(off > max(8, 2.5 * np.abs(inner - inner.mean(0)).max()))
+            if len(bad) and bad[-1] < most:                 # further in, it is part of the picture
+                n = min(bad[-1] + 2, most) if bad[-1] else 1
+                a[:n] = a[n]
+    return new
+
+
 def cut(original, soft, sheet, x, y, w, h, paint=None, alone=False):
     """The replacement for `original` (RGBA8), with the original's kind of transparency and its overall colours. With
     `paint`, a sheet laid out like `sheet` but in other colours, the picture is taken from there as it is. `alone`: it has no
@@ -136,6 +157,17 @@ def cut(original, soft, sheet, x, y, w, h, paint=None, alone=False):
         if _alike(small, old[..., 3:]) < 0.9:
             new[..., 3:] = resample(old[..., 3:], 0, 0, width, height, nx, ny, wrap=True)
     new = np.clip(new, 0, 255)
+    if not alone:
+        new = _clean(new, old)
+        # A strip of grass begins where the ground ends, with a row or column that is solid from end to end. Many of the sheets
+        # have it half see-through: a gap in the scenery.
+        full, starts = old[..., 3] > 250, np.zeros((height, width), bool)
+        for turn in (lambda q: q, lambda q: q.T):
+            share, at = turn(full).mean(1), turn(starts)
+            beside = np.minimum(np.append(share[1:], 0), np.append(0, share[:-1]))
+            at[(share > .96) & (beside < .1)] = True
+        full &= starts
+        new[..., 3][full.repeat(ny // height, 0).repeat(nx // width, 1)] = 255
     seen, was = new[new[..., 3] > 127][:, :3], old[old[..., 3] > 127][:, :3]
     if not paint and len(seen) and len(was):
         # The remaster repainted some tiles lighter or darker to go with its new lighting, which the port does not have.

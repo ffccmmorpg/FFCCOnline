@@ -1062,7 +1062,7 @@ void DrawGraphicsSettings() {
         RuntimeConfigFile::SetWidescreen(wide);
     }
     bool smooth = FfccSmooth::Enabled();
-    if (ImGui::Checkbox("Smooth motion (off: 25 FPS, as on the GameCube)", &smooth)) {
+    if (ImGui::Checkbox("High Framerates (off: 25 FPS, as on the GameCube)", &smooth)) {
         FfccSmooth::SetEnabled(smooth);
         RuntimeConfigFile::SetDynamicFramerate(smooth);
     }

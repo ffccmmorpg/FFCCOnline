@@ -334,7 +334,7 @@ void MoveMap(CpuContext* ctx) {
     if (g_cut || std::memcmp(&g_viewWas, &g_viewNow, sizeof(g_viewNow)) == 0) return;
     for (int i = 0; i < 3; ++i) ::Memory::Write32(kMap + 0x228EC + uint32_t(i) * 4, R32(kCamera + 0xE0 + uint32_t(i) * 4));
     ctx->gpr[3] = kMap; ctx->gpr[4] = kCamera + 4; ctx->gpr[5] = kCamera + 0x94;
-    func_8002FDB0(ctx);
+    wide_mapview_8002fdb0(ctx);                       // not the game's own: it leaves out what only a wide screen shows
     for (uint32_t i = 0; i < trees; ++i) { ctx->gpr[3] = kMap + 0x14 + i * kTreeSize; func_8002E1C0(ctx); }
     for (uint32_t i = 0; i < objects; ++i) { ctx->gpr[3] = kMap + 0x954 + i * kMapObjSize; func_80028FD8(ctx); }
 }
@@ -348,6 +348,14 @@ void MoveLights() {                                   // the list is made anew e
         if (Same(l, 0xB0) || !Same(l, 4) || !(Length(b - a) <= kFar)) continue;
         MixFloats(l + 4, 12); MixFloats(l + 0x38, 5); MixBytes(l + 0x50, 16);
     }
+}
+
+// The light that throws the shadows of a scene (CCharaPcs::SetTexShadowPos): a fire's moves with every game frame.
+void MoveShadowLight() {
+    constexpr uint32_t kFrom = kCharaPcs + 0x17C, kColour = kFrom + 0x10;
+    const V3 a{WasF(kFrom), WasF(kFrom + 4), WasF(kFrom + 8)}, b{NowF(kFrom), NowF(kFrom + 4), NowF(kFrom + 8)};
+    if (!(Length(b - a) <= kFar)) return;
+    MixFloats(kFrom, 4); MixBytes(kColour, 4);
 }
 
 // ---- effects
@@ -396,7 +404,14 @@ bool MoveTail(uint32_t places, uint32_t n, uint32_t head, uint32_t headWas) {
 // A ribbon behind a moving thing (pppYmTracer, pppYmTracer2): the newest place first, the others pushed on by as many as
 // were added. Each has two ends, at +0 and +0x10.
 void MoveRibbon(uint32_t data, uint32_t n, uint32_t size, uint32_t lit, bool curved) {
-    const auto live = [&](uint32_t i, bool now) { const uint32_t p = data + i * size + lit; return (now ? Now16(p) : Was16(p)) != 0 && (now ? Now(data + i * size) : Was(data + i * size)) != 0; };
+    // A point with a zero in it is one the game leaves out: there was no place for it yet. Going towards one would make it a place.
+    const auto live = [&](uint32_t i, bool now) {
+        const uint32_t p = data + i * size;
+        const int16_t left = int16_t(now ? Now16(p + lit) : Was16(p + lit));       // frames to live, or yes or no in the first byte
+        if (curved ? left <= 0 : left >> 8 == 0) return false;
+        for (const uint32_t k : {0, 4, 8, 0x10, 0x14, 0x18}) if ((now ? NowF(p + k) : WasF(p + k)) == 0) return false;
+        return true;
+    };
     const auto same = [&](uint32_t was, uint32_t now) { return std::memcmp(&g_before[At(data + was * size)], &g_now[At(data + now * size)], 12) == 0 && std::memcmp(&g_before[At(data + was * size + 0x10)], &g_now[At(data + now * size + 0x10)], 12) == 0; };
     uint32_t alive = 0, before = 0, added = 0;
     while (alive < n && live(alive, true)) ++alive;
@@ -523,7 +538,7 @@ void MoveBlock(uint32_t block) {
         return;
     }
     if (std::strncmp(file, "pppYmTracer.cpp", 0x24) == 0) { MoveRibbon(data, size / 0x28, 0x28, 0x20, true); return; }
-    if (std::strncmp(file, "pppYmTracer2.cpp", 0x24) == 0) { MoveRibbon(data, size / 0x30, 0x30, 0x20, false); return; }
+    if (std::strncmp(file, "pppYmTracer2.cpp", 0x24) == 0) { MoveRibbon(data, size / 0x28, 0x28, 0x20, false); return; }
     for (const char* plain : kPlainBlocks) if (std::strncmp(file, plain, 0x24) == 0) { MixFloats(data, size / 4); return; }
     if (std::strncmp(file, "pppMana2.cpp", 0x24) == 0 || std::strncmp(file, "pppYmMana.cpp", 0x24) == 0)          // water in the chalice
         if (size == 0xDC0 || size == 0x940 || size == 0x4C0) MixFloats(data, size / 4);
@@ -623,6 +638,7 @@ void MoveEverything(CpuContext* ctx, float part) {
     if (!g_cut) {                                     // a new shot opens with everybody in place
         MoveMap(ctx);
         MoveLights();
+        MoveShadowLight();
         MoveEffects();
         MoveCharacters(ctx);
     }
