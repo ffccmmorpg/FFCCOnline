@@ -96,6 +96,9 @@ the boss's rewards, which depend on everybody's score. Whoever creates a caravan
   PCs. Somebody who does nothing for 40 seconds lets the others go first, and a friend who has gone is skipped.
 - **Shared:** several players may choose the same prize, and nobody waits for another PC.
 
+One PC, the host's, decides for all enemies and bosses, and every friend is somebody they can go for. What a player does (moving,
+attacks, spells, menus, taking damage) happens on that player's own PC at once and is told to the others.
+
 In every area one game is the **host**, shown with a crown. That is the leader's game, unless a friend was there well before the
 leader. When the host leaves or drops out, a friend who is there takes over at once, with the monsters, the loot and the story as
 they are, and the new leader's game can store the world's progress. The host drives the caravan across the world map: the others

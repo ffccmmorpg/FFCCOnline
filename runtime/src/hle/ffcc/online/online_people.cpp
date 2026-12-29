@@ -9,6 +9,7 @@
 #include "online_scale.h"
 #include "online_skip.h"
 #include "online_share.h"
+#include "online_stand.h"
 #include "online_draw.h"
 
 #include "abi_bridge.h"
@@ -111,7 +112,7 @@ struct OurPoses {
 
 // ---- one other player's character
 struct Person {
-    std::string id, caravan;
+    std::string id, key, caravan;
     struct Sample { int64_t time; Actor actor; };
     std::deque<Sample> samples;
     double clock = 0;
@@ -141,6 +142,7 @@ std::string g_area;
 uint32_t Model(uint32_t handle) { return handle ? Mem::Read32(handle + 0x168) : 0; }
 void Delete(CpuContext* ctx, uint32_t& handle) { if (handle) Call(ctx, kHandleDelete, {std::exchange(handle, 0), 1}); }
 void Undress(CpuContext* ctx, Person& p) {
+    if (p.body) StandUndressed(ctx, p.key);
     Delete(ctx, p.shield); Delete(ctx, p.weapon); Delete(ctx, p.body);
     p.motions.clear(); p.motion.clear();
     p.model = -1; p.weaponNo = p.shieldNo = 0;
@@ -336,7 +338,7 @@ void Meet(const Scene& scene) {
     for (const Traveller& t : scene.others)
         for (const Actor& a : t.actors) {
             std::unique_ptr<Person>& p = g_people[t.id + "/" + std::to_string(a.slot)];
-            if (!p) { p = std::make_unique<Person>(); p->id = t.id; p->clock = double(t.time) - kBehind; }
+            if (!p) { p = std::make_unique<Person>(); p->id = t.id; p->key = t.id + "/" + std::to_string(a.slot); p->clock = double(t.time) - kBehind; }
             p->caravan = t.caravan;
             p->seen = scene.serial;
             if (!p->samples.empty() && t.time <= p->samples.back().time) continue;
@@ -392,6 +394,7 @@ bool IsTown(const std::string& scene) {
 }
 
 void PeopleGone(CpuContext* ctx) {
+    StandsGone(ctx);
     for (auto& [key, p] : g_people) Undress(ctx, *p);
     g_people.clear();
     g_area.clear();
@@ -502,6 +505,7 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
     OurPoses poses;
     bool busy = false;
     int count = 0;
+    std::vector<FriendBody> friends;
     for (auto it = g_people.begin(); it != g_people.end();) {
         Person& p = *it->second;
         if (p.seen != g_serial || ++count > kMostPeople) { Undress(ctx, p); it = g_people.erase(it); continue; }
@@ -515,8 +519,10 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
         poses.Room();
         if (p.body) Pose(ctx, p, a, lens, flags, shade, p.caravan != around.caravan && !IsTown(scene));
         g_poseBlocks = poses.block;
+        if (p.caravan == around.caravan) friends.push_back({p.key, a, p.clock, p.body, p.weapon, p.shield});
         ++it;
     }
+    StandsFrame(ctx, area, g_time, friends);
     *ctx = *registers;
 }
 

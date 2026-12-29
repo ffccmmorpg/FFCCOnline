@@ -1,6 +1,7 @@
 #include "online_share.h"
 
 #include "online_draw.h"
+#include "online_stand.h"
 #include "online_json.h"
 #include "online_monsters.h"
 #include "online_map.h"
@@ -30,12 +31,8 @@ extern "C" void func_80125650(CpuContext* ctx);   // CGItemObj::carry(player, ho
 extern "C" void func_8011A94C(CpuContext* ctx);   // CGPartyObj::gpmMove: what the moogle does
 extern "C" void func_8007BE74(CpuContext* ctx);   // CGObject::PutDropItem
 extern "C" void func_801259E4(CpuContext* ctx);   // CGItemObj::CreateFromScript(mode, flags, item, owner, angle, ccfs)
-extern "C" void func_8010CBC8(CpuContext* ctx);   // CGCharaObj::putParticleFromItem(item, step, slot, position)
-extern "C" void func_8006A1B0(CpuContext* ctx);   // CFlatRuntime2::SetParticleWorkParam(item, source)
-extern "C" void func_8010D700(CpuContext* ctx);   // CGCharaObj::onDamage(source, item, collider, kind, position)
 extern "C" void func_8010B9B8(CpuContext* ctx);   // CGCharaObj::combi2: finds spells cast together
 extern "C" void func_8009D69C(CpuContext* ctx);   // CMesMenu::onCalc: a message window
-extern "C" void func_800143A4(CpuContext* ctx);   // CGame::GetTargetCursor(player, Vec&, Vec&)
 
 namespace FfccOnline {
 namespace ShareCode {
@@ -216,7 +213,7 @@ void Follow(CpuContext* ctx, int key, Heavy& h) {
         return;
     }
     if (h.carrier != 0) {
-        if (!h.marked || !Mem::Read32(o + kOwner)) { Mem::Write32(o + kOwner, Player(0)); h.marked = true; }
+        if (!h.marked || !Mem::Read32(o + kOwner)) { const uint32_t theirs = Stand(h.keeper + "/" + std::to_string(h.slot)); Mem::Write32(o + kOwner, theirs ? theirs : Player(0)); h.marked = true; }
         float hand[3] = {h.x, h.y, h.z};
         if (h.carrier == 2) FriendHand(h.keeper, h.slot, hand);
         PutAt(o, hand[0], hand[1], hand[2]);
@@ -545,23 +542,17 @@ struct Aim {
 };
 struct Aims { int heard = 0; std::vector<Aim> list; };
 std::map<std::string, Aims> g_aims;
-struct Circle { uint32_t slot = 0; float at[3] = {}; bool wanted = false, joined = false, shown = false; };
-Circle g_circles[8];
-bool g_aimed = false, g_ghost = false, g_searching = false;
-constexpr int kFriendCircle = 16;
+bool g_aimed = false, g_searching = false;
 
-uint32_t Phantom(int i) { return Scratch() + 0x10000 + uint32_t(i) * 0x2000; }
-bool IsPhantom(uint32_t o) { return o >= Phantom(0) && o < Phantom(4); }
-void Copy(uint32_t to, uint32_t from, uint32_t size) { for (uint32_t i = 0; i < size; i += 4) Mem::Write32(to + i, Mem::Read32(from + i)); }
-// A stand-in for a friend's character, good enough for the game to compare spells.
-void MakePhantom(int i, const Aim& a, int age) {
-    const uint32_t o = Phantom(i), me = Player(0);
-    Copy(o, me, kPlayerSize); Copy(o + 0x1000, Mem::Read32(me + kWorkOf), kWorkSize);
-    Mem::Write32(o + kWorkOf, o + 0x1000);
+// A friend's character as it was when it aimed: the game compares it with ours and links them.
+uint32_t Ready(const std::string& key, const Aim& a) {
+    const uint32_t o = Stand(key);
+    if (!o) return 0;
     Mem::Write32(o + kStateNow, uint32_t(a.state)); Mem::Write32(o + kSub, 1); Mem::Write32(o + kSpell, uint32_t(a.item));
-    Mem::Write32(o + kReleased, a.released ? uint32_t(a.released + age) : 0); Mem::Write32(o + kAiming, uint32_t(a.charged));
-    for (const uint32_t at : {kAimAt, kAt}) { PutF(o + at, a.x); PutF(o + at + 4, a.y); PutF(o + at + 8, a.z); }
+    Mem::Write32(o + kReleased, uint32_t(a.released)); Mem::Write32(o + kAiming, uint32_t(a.charged));
+    PutF(o + kAimAt, a.x); PutF(o + kAimAt + 4, a.y); PutF(o + kAimAt + 8, a.z);
     Mem::Write32(o + kSword, 0xFFFFFFFFu); Mem::Write32(o + kLinks, 0);
+    return o;
 }
 
 // ---- casting together with friends on other PCs. Not the moment decides, as between players on one PC, but who came first:
@@ -639,7 +630,7 @@ bool Before(const Spot& a, const Spot& b) {
     return a.key < b.key;
 }
 
-void AimFrame(CpuContext* ctx) {
+void AimFrame(const Scene& around) {
     Json rows = Json::List();
     bool any = false;
     static std::string before;
@@ -658,37 +649,15 @@ void AimFrame(CpuContext* ctx) {
     if ((any && g_now % 2 == 0) || any != g_aimed || now != before) { g_out.Set("s", std::move(rows)); g_any = true; }
     g_aimed = any; before = now;
 
-    for (Circle& c : g_circles) c.wanted = false;
-    int n = 0;
-    for (auto it = g_aims.begin(); it != g_aims.end();) {
-        if (g_now - it->second.heard > 40) { it = g_aims.erase(it); continue; }
-        for (const Aim& a : it->second.list) if (a.charged && n < 8) { Circle& c = g_circles[n++]; c.wanted = true; c.joined = !a.lead.empty() || !a.with.empty(); c.at[0] = a.x; c.at[1] = a.y; c.at[2] = a.z; }
-        ++it;
+    for (auto it = g_aims.begin(); it != g_aims.end();) if (g_now - it->second.heard > 40) it = g_aims.erase(it); else ++it;
+    for (const Traveller& t : around.others) for (const Actor& who : t.actors) {
+        FriendAim aim;
+        const auto it = g_aims.find(t.id);
+        const Aim* found = nullptr;
+        if (it != g_aims.end()) for (const Aim& a : it->second.list) if (a.slot == who.slot) found = &a;
+        if (found) aim = {found->state, found->item, found->charged, found->released, found->x, found->y, found->z};
+        StandAim(AimKey(t.id, who.slot), found ? &aim : nullptr);
     }
-    for (int i = 0; i < 8; ++i) {
-        Circle& c = g_circles[i];
-        if ((!c.wanted || c.joined != c.shown) && c.slot) Call(ctx, 0x8006A148, {kFlat, std::exchange(c.slot, 0), 0});
-        if (!c.wanted || c.slot) continue;
-        c.slot = Call(ctx, 0x8006A178, {kFlat});
-        c.shown = c.joined;
-        if (int32_t(c.slot) <= 0) { c.slot = 0; continue; }
-        Call(ctx, 0x8006A350, {kFlat, uint32_t(0x47 + (c.joined ? 4 : 0) + 1 + i % 3) | 0x100, c.slot});
-        ctx->fpr[1].d = 0;
-        Call(ctx, 0x8006A2FC, {kFlat, Place(c.at[0], c.at[1], c.at[2])});
-        Call(ctx, 0x8006A1B0, {kFlat, uint32_t(kFriendCircle + i), 0});
-        Call(ctx, 0x8006A500, {kFlat});
-    }
-}
-
-// A friend's spell: seen here, and felt by our own players. Monsters are hit on the friend's PC only.
-void Cast(CpuContext* ctx, const std::vector<Json>& v) {
-    const uint32_t p = Player(0);
-    const int item = v.size() < 4 ? 0 : int(v[0].Int());
-    if (!p || item < 0x1F5 || item > 0x4FF || !Valid(Mem::Read32(kChalice))) return;
-    Note("a friend casts " + std::to_string(item));
-    g_ghost = true;
-    for (const uint32_t step : {2u, 3u}) Call(ctx, 0x8010CBC8, {p, uint32_t(item), step, 0, Place(Part(v[1]), Part(v[2]), Part(v[3]))});
-    g_ghost = false;
 }
 
 // Two PCs' players cast together. Whoever notices first tells the other what it has become.
@@ -701,13 +670,15 @@ void Combined(CpuContext* ctx, const std::string& from, const std::vector<Json>&
     if ((state != 2 && state != 6) || (sub != 1 && !both)) return;
     const int item = int(std::clamp<int64_t>(v[2].Int(), 0, 0x4FF));
     Aim a; a.slot = 0; a.state = state; a.item = item; a.x = Part(v[3]); a.y = Part(v[4]); a.z = Part(v[5]);
-    MakePhantom(0, a, 0);
+    uint32_t partner = 0;
+    for (int slot = 0; slot < 4 && !partner; ++slot) partner = Ready(AimKey(from, slot), a);
+    if (!partner) return;
     Mem::Write32(p + kSpell, uint32_t(item));
     PutF(p + kAimAt, a.x); PutF(p + kAimAt + 4, a.y); PutF(p + kAimAt + 8, a.z);
     Mem::Write32(p + kAiming, 0); Mem::Write32(p + kReleased, 0);
     Mem::Write32(p + kTogether, uint32_t(v[6].Int())); Mem::Write32(p + kSwordMode, uint32_t(v[7].Int()));
     if (state == 6) Mem::Write32(p + kSword, uint32_t(v[8].Int()));
-    Mem::Write32(p + kLinks, 1); Mem::Write32(p + kLink, Phantom(0));
+    Mem::Write32(p + kLinks, 1); Mem::Write32(p + kLink, partner);
     if (!both) { Call(ctx, 0x80127800, {p}); Call(ctx, 0x8011F9A8, {p}); }        // addSubStat, putComboParticle
     RT_LOG(RT_TAG_OS) << "online: cast together with a friend, spell " << item << std::endl;
 }
@@ -717,6 +688,7 @@ void LetCast(CpuContext* ctx, const std::vector<uint32_t>& who) {
     uint32_t saved[4];
     for (uint32_t i = 0; i < 4; ++i) { saved[i] = Mem::Read32(kParty + i * 4); Mem::Write32(kParty + i * 4, i < who.size() ? who[i] : 0); }
     g_searching = true;
+    OnlyOurs ours;
     func_8010B9B8(ctx);
     g_searching = false;
     for (uint32_t i = 0; i < 4; ++i) Mem::Write32(kParty + i * 4, saved[i]);
@@ -730,7 +702,6 @@ void Together(CpuContext* ctx, const std::vector<Spot>& spots, const Spot& lead)
     int longest = 0;
     for (uint32_t k = 0; k < free.size(); ++k) longest = std::max(longest, int(Mem::Read16(recipe.row + k * 6 + 2)));
     std::vector<uint32_t> cast;
-    int phantoms = 0;
     for (uint32_t k = 0; k < free.size(); ++k) {
         const int need = Mem::Read16(recipe.row + k * 6);
         const auto it = std::find_if(free.begin(), free.end(), [&](const Spot* s) { return s && std::find(order.begin(), order.end(), s) == order.end() && (s->item == need || (need == kSwordItem && s->sword)); });
@@ -738,7 +709,7 @@ void Together(CpuContext* ctx, const std::vector<Spot>& spots, const Spot& lead)
         const Spot& s = **it;
         order.push_back(&s);
         uint32_t o = s.object;
-        if (!o) { MakePhantom(phantoms, *s.aim, 0); o = Phantom(phantoms++); }
+        if (!o && !(o = Ready(s.key, *s.aim))) return;
         for (int c = 0; c < 3; ++c) PutF(o + kAimAt + uint32_t(c) * 4, lead.at[c]);
         Mem::Write32(o + kAiming, 1);
         Mem::Write32(o + kReleased, uint32_t(longest + 1 - int(Mem::Read16(recipe.row + k * 6 + 2))));       // as if everybody had let go just in time
@@ -780,7 +751,7 @@ void FlareUp(CpuContext* ctx, Flare& flare, uint32_t player, int spell, int star
     Call(ctx, 0x8006A500, {kFlat});
 }
 void Show(CpuContext* ctx, const std::vector<Spot>& spots) {
-    const auto sound = [&](uint32_t which, const float* at) { Call(ctx, 0x80127650, {Player(0), which, 0x32, 0x96, 0, Place(at[0], at[1], at[2])}); };
+    const auto sound = [&](uint32_t which, const float* at) { Quiet every; Call(ctx, 0x80127650, {Player(0), which, 0x32, 0x96, 0, Place(at[0], at[1], at[2])}); };
     for (const Spot& s : spots) {
         if (!s.lead.empty() || (s.with.empty() && !g_shown.count(s.key))) continue;
         Shown& shown = g_shown[s.key];
@@ -918,6 +889,7 @@ void ShareState(uint32_t object, int state) {
 
 void ShareKeyOf(CpuContext* ctx, uint32_t monster) { ShareCode::Script(ctx, monster, "send_intMonster_Logic", {99999, 0}); }
 
+bool StandsMoogle(uint32_t object) { return object && object == ShareCode::Moogle() && ShareCode::ChaliceFollows(); }
 uint32_t ScriptGlobal(int n) { return ShareCode::Global(n); }
 uint32_t ScriptVar(uint32_t object, int n) { return ShareCode::Var(object, n); }
 int ScriptClass(const char* className) { return ShareCode::ClassNumber(className); }
@@ -972,7 +944,6 @@ void ShareHear(CpuContext* ctx, const Told& told, const Scene& around) {
         }
     }
     for (const Json& row : m["y"].Items()) Combined(ctx, told.from, row.Items());
-    for (const Json& row : m["z"].Items()) Cast(ctx, row.Items());
     if (const std::vector<Json>& j = m["j"].Items(); !j.empty()) Leave(int(j[0].Int(-1)), told.from);
     if (const std::vector<Json>& q = m["q"].Items(); !q.empty() && told.from == g_leader) { g_answered = true; g_answer = int(q[0].Int()); }
 }
@@ -986,7 +957,7 @@ void ShareFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     HeavyFrame(ctx, around);
     LootFrame(around);
     const bool aimed = g_aimed;
-    AimFrame(ctx);
+    AimFrame(around);
     if (aimed && !g_aimed) g_out.Set("sx", true);
 
     // Contents and locks: when somebody arrives and whenever they change.
@@ -1221,7 +1192,7 @@ void ShareTest(CpuContext* ctx) {
             if (!(tied & 8)) { ctx->fpr[1].d = x; Call(ctx, 0x8006A1F8, {kFlat}); }
             ctx->fpr[1].d = 0; if (!(tied & 16)) Call(ctx, 0x8006A2FC, {kFlat, Place(GetF(p + kAt) + y, GetF(p + kAt + 4), GetF(p + kAt + 8) + z)});
             if (tied & 1) Call(ctx, 0x8006A1D0, {kFlat, p});
-            if (tied & 2) Call(ctx, 0x8006A1B0, {kFlat, uint32_t(kFriendCircle), 0});
+            if (tied & 2) Call(ctx, 0x8006A1B0, {kFlat, 0, 0});
             if (tied & 4) Call(ctx, 0x8006A1B0, {kFlat, 0x207, p});
             static int32_t made = -1;
             if (made >= 0) { const uint32_t m = 0x80275EE8u + 0x2A18 + uint32_t(made) * 0x158; RT_LOG(RT_TAG_OS) << "fx before: slot " << Mem::Read32(m + 0x100) << " time " << int32_t(Mem::Read32(m + 0x14)) << " frame " << Mem::Read32(m + 0x34) << " ended " << int(Mem::Read8(m + 0xE5)) << " finished " << int(Mem::Read8(m + 0xE6)) << " visible " << int(Mem::Read8(m + 0xE9)) << " hit " << int(Mem::Read8(m + 0xE8)) << std::endl; }
@@ -1255,7 +1226,6 @@ void ShareAlone(CpuContext* ctx) {
     for (auto& [key, h] : g_heavy) { Unmark(h); h.keeper.clear(); h.known = false; h.claim = 0; }
     const auto registers = std::make_unique<CpuContext>(*ctx);
     ctx->gpr[1] -= 0x100;
-    for (Circle& c : g_circles) { if (c.slot) Call(ctx, 0x8006A148, {kFlat, c.slot, 0}); c = Circle(); }
     for (Flare& f : g_flares) { if (f.slot) Call(ctx, 0x8006A148, {kFlat, f.slot, 0}); f = Flare(); }
     *ctx = *registers;
     g_aims.clear(); g_out = Json(); g_any = false;
@@ -1267,7 +1237,6 @@ void ShareGone() {
     g_shared = false;
     g_heavy.clear(); g_loot.clear(); g_takenEarly.clear(); g_winners.clear(); g_grabs.clear(); g_gone.clear(); g_missing.clear(); g_lootTo = 0; g_aims.clear(); g_shown.clear();
     for (Own& own : g_own) own = Own();
-    for (Circle& c : g_circles) c = Circle();
     for (Flare& f : g_flares) f = Flare();
     for (int& u : g_unlocking) u = 0;
     g_out = Json(); g_any = g_aimed = g_toldExit = g_moogleTold = false;
@@ -1338,40 +1307,13 @@ extern "C" void online_newitem_801259e4(CpuContext* ctx) {
 }
 REGISTER_NATIVE_FUNCTION_AS(0x801259E4, online_newitem_801259e4, "online_newitem_801259e4");
 
-extern "C" void online_itemfx_8010cbc8(CpuContext* ctx) {
-    using namespace ShareCode;
-    const uint32_t who = ctx->gpr[3], item = ctx->gpr[4], step = ctx->gpr[5];
-    if (g_shared && !g_ghost && step == 2 && item >= 0x1F5 && PlayerNumber(who) >= 0 && Mem::Read32(who + kStateNow) == 2)
-        Say("z", Row({int64_t(item), Hundred(GetF(who + kAimAt)), Hundred(GetF(who + kAimAt + 4)), Hundred(GetF(who + kAimAt + 8))}));
-    func_8010CBC8(ctx);
-}
-REGISTER_NATIVE_FUNCTION_AS(0x8010CBC8, online_itemfx_8010cbc8, "online_itemfx_8010cbc8");
-
-// A friend's spell needs a caster on this PC. The chalice never casts anything itself, so it stands in.
-extern "C" void online_fxsource_8006a1b0(CpuContext* ctx) {
-    using namespace ShareCode;
-    if (g_ghost) ctx->gpr[5] = Mem::Read32(kChalice);
-    func_8006A1B0(ctx);
-}
-REGISTER_NATIVE_FUNCTION_AS(0x8006A1B0, online_fxsource_8006a1b0, "online_fxsource_8006a1b0");
-
-extern "C" void online_damage_8010d700(CpuContext* ctx) {
-    using namespace ShareCode;
-    if (ctx->gpr[4] != 0 && ctx->gpr[4] == Mem::Read32(kChalice)) {
-        Note("a friend's spell " + std::to_string(ctx->gpr[5]) + " reaches player " + std::to_string(PlayerNumber(ctx->gpr[3])));
-        if (PlayerNumber(ctx->gpr[3]) < 0) return;
-        ctx->gpr[4] = ctx->gpr[3];
-    }
-    func_8010D700(ctx);
-}
-REGISTER_NATIVE_FUNCTION_AS(0x8010D700, online_damage_8010d700, "online_damage_8010d700");
-
 extern "C" void online_combi_8010b9b8(CpuContext* ctx) { ShareCode::Search(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x8010B9B8, online_combi_8010b9b8, "online_combi_8010b9b8");
 
 extern "C" void online_window_8009d69c(CpuContext* ctx) {
     using namespace ShareCode;
     const uint32_t window = ctx->gpr[3];
+    if (Mem::Read32(window + kWindowIndex) < 4) { StandCorner corner(Mem::Read32(window + kWindowIndex)); TalkWindow(ctx); return; }
     const bool ours = Mem::Read32(window + kWindowIndex) == kExitWindow && Mem::Read32(window + kWindowActive);
     if (!ours || g_leader.empty()) {
         const bool open = ours && Mem::Read32(window + kWindowState) == 1;
@@ -1397,13 +1339,5 @@ extern "C" void online_window_8009d69c(CpuContext* ctx) {
     Mem::Write32(window + kWindowButtons, buttons);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8009D69C, online_window_8009d69c, "online_window_8009d69c");
-
-extern "C" void online_cursor_800143a4(CpuContext* ctx) {
-    using namespace ShareCode;
-    const int which = int(ctx->gpr[4]) - kFriendCircle;
-    if (which < 0 || which >= 8) { func_800143A4(ctx); return; }
-    for (uint32_t i = 0; i < 3; ++i) { PutF(ctx->gpr[5] + i * 4, g_circles[which].at[i]); PutF(ctx->gpr[6] + i * 4, i == 1 ? 1.0f : 0.0f); }
-}
-REGISTER_NATIVE_FUNCTION_AS(0x800143A4, online_cursor_800143a4, "online_cursor_800143a4");
 
 #endif // RECOMP_PROJECT_FFCC

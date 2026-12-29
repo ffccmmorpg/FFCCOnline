@@ -6,6 +6,7 @@
 #include "online_map.h"
 #include "online_prizes.h"
 #include "online_share.h"
+#include "online_stand.h"
 #include "online_talk.h"
 
 #include "abi_bridge.h"
@@ -25,6 +26,7 @@
 
 #if defined(RECOMP_PROJECT_FFCC)
 
+extern "C" void func_801278DC(CpuContext* ctx);   // CGPrgObj::onFrame: a character's turn, thinking included
 extern "C" void func_8011A290(CpuContext* ctx);   // CGMonObj::onFramePreCalc: where a monster decides
 extern "C" void func_80127838(CpuContext* ctx);   // CGPrgObj::changeStat(state, subState, arg)
 extern "C" void func_8010F5BC(CpuContext* ctx);   // CGCharaObj::addHp(delta, source)
@@ -40,18 +42,16 @@ using Mem = ::Memory;
 constexpr uint32_t kGameAt = 0x8021EEC0u, kPartyAt = kGameAt + 0xC5B0, kMonstersAt = kGameAt + 0xC5D0;
 constexpr uint32_t kDungeonPart = kGameAt + 8 + 0x13CE, kSpawnBits = 0x80299F60u + 0x12F0;     // which dead monsters stay away
 constexpr uint32_t kUsualThinking = 0x80212A1Cu;                                               // funcsDefault; bosses have their own
-constexpr uint32_t kMoveVector = 0x8007DE04, kSetRepop = 0x80113960;
+constexpr uint32_t kMoveVector = 0x8007DE04, kSetRepop = 0x80113960, kOnDamaged = 0x801170E0;
 constexpr uint32_t kWork = 0x58, kPlace = 0x15C, kPlaceBefore = 0x168, kTurnNow = 0x1A8, kTurnTo = 0x1B4, kState = 0x520, kAim = 0x66C;
 constexpr uint32_t kDontThink = 0x6C1, kTarget = 0x6C4, kFuncs = 0x708, kPhase = 0x6D0, kDamaged = 9 * 12;
 constexpr uint32_t kWorkSlot = 0x8, kWorkKind = 0x10, kWorkMaxHp = 0x1A, kWorkHp = 0x1C, kWorkStatus = 0x3E;
 constexpr int kCount = 64;
 
 struct Monster {
-    std::string owner;              // empty: this PC
-    int64_t claim = 0;              // counts changes of owner; the higher one is right
     float x = 0, y = 0, z = 0, turn = 0;
     int hp = 0, maxHp = 0, phase = 0;
-    bool known = false;             // the owner has told where it is
+    bool known = false;             // the host has told where it is
     int hitAt = -1000, sentAt = -1000, movedAt = -1000;
     float sentX = 0, sentZ = 0;
 };
@@ -59,7 +59,7 @@ Monster g_monsters[kCount];
 int g_now = 0, g_entered = 0, g_endAt = -1000;
 bool g_shared = false;              // somebody of the caravan is here too
 bool g_replaying = false;           // what happens now was told by somebody else
-std::string g_where;
+std::string g_where, g_host;          // g_host: whose PC decides for all monsters here
 Json g_events = Json::List();
 size_t g_eventCount = 0;
 
@@ -93,7 +93,7 @@ void NoteHomes() {
     }
 }
 
-bool Follows(int slot) { return g_shared && !g_monsters[slot].owner.empty() && g_monsters[slot].known; }
+bool Follows(int slot) { return g_shared && !g_host.empty() && g_monsters[slot].known; }
 
 // What a monster's state means here (CGMonObj::onFrameStat).
 bool Wanders(int s) { return s == 0 || s == 3 || s == 0x10 || s == 0x11 || s == 0x1C || s == 0x1D || s == 0x1E || s == 0x21; }
@@ -118,8 +118,10 @@ void Break(CpuContext* ctx, uint32_t object) {
     Replaying r;
     GameCall(ctx, function, object);
 }
-void Hurt(CpuContext* ctx, uint32_t object, int amount) {
+// by: the friend who did it, when this PC decides what the monster makes of it.
+void Hurt(CpuContext* ctx, uint32_t object, int amount, uint32_t by = 0) {
     { Replaying r; GameCall(ctx, 0x8010F5BC, object, uint32_t(-amount), 0); }
+    if (by && Hp(object) > 0) { Everybody all; GameCall(ctx, kOnDamaged, object, by); return; }
     Break(ctx, object);
 }
 
@@ -145,25 +147,20 @@ void KeepDead(CpuContext* ctx, uint64_t theirs) {
     }
 }
 
-void Hear(CpuContext* ctx, const Told& t, const Scene& around) {
+void Hear(CpuContext* ctx, const Told& t) {
     const Json& m = *t.what;
-    for (const Json& row : m["o"].Items()) {
+    if (t.from == g_host) for (const Json& row : m["o"].Items()) {
         const std::vector<Json>& v = row.Items();
-        if (v.size() < 9) continue;
+        if (v.size() < 8) continue;
         const int slot = MonsterSlot(v[0].Int());
         const uint32_t object = slot >= 0 ? Object(slot) : 0;
-        if (!object || v[2].Int() != Kind(object)) continue;
+        if (!object || v[1].Int() != Kind(object)) continue;
         Monster& mon = g_monsters[slot];
-        const int64_t claim = v[1].Int();
-        if (claim < mon.claim) continue;
-        // Two took it at the same moment: the same one of them is right on every PC. Untouched monsters are the host's.
-        if (const std::string& has = mon.owner.empty() ? around.me : mon.owner; t.from != has && claim == mon.claim)
-            if (claim > 0 ? t.from > has : t.from != around.host) continue;
-        mon.owner = t.from; mon.claim = claim; mon.known = true;
-        if (std::hypot(float(v[3].Int()) / 100 - mon.x, float(v[5].Int()) / 100 - mon.z) > 0.5f) mon.movedAt = g_now;
-        mon.x = float(v[3].Int()) / 100; mon.y = float(v[4].Int()) / 100; mon.z = float(v[5].Int()) / 100; mon.turn = float(v[6].Int()) / 100;
-        mon.phase = v.size() > 9 ? int(v[9].Int()) : 0;
-        mon.hp = int(std::clamp<int64_t>(v[7].Int(), 0, 65535)); mon.maxHp = int(std::clamp<int64_t>(v[8].Int(), 1, 65535));
+        mon.known = true;
+        if (std::hypot(float(v[2].Int()) / 100 - mon.x, float(v[4].Int()) / 100 - mon.z) > 0.5f) mon.movedAt = g_now;
+        mon.x = float(v[2].Int()) / 100; mon.y = float(v[3].Int()) / 100; mon.z = float(v[4].Int()) / 100; mon.turn = float(v[5].Int()) / 100;
+        mon.phase = v.size() > 8 ? int(v[8].Int()) : 0;
+        mon.hp = int(std::clamp<int64_t>(v[6].Int(), 0, 65535)); mon.maxHp = int(std::clamp<int64_t>(v[7].Int(), 1, 65535));
     }
     for (const Json& row : m["e"].Items()) {
         const std::vector<Json>& v = row.Items();
@@ -172,61 +169,59 @@ void Hear(CpuContext* ctx, const Told& t, const Scene& around) {
         const uint32_t object = slot >= 0 ? Object(slot) : 0;
         if (!object || v[2].Int() != Kind(object) || Hp(object) == 0) continue;
         const int a = int(std::clamp<int64_t>(v[3].Int(), -65535, 65535));
-        if (what == kEventHit && a > 0) Hurt(ctx, object, a);
+        if (what == kEventHit && a > 0) Hurt(ctx, object, a, Follows(slot) || v.size() < 5 ? 0 : Stand(t.from + "/" + std::to_string(v[4].Int())));
         if (what == kEventDead) Hurt(ctx, object, Hp(object));
         if (what == kEventStatus && v.size() >= 5 && a >= 0 && a < 39) {
             Replaying r;
             GameCall(ctx, 0x801105D0, object, uint32_t(a), uint32_t(std::clamp<int64_t>(v[4].Int(), 0, 65535)));
         }
         if (what == kEventState && v.size() >= 9) {
-            const bool theirs = g_monsters[slot].owner == t.from;
+            const bool theirs = g_host == t.from;
             if (!Usual(object) && (!theirs || (a == 0 && Mem::Read32(object + kState) == 0))) continue;
             if (Usual(object) && !(Reacts(a) || (theirs && (Attacks(a) || Appears(a))))) continue;
-            Mem::Write32(object + kTarget, 0xFFFFFFFFu);
-            for (uint32_t i = 0; i < 3; ++i) PutF(object + kAim + i * 4, float(v[6 + i].Int()) / 100);
+            if (theirs) Mem::Write32(object + kTarget, 0xFFFFFFFFu);
+            if (theirs) for (uint32_t i = 0; i < 3; ++i) PutF(object + kAim + i * 4, float(v[6 + i].Int()) / 100);
             ChangeState(ctx, object, a, int(std::clamp<int64_t>(v[4].Int(), 0, 8)), int(std::clamp<int64_t>(v[5].Int(), 0, 255)));
         }
     }
     if (const uint64_t dead = Slots(m["d"])) KeepDead(ctx, dead);
 }
 
-float Distance(const Actor& a, uint32_t object) { return std::hypot(a.x - GetF(object + kPlace), a.z - GetF(object + kPlace + 8)); }
-
-void Decide(CpuContext* ctx, const Scene& around) {
-    std::vector<Actor> mine;
-    for (uint32_t i = 0; i < 4; ++i) {
-        const uint32_t o = Mem::Read32(kPartyAt + i * 4);
-        if (!Valid(o) || !Valid(Mem::Read32(o + kWork)) || Mem::Read16(Mem::Read32(o + kWork) + kWorkHp) == 0) continue;
-        Actor a; a.x = GetF(o + kPlace); a.z = GetF(o + kPlace + 8);
-        mine.push_back(a);
+// One PC decides for all monsters: the host's, or while nothing is heard from it the first of the others.
+void ChooseHost(const Scene& around) {
+    struct Heard { int64_t time = 0; int at = 0; };
+    static std::map<std::string, Heard> heard;
+    std::string best = around.me, host = around.host;
+    for (const Traveller& t : around.others) {
+        if (t.caravan != around.caravan) continue;
+        Heard& h = heard[t.id];
+        if (h.time != t.time || h.at > g_now) h = {t.time, g_now};
+        const bool silent = g_now - h.at > 75;
+        if (silent && t.id == host) host.clear();
+        if (!silent && t.id < best) best = t.id;
     }
+    if (host.empty()) host = best;
+    const std::string now = host == around.me ? "" : host;
+    static bool chosen = false;
+    if (now == g_host && chosen) return;
+    chosen = true;
+    RT_LOG(RT_TAG_OS) << "online: monsters are run by " << (now.empty() ? "this PC" : now) << std::endl;
+    g_host = now;
+    for (Monster& m : g_monsters) { m.known = false; m.sentAt = -1000; }
+}
+
+void Tells() {
     Json rows = Json::List();
     size_t count = 0;
-    for (int slot = 0; slot < kCount; ++slot) {
+    if (g_host.empty()) for (int slot = 0; slot < kCount; ++slot) {
         const uint32_t object = Object(slot);
         if (!object || Hp(object) == 0) continue;
         Monster& mon = g_monsters[slot];
-        float me = 1e6f, best = 1e6f, owner = 1e6f;
-        bool ownerHere = mon.owner.empty();
-        std::string nearest;
-        for (const Actor& a : mine) me = std::min(me, Distance(a, object));
-        for (const Traveller& t : around.others) {
-            if (t.caravan != around.caravan) continue;
-            float d = 1e6f;
-            for (const Actor& a : t.actors) if (a.hp > 0) d = std::min(d, Distance(a, object));
-            if (d < best || (d == best && t.id < nearest)) { best = d; nearest = t.id; }
-            if (t.id == mon.owner) { ownerHere = true; owner = d; }
-        }
-        const int state = int32_t(Mem::Read32(object + kState));
-        const bool take = !ownerHere ? me < best || (me == best && around.me < nearest)
-                                     : Usual(object) && !mon.owner.empty() && mon.known && Wanders(state) && me < best && me < owner * 0.6f && me < 200;
-        if (take) { mon.owner.clear(); ++mon.claim; mon.known = false; mon.sentAt = -1000; }
-        if (!mon.owner.empty()) continue;
         const float x = GetF(object + kPlace), z = GetF(object + kPlace + 8);
         const bool moved = std::hypot(x - mon.sentX, z - mon.sentZ) > 0.5f;
         if (g_now - mon.sentAt < (moved ? 2 : 20)) continue;
         mon.sentAt = g_now; mon.sentX = x; mon.sentZ = z;
-        rows.Add(Row({MonsterName(slot), mon.claim, Kind(object), Hundred(x), Hundred(GetF(object + kPlace + 4)), Hundred(z), Hundred(GetF(object + kTurnNow)),
+        rows.Add(Row({MonsterName(slot), Kind(object), Hundred(x), Hundred(GetF(object + kPlace + 4)), Hundred(z), Hundred(GetF(object + kTurnNow)),
                       Hp(object), Mem::Read16(Work(object) + kWorkMaxHp), Mem::Read32(object + kPhase)}));
         ++count;
     }
@@ -245,7 +240,7 @@ void Decide(CpuContext* ctx, const Scene& around) {
     Tell(m);
 }
 
-// The copy of a monster somebody else decides for: after its own frame's preparations, go where the owner has it.
+// The copy of a monster on every other PC than the host's: after its own frame's preparations, go where the host has it.
 void Follow(CpuContext* ctx, uint32_t object, Monster& mon) {
     if (Hp(object) == 0) return;
     Mem::Write32(object + kTarget, 0xFFFFFFFFu);
@@ -324,7 +319,7 @@ void MonstersGone() {
     g_shared = false;
     g_events = Json::List();
     g_eventCount = 0;
-    g_where.clear();
+    g_where.clear(); g_host.clear();
     LevelGone();
     ShareGone();
     PrizesGone();
@@ -338,7 +333,7 @@ void MonstersFrame(CpuContext* ctx, const Scene& around, const std::string& area
     const bool company = around.area == area &&
         std::any_of(around.others.begin(), around.others.end(), [&](const Traveller& t) { return t.caravan == around.caravan; });
     if (!company) {
-        if (g_shared) { for (Monster& m : g_monsters) { m.owner.clear(); m.known = false; m.claim = 0; } g_shared = false; }
+        if (g_shared) { for (Monster& m : g_monsters) m.known = false; g_host.clear(); g_shared = false; }
         ShareAlone(ctx);
         LevelGone();
         g_events = Json::List(); g_eventCount = 0;
@@ -348,18 +343,20 @@ void MonstersFrame(CpuContext* ctx, const Scene& around, const std::string& area
     g_shared = true;
     const auto registers = std::make_unique<CpuContext>(*ctx);
     ctx->gpr[1] -= 0x400;
-    for (const Told& t : TakeTold()) if ((*t.what)["a"].Text() == g_where) { Hear(ctx, t, around); ShareHear(ctx, t, around); TalkHear(ctx, t); MapHear(ctx, t, around); LevelHear(ctx, t); PrizesHear(t, around); }
+    ChooseHost(around);
+    for (const Told& t : TakeTold()) if ((*t.what)["a"].Text() == g_where) { StandsHear(ctx, t); Hear(ctx, t); ShareHear(ctx, t, around); TalkHear(ctx, t); MapHear(ctx, t, around); LevelHear(ctx, t); PrizesHear(t, around); }
     ShareFrame(ctx, around, area);
     LevelFrame(ctx, around, area);
     PrizesFrame(ctx, around, area);
-    Decide(ctx, around);
+    Tells();
     static const bool log = std::getenv("WIICOMPILED_ONLINE_LOG") != nullptr;
     if (log && g_now % 12 == 0)
         for (int i = 0; i < kCount; ++i) if (const uint32_t o = Object(i); o && (GetF(o + kPlace) != 0 || GetF(o + kPlace + 8) != 0)) {
             const Monster& m = g_monsters[i];
             RT_LOG(RT_TAG_OS) << "mon " << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()
-                              << " " << i << " " << (m.owner.empty() ? around.me : m.owner) << " " << m.claim << " " << GetF(o + kPlace) << " " << GetF(o + kPlace + 8)
-                              << " hp " << Hp(o) << " st " << int32_t(Mem::Read32(o + kState)) << " phase " << Mem::Read32(o + kPhase) << std::endl;
+                              << " " << i << " " << (g_host.empty() ? around.me : g_host) << " " << int32_t(Mem::Read32(o + kTarget)) << " " << GetF(o + kPlace) << " " << GetF(o + kPlace + 8)
+                              << " hp " << Hp(o) << " st " << int32_t(Mem::Read32(o + kState)) << " phase " << Mem::Read32(o + kPhase) << std::hex << " shown " << Mem::Read32(o + 0x60) << " node " << Mem::Read32(o + 0x98) << " still " << int(Mem::Read8(o + 0x6B9)) << int(Mem::Read8(o + kDontThink)) << " bits " << Mem::Read32(o + 0x63C) << std::dec
+                              << " frame " << Mem::Read32(o + 0x528) << " far " << int(GetF(o + 0x5D0)) << " " << int(GetF(o + 0x5D4)) << " " << int(GetF(o + 0x5D8)) << std::endl;
         }
     *ctx = *registers;
 }
@@ -367,6 +364,18 @@ void MonstersFrame(CpuContext* ctx, const Scene& around, const std::string& area
 } // namespace FfccOnline
 
 using namespace FfccOnline;
+
+// Enemies on the host's PC think and act with every friend among the players; elsewhere they only follow.
+extern "C" void online_monframe_801278dc(CpuContext* ctx) {
+    using namespace MonsterCode;
+    const int slot = g_shared ? SlotOf(ctx->gpr[3]) : -1;
+    if (slot < 0 || Follows(slot)) { func_801278DC(ctx); return; }
+    const uint32_t object = ctx->gpr[3];
+    Everybody all;
+    if (const int32_t target = int32_t(Mem::Read32(object + kTarget)); target >= 0 && (target > 3 || !Mem::Read32(kPartyAt + uint32_t(target) * 4))) Mem::Write32(object + kTarget, 0xFFFFFFFFu);
+    func_801278DC(ctx);
+}
+REGISTER_NATIVE_FUNCTION_AS(0x801278DC, online_monframe_801278dc, "online_monframe_801278dc");
 
 extern "C" void online_monthink_8011a290(CpuContext* ctx) {
     using namespace MonsterCode;
@@ -393,8 +402,8 @@ extern "C" void online_changestat_80127838(CpuContext* ctx) {
     if (slot >= 0 && state == 9) Event(Row({kEventDead, MonsterName(slot), Kind(object), 0}));
     if (slot >= 0 && (Usual(object) ? Reacts(state) || (!Follows(slot) && (Attacks(state) || Appears(state))) : !Follows(slot) && state != 9)) {
         const int32_t target = int32_t(Mem::Read32(object + kTarget));
-        const uint32_t aim = target >= 0 && target < 4 ? Mem::Read32(kPartyAt + uint32_t(target) * 4) : 0;
-        const uint32_t at = Valid(aim) ? aim + kPlace : object + kPlace;
+        const uint32_t friends = target > 0 ? StandAt(target) : 0, aim = friends ? friends : target >= 0 && target < 4 ? Mem::Read32(kPartyAt + uint32_t(target) * 4) : 0;
+        const uint32_t at = friends || Valid(aim) ? aim + kPlace : object + kPlace;
         Event(Row({kEventState, MonsterName(slot), Kind(object), state, sub, arg, Hundred(GetF(at)), Hundred(GetF(at + 4)), Hundred(GetF(at + 8))}));
     }
     func_80127838(ctx);
@@ -409,7 +418,7 @@ extern "C" void online_addhp_8010f5bc(CpuContext* ctx) {
     const int slot = g_shared && !g_replaying && delta < 0 && source ? SlotOf(object) : -1;
     if (slot >= 0) {
         for (uint32_t i = 0; i < 4; ++i) if (Mem::Read32(kPartyAt + i * 4) == source) {
-            Event(Row({kEventHit, MonsterName(slot), Kind(object), -delta}));
+            Event(Row({kEventHit, MonsterName(slot), Kind(object), -delta, int64_t(i)}));
             g_monsters[slot].hitAt = g_now;
             break;
         }

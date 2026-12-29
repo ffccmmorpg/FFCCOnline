@@ -22,7 +22,10 @@ Working:
   Fire: Slow; Fire then Life: Holy), and where a recipe has two versions, a friend letting go before the starter gives the one
   for casting one after the other (Fira or Firaga). Everybody taking part flares up in the look of the new spell whenever it
   changes. B backs out. Between players on one PC, with no friend around, the game's own timing counts.
-- Caravans online, with several players on each PC.
+- Caravans online, with several players on each PC. Friends are players like those on this PC: enemies choose among everybody,
+  charging, target circles, spells, attacks and sounds are seen and heard by all, and each friend has a corner of the screen with
+  face, name, hearts and chosen command. No controller here reaches a friend; everybody's own PC moves them, runs their menus and
+  decides what hits them, without waiting for the host.
 - Two extra players on one keyboard when only two gamepads are present.
 
 Known limits:

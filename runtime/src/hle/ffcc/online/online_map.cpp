@@ -7,6 +7,7 @@
 #include "online_people.h"
 #include "online_prizes.h"
 #include "online_share.h"
+#include "online_stand.h"
 
 #include "abi_bridge.h"
 #include "hle_stubs.h"
@@ -303,6 +304,9 @@ void MapDraw(CpuContext* ctx) {
     } else if (g_crown == g_me && (Mem::Read32(kShown) & 1)) {
         Painter p(ctx);
         p.Crown(30, 8, 22, 1);
+    } else if (const int corner = CornerOf(g_crown); corner > 0 && (Mem::Read32(kShown) & 1)) {
+        Painter p(ctx);
+        p.Crown(corner & 1 ? 610 : 30, corner & 2 ? 360 : 8, 22, 1);
     }
 }
 

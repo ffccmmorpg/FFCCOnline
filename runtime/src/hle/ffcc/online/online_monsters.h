@@ -1,7 +1,8 @@
 // Monsters shared by the members of a caravan.
 //
-// Every PC runs the whole dungeon, but only one decides what a monster does: the one whose player is closest to it.
-// The others let their copy of the monster follow. Hits count at once on the PC of whoever lands them and are passed
+// Every PC runs the whole dungeon, but only the host's decides what a monster does. There every friend stands among the
+// players (online_stand.h), so enemies go for whoever they would go for if all sat at one PC. The other PCs let their
+// copy of the monster follow; if the host falls silent, another PC takes over at once. Hits count at once on the PC of whoever lands them and are passed
 // on, so nobody waits for the network to hit, to dodge or to get hurt. Loot falls for everyone.
 #pragma once
 #include "online_client.h"
