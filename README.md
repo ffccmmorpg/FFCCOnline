@@ -1,7 +1,7 @@
 # Final Fantasy Crystal Chronicles for PC
 
 An unofficial fan project that runs the GameCube game natively on Windows, made for playing it together: one to four players on
-one screen, and caravans that travel together online. No Game Boy Advances, no link cables, no emulator.
+one screen, and caravans that travel together online. It can also use the upgraded textures of the mobile version. No Game Boy Advances, no link cables, no emulator.
 
 **You need your own dumped disc of the European version.** Nothing from the game is in this repository or in the setup.
 
@@ -20,6 +20,17 @@ the screen, where the original needed a Game Boy Advance for everybody.
 - **The caravan is yours.** Every member keeps a copy of its progress, so anybody can open it again.
 
 In the game, choose **Multiplayer**, then **Online**. A server comes with the setup, and you can [run your own](server/README.md).
+
+## Upgraded textures from the mobile version
+
+If you own the Android remaster, give the setup its `.obb` file and the game uses the remaster's scenery textures:
+
+- **Sharper scenery**, most of all in River Belle Path. In many other levels the remaster kept the original size.
+- **Seasons:** eight levels get the remaster's repainted look when your caravan returns in a later year, such as an autumn River Belle
+  Path or a snowed-in Veo Lu Sluice.
+
+It is optional, and **F10 > Graphics > "Sharper textures"** switches it on and off. The textures are made on your PC from your own file;
+none are included here.
 
 ## Setup
 
@@ -58,7 +69,7 @@ the controls, **F10** the settings, **Start** or **Y** opens your own menu. More
 
 **Resolution**
 - 2x, 4x and more, with shadows and heat haze to match, and blurs that stay as soft as they were meant to be.
-- Sharper textures, and another season on later visits to some levels, from your own copy of the remaster.
+- Sharper and seasonal textures from the [mobile version](#upgraded-textures-from-the-mobile-version).
 
 **Framerate**
 - Smooth motion up to 240 Hz. It replaces WiiCompiled's experimental interpolation: the game itself draws each extra picture, with
