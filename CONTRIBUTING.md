@@ -41,7 +41,7 @@ That's ok, but rules apply:
 
 ## Bug reports
 
-See the FAQ in the [README](README.md)
+Say what you did and what happened, and add the log. For WiiCompiled itself see its [FAQ](docs/wiicompiled.md#faq).
 
 ## A note on related projects
 
