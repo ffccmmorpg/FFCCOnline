@@ -5,6 +5,9 @@ of each. The caravans themselves are kept on the players' own PCs. It needs Pyth
 
     python3 caravan_server.py --name "Moonbase"
 
+The game comes with one server in its list, Moonbase. It may be switched off at any time, so for anything you want to count on, run
+your own. Caravans and characters move along by themselves: they are on the players' PCs.
+
 Players then choose **Multiplayer > Online > Add a server** and type the machine's address (`play.example.org`, or
 `play.example.org:27440` if you changed the port). Open **TCP port 27440** in the firewall or router.
 
@@ -54,23 +57,30 @@ A game reports a completed level itself. Games from before that was added are on
 ## What is stored where
 
 - **Player's PC**, in `UserData/online`: the server list, characters with their items and letters, and a copy of every caravan
-  this player has travelled with (`caravans`): name, crest, password check, the rule
-  for prizes, members and the world's progress. Characters
-  can join any caravan on any server.
+  this player has travelled with (`caravans`): name, crest, password check, the rule for prizes, the number of players, members
+  and the world's progress. Characters can join any caravan on any server.
 - **Server:** no caravans on disk. With the admin's page it keeps the log (names, IP addresses and what happened), the statistics, the bans and a
   hash of the password; without it, nothing. It holds a caravan in memory while somebody is with it, and ten minutes longer.
 
 Any member can open the caravan with their copy and play, alone too; it is in the list while somebody is with it. When the
-leader's game is saved, every traveller's PC gets the new version. Whoever was away gets it the next time they meet the caravan.
+host's game is saved, every traveller's PC gets the new version. Whoever was away gets it the next time they meet the caravan.
 
-If a caravan was played separately on two PCs, neither version continues the other. Whoever comes second is then asked which one
-everybody should go on with, unless friends are already travelling with theirs. The other version is put into `caravans/backup`.
-To go back to it, close the game and copy that file over `caravans/<the caravan's id>.json`.
+**The host's progress counts.** Whoever comes to the caravan first is its host, and everybody plays the version on that player's PC.
+Nobody else can bring in another one. To play the version of a certain friend, let that friend be the first in the camp.
+
+If a caravan was played separately on two PCs, whoever joins with a version that the host's does not continue is told so in the
+camp. Their own becomes a backup in `caravans/backup` when they set out. To go back to it, close the game and copy that file over
+`caravans/<the caravan's id>.json`.
 
 ## Playing together
 
-Several players can travel with one caravan at the same time. The first to set out **leads**: the world's progress is stored
-from their game. Everybody's own character is saved on their own PC only.
+Several players can travel with one caravan at the same time. The caravan's **host**, marked with a crown in the camp, sets out
+first, and the others can follow at any time. The world's progress is stored from the host's game. Everybody's own character is
+saved on their own PC only.
+
+When the host leaves or loses the connection, the next one becomes the host, with the progress as it is: a friend who is travelling,
+or else whoever has been in the camp the longest. A host who only lost the connection is the host again on coming back, unless
+friends are travelling by then.
 
 The server only passes on what the games tell it; it does not run the game itself. About twelve times a second each game sends
 where its characters are and what they do, and hears about everyone else in the same area:
@@ -108,9 +118,9 @@ the boss's rewards, which depend on everybody's score. Whoever creates a caravan
 One PC, the host's, decides for all enemies and bosses, and every friend is somebody they can go for. What a player does (moving,
 attacks, spells, menus, taking damage) happens on that player's own PC at once and is told to the others.
 
-In every area one game is the **host**, shown with a crown. That is the leader's game, unless a friend was there well before the
-leader. When the host leaves or drops out, a friend who is there takes over at once, with the monsters, the loot and the story as
-they are, and the new leader's game can store the world's progress. The host drives the caravan across the world map: the others
+In every area one game decides for all, and its player has the crown there. That is the host's game, unless a friend was there well
+before the host. When that player leaves or drops out, a friend who is there takes over at once, with the monsters, the loot and the
+story as they are. The host drives the caravan across the world map: the others
 ride along, into towns, dungeons and meetings on the road.
 
 A caravan has one chalice (and one moogle), one set of treasure and one boss: whoever touched a thing last decides where it is,

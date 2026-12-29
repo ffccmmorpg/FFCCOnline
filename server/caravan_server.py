@@ -17,6 +17,9 @@ that it has it by answering a one-time challenge (join); members have the key in
 A caravan's real id is a secret of its members. Others know it by its "door", a hash of the id, so that nobody can
 open somebody else's caravan with a made-up copy.
 
+Whoever comes to a caravan first is its host: the caravan goes on with the progress in their copy, they set out first, and
+only their saves count. When the host leaves, the next one takes over with the progress as it is.
+
 Every save has a random "stamp", and a copy lists the stamps of the saves before it. A save is taken in when it
 continues the one the caravan is at; everybody in the caravan then gets the new copy.
 
@@ -29,10 +32,11 @@ PROTO = 2
 MAX_LINE = 256 * 1024
 MAX_SAVE = 64 * 1024
 MAX_MEMBERS = 64
+PROGRESS = ("stamp", "history", "data", "year", "played")
 MAX_HISTORY = 1000       # stamps of earlier saves in a copy
 HOLD = 600               # seconds a caravan stays here after its last member has gone
 IDLE_SECONDS = 25          # clients ping every 8 s; a silent one must not keep the monsters frozen for its friends
-BUILD = "9"
+BUILD = "10"
 TICK = 0.08
 MAX_AT = 2048             # bytes of one "at"
 HOST_GRACE = 15           # seconds: a leader who comes later than this does not take over an area
@@ -42,6 +46,8 @@ GOODBYE = 5               # seconds a closing connection has to take in what is 
 PARTY = 4                 # players in one caravan at a time, as in the original; whoever creates it may choose fewer
 CHOOSING = 600            # seconds a place is kept for somebody who is choosing a character before joining
 GRANT = 15                # the same for one more player on a PC, until that PC says that they are there
+LOST = ("lost the connection", "stopped answering and was taken out", "was replaced by a newer connection",
+        "quit the game")      # a broken line often looks like the last
 RETURN = 45               # and for a traveller whose connection was lost
 CROWD = 16                # characters who see each other in one place; more are split into groups
 PER_HOST = 16             # connections from one address, so that nobody can take every place
@@ -228,6 +234,7 @@ class Client:
         self.over = False                # more play there than the caravan has room for (games before build 9 do not ask)
         self.grant = (0, 0.0)            # places asked for, until when
         self.wants = None                # (door, since when): chooses a character for that caravan
+        self.brought = (None, {})        # door and progress of the copy that this player opened a caravan with
         self.level = 0                   # for how many the level was filled with monsters
         self.came = self.joined = time.time()
         self.place = ""                  # the last scene; kept while the next one loads
@@ -270,7 +277,9 @@ class Server:
         self.caravans = {}       # door -> its copy
         self.empty = {}          # door -> since when nobody is with it
         self.clients = set()
-        self.travelling = {}     # door -> [Client]; the first one leads and stores the world's progress
+        self.travelling = {}     # door -> [Client]; the host first
+        self.heads = {}          # door -> uid of its host
+        self.dropped = {}        # door -> uid of a host who lost the connection, and is it again if nobody has set out since
         self.kept = {}           # door -> {uid: (places, until when, host)}: travellers who lost their connection
         self.failures = {}       # host -> [times of wrong passwords]
         self.created = {}        # host -> [times of opened caravans]
@@ -356,6 +365,10 @@ class Server:
     def online(self, cid):
         return [c for c in self.clients if c.caravan == cid]
 
+    def head(self, cid):
+        """The caravan's host; None: nobody is with it."""
+        return next((c for c in self.online(cid) if c.uid == self.heads.get(cid)), None)
+
     def choosing(self, cid, but=None):
         return sum(1 for c in self.clients if c is not but and c.wants and c.wants[0] == cid)
 
@@ -399,11 +412,11 @@ class Server:
                 self.announce(cid)
 
     def summary(self, cid):
-        copy, out = self.caravan(cid), self.travelling.get(cid, [])
+        copy, out, head = self.caravan(cid), self.travelling.get(cid, []), self.head(cid)
         return {"id": cid, "name": copy["name"], "crest": copy["crest"], "prizes": copy["prizes"], "locked": bool(copy["key"]),
                 "players": self.taken(cid), "limit": copy["limit"], "choosing": self.choosing(cid),
                 "online": len(self.online(cid)), "members": len(copy["members"]), "year": copy["year"],
-                "played": copy["played"], "out": out[0].name if out else "", "party": len(out),
+                "played": copy["played"], "head": head.name if head else "", "out": out[0].name if out else "", "party": len(out),
                 "where": next((c.area.split("/")[0] for c in out if c.area and not on_map(c.area)), "")}
 
     def members(self, cid):
@@ -411,7 +424,7 @@ class Server:
         out = {c.uid for c in self.travelling.get(cid, [])}
         players = {c.uid: (c.players, c.mates, c.ready) for c in self.online(cid)}
         return [{"name": m["name"], "tribe": m["tribe"], "gender": m["gender"], "look": m["look"], "trade": m["trade"],
-                 "online": m["uid"] in here, "out": m["uid"] in out, **dict(zip(("n", "mates", "b"), players.get(m["uid"], (1, [], 0))))}
+                 "online": m["uid"] in here, "out": m["uid"] in out, "head": m["uid"] in here and m["uid"] == self.heads.get(cid), **dict(zip(("n", "mates", "b"), players.get(m["uid"], (1, [], 0))))}
                 for m in sorted(self.caravan(cid)["members"], key=lambda m: (m["uid"] not in here, -m["seen"]))]
 
     def new_progress(self, cid, got, client):
@@ -449,11 +462,19 @@ class Server:
             return
         out = self.travelling.get(cid, [])
         if client in out:
-            if gone in ("lost the connection", "stopped answering and was taken out", "quit the game"):      # a broken line often looks like the last
+            if gone in LOST:
                 self.kept.setdefault(cid, {})[client.uid] = (client.places(), time.monotonic() + RETURN, client.host)
             out.remove(client)
             if not out:
                 del self.travelling[cid]
+        if self.heads.get(cid) == client.uid:
+            rest = self.travelling.get(cid) or sorted(self.online(cid), key=lambda c: c.joined)
+            self.heads.pop(cid)
+            self.dropped.pop(cid, None)
+            if rest:
+                self.heads[cid] = rest[0].uid
+                if gone in LOST:
+                    self.dropped[cid] = client.uid
         for m in self.caravans[cid]["members"]:
             if m["uid"] == client.uid:
                 m["seen"] = int(time.time())
@@ -502,6 +523,7 @@ class Server:
             self.caravans[cid] = copy
             self.empty[cid] = time.monotonic()
             self.record("caravan", "opened the caravan", client, cid)
+        client.brought = cid, {k: copy[k] for k in PROGRESS}
         return {"id": cid}
 
     def let_in(self, client, copy, cid, proof, who=""):
@@ -569,6 +591,14 @@ class Server:
         if known is None:
             copy["members"].append(known := {})
         known.update(who, seen=int(time.time()))
+        door, brought = client.brought
+        client.brought = None, {}
+        if not self.online(cid):
+            self.heads[cid] = who["uid"]
+            if door == cid:                                   # what is remembered here may be somebody else's
+                copy.update(brought)
+        elif self.dropped.get(cid) == who["uid"] and not self.travelling.get(cid):
+            self.heads[cid] = self.dropped.pop(cid)
         client.caravan, client.uid, client.name = cid, who["uid"], who["name"]
         client.joined = time.time()
         client.players = client.size = players
@@ -593,35 +623,31 @@ class Server:
         if client not in out:
             if client.over:
                 raise Refused(f"This caravan is for {self.caravans[cid]['limit']} players, and there are more now.")
+            if not out and self.heads[cid] != client.uid:
+                raise Refused(f"{self.head(cid).name} is the host and sets out first.")
             out.append(client)
+            if self.heads[cid] == client.uid:
+                self.dropped.pop(cid, None)
             self.record("area", "set out", client)
         self.announce(cid)
         return {"leads": out[0] is client, "copy": self.caravan(cid)}
 
     def op_replace(self, client, m):
-        """A member's copy in place of the one the caravan was opened with; the member has decided that."""
-        cid = self.need_joined(client)
-        copy = clean(m.get("copy"))
-        if door_of(copy["id"]) != cid:
-            raise Refused("That is another caravan.")
-        out = [c for c in self.travelling.get(cid, []) if c is not client]
-        if out:
-            raise Refused(f"{out[0].name} is travelling with the caravan right now.")
-        self.new_progress(cid, {k: copy[k] for k in ("stamp", "history", "data", "year", "played")}, client)
-        self.record("save", f"brought another version of the caravan (year {copy['year']})", client)
-        return {}
+        """Games before build 10 could bring their own version while everybody was in camp."""
+        self.need_joined(client)
+        raise Refused("The caravan goes on with the host's progress. To play yours, open the caravan first.")
 
     def op_save(self, client, m):
         cid = self.need_joined(client)
         copy = self.caravan(cid)
         out = self.travelling.setdefault(cid, [])
-        if client not in out:
+        if client not in out and (out or self.heads[cid] == client.uid):
             out.append(client)             # a save after a dropped connection
-        if out[0] is not client:           # one world, one keeper: the others' characters are safe on their own PCs
-            return {"kept": False, "leader": out[0].name}
+        if self.heads[cid] != client.uid:           # one world, one keeper: the others' characters are safe on their own PCs
+            return {"kept": False, "leader": self.head(cid).name}
         got = progress(m)
         if copy["stamp"] and copy["stamp"] != got["stamp"] and copy["stamp"] not in got["history"]:
-            raise Refused("The caravan moved on without you. Your version is kept on this PC, and you can choose next time.")
+            raise Refused("The caravan moved on without you. Your version is kept on this PC; to play it, open the caravan first.")
         self.new_progress(cid, got, client)
         self.record("save", f"saved (year {got['year']})", client)
         return {"kept": True}
@@ -690,7 +716,7 @@ class Server:
         return None
 
     def host_of(self, cid, area, here):
-        """Whose PC decides in this area: the caravan's leader, unless a friend was here well before them."""
+        """Whose PC decides in this area: the caravan's host, unless a friend was here well before them."""
         out = self.travelling.get(cid, [])
         now = time.monotonic()
         best = min(here, key=lambda c: (out.index(c) if c in out else len(out), c.since))

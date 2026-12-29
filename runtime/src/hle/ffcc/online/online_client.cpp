@@ -223,7 +223,7 @@ private:
 
 Caravan ReadCaravan(const Json& j) {
     Caravan c;
-    c.door = j["id"].Text(); c.name = j["name"].Text(); c.out = j["out"].Text(); c.where = j["where"].Text();
+    c.door = j["id"].Text(); c.name = j["name"].Text(); c.out = j["out"].Text(); c.head = j["head"].Text(); c.where = j["where"].Text();
     if (c.where.size() > 15 || c.where.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos) c.where.clear();
     c.crest = int(j["crest"].Int()) & 3; c.prizes = int(j["prizes"].Int()) & 1; c.online = int(j["online"].Int()); c.members = int(j["members"].Int());
     c.players = int(std::clamp<int64_t>(j["players"].Int(-1), -1, 99)); c.limit = int(std::clamp<int64_t>(j["limit"].Int(4), 2, 4)); c.choosing = int(std::clamp<int64_t>(j["choosing"].Int(), 0, 99));
@@ -235,6 +235,7 @@ std::vector<Member> ReadMembers(const Json& j) {
     for (const Json& m : j.Items()) {
         out.push_back({m["name"].Text(), int(m["tribe"].Int()) & 3, int(m["gender"].Int()) & 1, int(m["look"].Int()) & 3,
                        int(m["trade"].Int()) & 7, m["online"].True(), m["out"].True(), int(std::clamp<int64_t>(m["n"].Int(1), 1, 4)), {}});
+        out.back().head = m["head"].True();
         out.back().ready = int(std::clamp<int64_t>(m["b"].Int(), 0, 3));
         for (const Json& o : m["mates"].Items())
             if (out.back().mates.size() < 3) out.back().mates.push_back({o["name"].Text(), int(o["tribe"].Int()) & 3, int(o["gender"].Int()) & 1, int(o["look"].Int()) & 3});
@@ -500,15 +501,6 @@ struct Session {
     void Forget() { std::lock_guard f(files); caravanId.clear(); door.clear(); held = theirs = pending = Json(); pendingAway = false; }
     bool OthersOut() { std::lock_guard g(lock); return view.caravan.party > 0; }
 
-    // This PC's version instead of the one that is open, for everybody in the camp.
-    bool Replace(Result& r) {
-        Json reply;
-        Ask(Json().Set("op", "replace").Set("copy", held), reply);
-        if (!reply["ok"].True()) { r.error = reply["error"].Text(); return false; }
-        theirs = held;
-        return true;
-    }
-
     // Send stored progress. Returns false when it must be tried again later.
     bool SendUnsent() {
         Json mine;
@@ -525,7 +517,7 @@ struct Session {
             // Somebody else leads: the world is theirs to store. This player's characters are saved here already, and what
             // was played while cut off is put away.
             if (theirsNow) safe = !away || PutAway(mine);
-            // Taken in; or the caravan went on elsewhere, and the player chooses between the versions next time.
+            // Taken in; or the caravan went on elsewhere, and this version is played when this player opens the caravan.
             else { held = mine; safe = Keep(held); }
             last = pending["stamp"].Text() == mine["stamp"].Text();            // else the game has stored again meanwhile
             if (last) {
@@ -552,8 +544,7 @@ struct Session {
     bool ComeBack() {
         Result r;
         if (!line.Dial(address) || !Join(who, "", r)) return false;
-        if (OthersOut()) { if (Follows(theirs, held)) { Hold(theirs); KeepHeld(); } }
-        else if (Follows(held, theirs) && held["stamp"].Text() != theirs["stamp"].Text() && !Replace(r)) return false;
+        if (OthersOut() && Follows(theirs, held)) { Hold(theirs); KeepHeld(); }
         return SendUnsent();
     }
 
@@ -572,9 +563,9 @@ struct Session {
         } else if (out && !address.empty() && Clock::now() > retryAt) {
             // Dropped in the middle of a journey: get back in quietly, then send what is waiting.
             retryAt = Clock::now() + std::chrono::seconds(10);
-            if (ComeBack()) {
+            // Refused when a friend has become the host meanwhile and is still in camp: try again until they set out.
+            if (ComeBack() && Ask(Json().Set("op", "setout"), m) && m["ok"].True()) {
                 { std::lock_guard g(lock); view.connected = true; view.away = false; heard = Clock::now(); }
-                Ask(Json().Set("op", "setout"), m);
                 RT_LOG(RT_TAG_OS) << "online: connected again" << std::endl;
             } else line.Close();                             // refused, perhaps for now only: try again
         }
@@ -852,18 +843,10 @@ Pending JoinCaravan(const Caravan& caravan, const Character& who, const std::str
             else s.caravanId = id;
         }
         if (!s.Join(who, password, r)) return;
-        const bool here = !s.held["id"].Text().empty();
-        if (!here || Follows(s.theirs, s.held)) { s.Hold(s.theirs); r.state = Result::Done; return; }
-        const bool out = s.OthersOut();
-        if (!out && Follows(s.held, s.theirs)) { if (s.Replace(r)) r.state = Result::Done; return; }       // simply newer
-        r.mine = FromCopy(s.held); r.theirs = FromCopy(s.theirs); r.mayReplace = !out;
-        r.state = Result::TwoVersions;
-    });
-}
-Pending ChooseVersion(bool mine) {
-    return Start([mine](Session& s, Result& r) {
-        if (mine) { const Json other = s.theirs; if (!PutAway(other)) { r.error = "The other version could not be put away."; return; } if (!s.Replace(r)) return; }
-        else s.Hold(s.theirs);                   // Keep puts the old one away when they set out
+        // The host's progress counts. Keep puts this PC's own away when they set out.
+        r.putAway = !s.held["id"].Text().empty() && !Follows(s.theirs, s.held);
+        r.mine = FromCopy(s.held); r.theirs = FromCopy(s.theirs);
+        s.Hold(s.theirs);
         r.state = Result::Done;
     });
 }

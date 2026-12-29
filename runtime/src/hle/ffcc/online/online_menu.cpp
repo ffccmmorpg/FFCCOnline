@@ -26,7 +26,7 @@ using Clock = std::chrono::steady_clock;
 const char* const kTribes[4] = {"Clavat", "Lilty", "Yuke", "Selkie"};
 constexpr int kRows = 5;                               // rows a list shows at once
 
-enum class Page { Closed, Mode, Servers, Caravans, OpenCaravans, NewCaravan, Characters, NewCharacter, Versions, Camp, Companion };
+enum class Page { Closed, Mode, Servers, Caravans, OpenCaravans, NewCaravan, Characters, NewCharacter, Camp, Companion };
 
 // ---- the text field: a letter grid for controllers, and the keyboard types straight into it
 const char* const kLetters[] = {"ABCDEFGHIJKLM", "NOPQRSTUVWXYZ", "abcdefghijklm", "nopqrstuvwxyz", "0123456789.-:", "!?&'+,/()_@#*"};
@@ -64,7 +64,6 @@ struct State {
     Caravan caravan;
     std::string password;
     std::vector<Caravan> own;                          // the ones on this PC
-    Result versions;                                   // two that do not follow from each other
 
     std::string busy;
     Clock::time_point busySince{};
@@ -239,16 +238,15 @@ void Join(const Character& who, const std::string& password) {
     WaitFor("Joining the caravan...", JoinCaravan(g.caravan, who, password), [who](const Result& r) {
         if (r.state == Result::NeedPassword) {
             OpenField("Password of " + g.caravan.name, "", 24, true, false, [who](const std::string& p) { Join(who, p); });
-        } else if (r.state != Result::Done && r.state != Result::TwoVersions) {
+        } else if (r.state != Result::Done) {
             g.password.clear();
             Say(r.error);
         } else {
             g_journey.who = who;
             SaveCharacter(who);                        // the last used one comes first
-            if (r.state == Result::Done) { EnterCamp(); return; }
-            g.versions = r;
-            Go(Page::Versions);
-            g.cursor = r.mayReplace ? 0 : 1;
+            EnterCamp();
+            if (r.putAway) Say("The caravan goes on with the host's progress (year " + std::to_string(r.theirs.year) + "). Yours (year " + std::to_string(r.mine.year) +
+                               ") becomes a backup when you set out. To play yours, be the first in the camp.");
         }
     });
 }
@@ -328,19 +326,6 @@ void InputOpenCaravans(uint16_t p) {
     MoveInList(count, p);
     if (p & kB) { Back(); return; }
     if (p & kA && g.cursor < count) EnterCharacters(v.caravans[size_t(g.cursor)]);
-}
-
-void InputVersions(uint16_t p) {
-    if (g.versions.mayReplace) Step(g.cursor, 2, p, kUp, kDown);
-    else g.cursor = 1;
-    if (p & kB) { LeaveCaravan(); while (g.page != Page::Caravans && g.page != Page::OpenCaravans && g.page != Page::Closed) Back(); return; }
-    if (!(p & kA)) return;
-    WaitFor("Getting the caravan ready...", ChooseVersion(g.cursor == 0), [](const Result& r) {
-        if (r.state != Result::Done) { Say(r.error); return; }
-        g.back.pop_back();                             // "Back" from the camp skips this question
-        EnterCamp();
-        g.back.pop_back();
-    });
 }
 
 void InputNewCaravan(uint16_t p) {
@@ -621,28 +606,6 @@ void DrawCaravans(Painter& p, const View& v) {
            : g.cursor == count ? "A: See who is playing   B: Back" : "A: Create your own caravan   B: Back");
 }
 
-void DrawVersions(Painter& p) {
-    const Result& r = g.versions;
-    p.Panel(kPanelX, kPanelY, kPanelW, kPanelH);
-    p.Title("Two Versions");
-    const std::vector<std::string> lines = p.Wrap(r.mayReplace
-        ? "This caravan was played separately on different PCs. Which version should everybody continue?"
-        : "This caravan was played separately on different PCs, and friends are travelling with theirs right now. Join them?", 480, 0.8f);
-    for (size_t i = 0; i < lines.size(); ++i) p.Line(320, 110 + float(i) * 24, lines[i], kCream, 0.8f, 0.5f);
-    for (int i = r.mayReplace ? 0 : 1; i < 2; ++i) {
-        const Caravan& c = i ? r.theirs : r.mine;
-        const float y = 176 + float(i) * 58;
-        if (i == g.cursor) Mark(p, y);
-        p.Line(100, y + kUpper, i ? "The one your friends have open" : "The one on this PC", i == g.cursor ? kGold : kCream, 0.9f);
-        char when[32] = "";
-        const std::time_t t = std::time_t(c.played);
-        if (const std::tm* at = std::localtime(&t)) std::strftime(when, sizeof(when), "%d/%m/%Y %H:%M", at);
-        p.Line(100, y + kLower, "Year " + std::to_string(c.year) + ", saved " + when, kCream, 0.7f);
-    }
-    p.Line(320, 330, "The other one is kept as a backup.", kGrey, 0.7f, 0.5f);
-    p.Help("A: Continue with this one   B: Back");
-}
-
 void Entry(Painter& p, int row, const std::string& label, const std::string& value, bool arrows) {
     const float y = kFirstRow + 4 + float(row) * 40;
     if (g.cursor == row) { p.Glow(66, y - 8, 380, 44); p.Hand(52, y + 14); }
@@ -696,10 +659,11 @@ void DrawCamp(Painter& p, const View& v) {
     int out = 0;
     const Character& me = g_journey.who;
     for (const Character& c : Companions()) own.push_back({c.name, c.tribe, c.gender, c.look, c.trade});
-    bool found = false;
+    bool found = false, host = false;
     for (const Member& m : v.members) {
         const bool mine = !found && m.online && m.name == me.name && m.tribe == me.tribe && m.gender == me.gender && m.look == me.look && m.trade == me.trade;
         found = found || mine;
+        if (mine) host = m.head;
         const std::vector<Member>& more = mine ? own : m.mates;
         const size_t shown = !m.online ? 0 : mine ? more.size() : std::min(more.size(), size_t(m.players - 1));
         if (m.out && !mine) out += m.players;
@@ -720,7 +684,7 @@ void DrawCamp(Painter& p, const View& v) {
         }
         const Member& who = *rows[i].who;
         p.Face(who.tribe, who.gender, who.look, x, y, face, m.online ? 1.0f : 0.4f);
-        if (m.out && &who == &m && m.name == v.caravan.out) p.Crown(x + 124, middle - 4, 13);
+        if (&who == &m && (v.caravan.head.empty() ? m.out && m.name == v.caravan.out : m.head)) p.Crown(x + 124, middle - 4, 13);
         p.Line(x + 44, middle, who.name, m.online ? kCream : kGrey, size);
         p.Line(x + 140, middle, (m.out ? "travelling" : m.online ? "in camp" : "away") + (rows[i].hidden > 0 ? " (+" + std::to_string(rows[i].hidden) + ")" : std::string()), m.online ? kGold : kGrey, 0.6f);
     }
@@ -739,6 +703,11 @@ void DrawCamp(Painter& p, const View& v) {
         p.Plaque(320, 366, 240, g.cursor != 0, "Set Out");
         p.Hand(164, g.cursor ? 372.0f : 338.0f);
         p.Help(g.cursor ? "Begin on the world map." : "Go straight to where your friends are.");
+        return;
+    }
+    if (!host && v.caravan.party == 0 && !v.caravan.head.empty()) {
+        p.Line(320, 352, v.caravan.head + " is the host and sets out first.", kGold, 0.8f, 0.5f);
+        p.Help("B: Leave the camp");
         return;
     }
     p.Plaque(320, 344, 200, true, "Set Out");
@@ -867,7 +836,7 @@ void MenuInput(uint16_t pressed) {
     }
     if (g.page >= Page::Caravans && !g.dialog.open && !CreatingLocal()) {
         const View v = Look();
-        if (!v.connected || ((g.page == Page::Camp || g.page == Page::Versions || g.page == Page::Companion || g.made) && !v.joined)) {
+        if (!v.connected || ((g.page == Page::Camp || g.page == Page::Companion || g.made) && !v.joined)) {
             const std::string why = v.trouble.empty() ? "The connection to the server was lost." : v.trouble;
             if (g.field.open) CloseField();
             g.made = nullptr;
@@ -887,7 +856,6 @@ void MenuInput(uint16_t pressed) {
     case Page::Servers: InputServers(pressed); break;
     case Page::Caravans: InputCaravans(pressed); break;
     case Page::OpenCaravans: InputOpenCaravans(pressed); break;
-    case Page::Versions: InputVersions(pressed); break;
     case Page::NewCaravan: InputNewCaravan(pressed); break;
     case Page::Characters: InputCharacters(pressed); break;
     case Page::NewCharacter: InputNewCharacter(pressed); break;
@@ -908,7 +876,6 @@ void DrawMenu(CpuContext* ctx) {
     case Page::Servers: DrawServers(p); break;
     case Page::Caravans:
     case Page::OpenCaravans: DrawCaravans(p, v); break;
-    case Page::Versions: DrawVersions(p); break;
     case Page::NewCaravan: DrawNewCaravan(p); break;
     case Page::Characters:
     case Page::Companion:

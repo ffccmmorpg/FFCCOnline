@@ -413,7 +413,7 @@ class Admin:
         members = [dict({k: m[k] for k in ("name", "tribe", "gender", "trade", "seen")}, now=about.get(m["uid"])) for m in s.caravans[door]["members"]]
         members.sort(key=lambda m: (m["now"] is None, -m["seen"]))
         return {"id": door, "name": row["name"], "crest": row["crest"], "prizes": row["prizes"], "locked": row["locked"], "year": row["year"],
-                "played": row["played"], "saves": len(s.caravans[door]["history"]) if row["played"] else 0, "leader": row["out"],
+                "played": row["played"], "saves": len(s.caravans[door]["history"]) if row["played"] else 0, "leader": row["head"],
                 "players": sum(c.players for c in here), "pcs": len(here), "where": self.where(out[0]) if out else "In camp" if here else "",
                 "saved": bool(s.caravans[door]["stamp"]), "members": members, **self.visits(door)}
 

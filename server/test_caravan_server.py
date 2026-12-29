@@ -90,6 +90,7 @@ class CaravanServer(Meeting):
         self.assertEqual((row["name"], row["year"], row["online"], row["members"], row["out"]), ("Tipa", 2, 1, 1, ""))
         got = (await b.ask("join", id=cid, member=who(2, "Rolf")))["copy"]                 # everybody gets a copy
         self.assertEqual((got["id"], got["data"], [m["name"] for m in got["members"]]), (mine["id"], blob, ["Mira", "Rolf"]))
+        await a.ask("setout")
         self.assertEqual((await b.ask("setout"))["copy"]["data"], blob)
         a.close(); b.close()
         await asyncio.sleep(0.05)
@@ -111,14 +112,64 @@ class CaravanServer(Meeting):
         self.assertEqual(await self.open(b, theirs), cid)                                   # is open already: nothing changes
         await a.ask("join", id=cid, member=who(1))
         self.assertEqual((await b.ask("join", id=cid, member=who(2, "Rolf")))["copy"]["data"], "BBBB")
-        self.assertTrue((await b.ask("replace", copy=theirs))["ok"])                       # nobody is out: may be exchanged
+        self.assertIn("host's progress", (await b.ask("replace", copy=theirs))["error"])
         await a.ask("ping")
-        self.assertEqual([m["copy"]["data"] for m in a.events if m["ev"] == "progress"], ["CCCC"])
+        self.assertEqual([m for m in a.events if m["ev"] == "progress"], [])
+        self.assertEqual((await a.ask("setout"))["copy"]["data"], "BBBB")
+        self.assertIn("moved on", (await a.ask("save", **saved(theirs, 9)))["error"])       # does not follow from "mine"
+        self.assertTrue((await a.ask("save", **saved(saved(mine, 10), 11)))["kept"])        # two saves later: fine
+
+    async def test_only_the_host_brings_progress(self):
+        a, b, c = [await self.peer() for _ in range(3)]
+        first = saved(caravan(1), 1)
+        mine, theirs = saved(first, 2, "BBBB"), saved(saved(first, 2, "BBBB"), 3, "CCCC")   # even one that claims to go on from it
+        cid = await self.open(a, mine)
+        await a.ask("join", id=cid, member=who(1))
+        await self.open(b, theirs)
+        got = await b.ask("join", id=cid, member=who(2, "Rolf"))
+        self.assertEqual((got["copy"]["data"], got["caravan"]["head"]), ("BBBB", "Mira"))
+        self.assertEqual({m["name"]: m["head"] for m in got["members"]}, {"Mira": True, "Rolf": False})
+        self.assertIn("Mira is the host", (await b.ask("setout"))["error"])                 # nor by setting out first
+        self.assertFalse((await b.ask("save", **theirs))["kept"])                           # nor by saving
+        self.assertEqual(self.s.caravans[cid]["data"], "BBBB")
+        self.assertIn("Mira is the host", (await b.ask("setout"))["error"])
+        self.assertTrue((await a.ask("setout"))["leads"])
+        self.assertFalse((await b.ask("setout"))["leads"])
+        await a.ask("leave"); await b.ask("leave")
+        await self.open(c, theirs)                                                          # whoever comes first next time
+        got = await c.ask("join", id=cid, member=who(3, "Knut"))
+        self.assertEqual((got["copy"]["data"], got["caravan"]["head"], len(got["members"])), ("CCCC", "Knut", 3))
+
+    async def test_the_next_one_hosts_with_the_progress_as_it_is(self):
+        cid, a, b = await self.together()
+        await self.open(b, saved(caravan(1), 8, "EVIL"))
         await a.ask("setout")
-        self.assertIn("Mira", (await b.ask("replace", copy=mine))["error"])
-        self.assertFalse((await a.ask("replace", copy=caravan(2)))["ok"])                   # another caravan's
-        self.assertIn("moved on", (await a.ask("save", **saved(mine, 9)))["error"])         # does not follow from "theirs"
-        self.assertTrue((await a.ask("save", **saved(saved(theirs, 10), 11)))["kept"])      # two saves later: fine
+        one = saved(caravan(1), 1, "BBBB")
+        await a.ask("save", **one)
+        await a.ask("leave")
+        self.assertEqual((await b.ask("setout"))["copy"]["data"], "BBBB")
+        self.assertTrue((await b.ask("save", **saved(one, 2, "DDDD")))["kept"])
+        await a.ask("join", id=cid, member=who(1))                                          # back, as a guest now
+        self.assertFalse((await a.ask("setout"))["leads"])
+        self.assertFalse((await a.ask("save", **saved(one, 3)))["kept"])
+        self.assertEqual(self.s.caravans[cid]["data"], "DDDD")
+
+    async def test_a_host_who_lost_the_connection_is_host_again(self):
+        cid, a, b = await self.together()
+        await a.ask("setout")
+        a.close()
+        await asyncio.sleep(0.1)
+        again = await self.peer()
+        self.assertEqual((await b.ask("list"))["caravans"][0]["head"], "Rolf")
+        got = await again.ask("join", id=cid, member=who(1), n=1)
+        self.assertEqual(got["caravan"]["head"], "Mira")
+        self.assertTrue((await again.ask("setout"))["leads"])
+        self.assertTrue((await again.ask("save", **saved(caravan(1), 1)))["kept"])
+        again.close()
+        await asyncio.sleep(0.1)
+        self.assertTrue((await b.ask("setout"))["leads"])                                   # this time a friend goes on
+        late = await self.peer()
+        self.assertEqual((await late.ask("join", id=cid, member=who(1), n=1))["caravan"]["head"], "Rolf")
 
     async def test_everybody_knows_how_many_fight_and_who_filled_a_level(self):
         a, b = await self.peer(), await self.peer()

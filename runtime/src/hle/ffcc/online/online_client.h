@@ -45,6 +45,7 @@ struct Caravan {
     std::string id;                 // known to its members only; empty for others' caravans
     std::string door;               // what the server calls it
     std::string name, out;          // out: who is travelling with it
+    std::string head;               // the host, who sets out first and whose progress counts; empty: an older server does not say
     std::string where;              // the scene the travellers are in; empty: on the world map
     int crest = 0, online = 0, members = 0, year = 1, party = 0;     // party: how many are out
     int prizes = 0;                 // kOneEach, kShared
@@ -60,7 +61,7 @@ enum Prizes : int { kOneEach = 0, kShared = 1 };
 // Every member's PC keeps a copy of the caravan, its progress included, in UserData/online/caravans.
 std::vector<Caravan> LoadCaravans();        // the ones on this PC, the last played first
 bool DeleteCaravan(const std::string& id);
-struct Member { std::string name; int tribe = 0, gender = 0, look = 0, trade = 0; bool online = false, out = false; int players = 1; std::vector<Member> mates; int ready = 0; };      // players: on that member's PC; mates: the others there; ready: 1 to 3, a player there is choosing a character
+struct Member { std::string name; int tribe = 0, gender = 0, look = 0, trade = 0; bool online = false, out = false; int players = 1; std::vector<Member> mates; int ready = 0; bool head = false; };      // players: on that member's PC; mates: the others there; ready: 1 to 3, a player there is choosing a character
 
 struct View {
     bool connected = false, listed = false, joined = false;
@@ -79,10 +80,10 @@ View Look();
 
 // One request at a time; the menu polls the result.
 struct Result {
-    enum State { Waiting, Done, Failed, NeedPassword, TwoVersions } state = Waiting;
+    enum State { Waiting, Done, Failed, NeedPassword } state = Waiting;
     std::string error;
-    Caravan mine, theirs;           // TwoVersions: this PC's and the one that is open; CreateCaravan, SetOut: mine is the caravan
-    bool mayReplace = false;        // TwoVersions: nobody is travelling, so either can be chosen
+    Caravan mine, theirs;           // JoinCaravan: this PC's copy and the host's; CreateCaravan, SetOut: mine is the caravan
+    bool putAway = false;           // JoinCaravan: this PC's copy has progress that the host's does not have
     std::vector<uint8_t> data;      // SetOut: the caravan's progress, empty for a new caravan
 };
 using Pending = std::shared_ptr<Result>;
@@ -96,7 +97,6 @@ Pending HoldPlace(const Caravan& caravan, const std::string& password);     // w
 void FreePlace();
 Pending AskPlaces(int players);             // before one more on this PC: so many, whoever is choosing a character included
 Pending JoinCaravan(const Caravan& caravan, const Character& who, const std::string& password);
-Pending ChooseVersion(bool mine);           // after TwoVersions; the other one is put away in caravans/backup
 Pending SetOut();
 void CampPlayers(std::vector<Character> mates, int ready = 0);      // who else plays on this PC, and who is still choosing
 void Choosing(int player);                  // on the way: 1 to 3, that player is choosing a character; 0: nobody

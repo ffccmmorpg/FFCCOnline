@@ -1,6 +1,6 @@
 # Final Fantasy Crystal Chronicles (GameCube, PAL) on WiiCompiled
 
-This branch teaches WiiCompiled's translator and runtime to run the PAL GameCube release of
+This fork teaches WiiCompiled's translator and runtime to run the PAL GameCube release of
 Final Fantasy Crystal Chronicles (`GCCP01`) natively on PC, for one to four players on one screen and online. The game's
 multiplayer mode was made for a Game Boy Advance per player. Nothing of that is needed here: everybody plays with a
 controller (or a share of the keyboard) and opens their own menu in their own quarter of the screen.
@@ -29,17 +29,21 @@ Working:
   decides what hits them, without waiting for the host.
 - A caravan is for up to four players at a time; whoever creates it can choose two or three. The list shows how many places
   are taken, and nobody can join a full one: friends who are still choosing a character and other players on the same PC count.
+- Whoever comes to a caravan first is its host: everybody plays the host's progress, and only the host can set out first. When the
+  host leaves, a friend takes over.
 - Two extra players on one keyboard when only two gamepads are present.
 
 Known limits:
 
 - The PAL game renders one frame per two retraces (25 frames per second, as on hardware).
 - The moogles' minigames, which ran on the handhelds, are not there. Neither is the handhelds' radar.
-- Some rendering issues remain (see the journal in the workspace repository, not part of this tree).
+- Some effects are not drawn as on the GameCube yet.
 
 ## Requirements
 
-- Everything in the main [README](../README.md): .NET 8 SDK, CMake, Ninja, LLVM-MinGW.
+Only for building it yourself; players need no more than the setup and their disc image.
+
+- .NET 8 SDK, CMake, Ninja and LLVM-MinGW, as in [WiiCompiled's own readme](wiicompiled.md#building-from-source), and Python.
 - Your own PAL disc image of Final Fantasy Crystal Chronicles (`GCCP01`) as a plain .iso/.gcm.
   `scripts/ffcc/extract_disc.py` extracts it into the folder layout the runtime reads (`sys/` and
   `files/`, the same as Dolphin's Extract Entire Disc) and puts the game executable inside it where the
@@ -74,7 +78,7 @@ would be published with your disc (`--history`: also all older versions, `--dir 
 
 ## Build
 
-1. Build the translator (see the main README).
+1. Build the translator: `dotnet build translator/Translator.sln -c Release`.
 2. Extract the disc. The `--dol` option drops the game executable inside the disc at the path the
    translator reads (its SHA-256 is checked against `projects/ffcc/recomp.yml`):
 
@@ -164,8 +168,8 @@ settings, characters and saves are in `UserData`, the unpacked disc in `game`. T
 code on the disc, so a finished build is not free of the game's own work: whoever wants to stay clear of that builds it from
 their own disc with the steps above.
 
-`servers.txt` beside the program lists the online servers that come with it, one `name = address` per line. The game never
-writes to it. Servers a player adds are kept in `UserData/online/servers.json`.
+`servers.txt` beside the program lists the online servers that come with it, one `name = address` per line. At first that is
+Moonbase, a private server without any promise that it stays up. The game never writes to the file. Servers a player adds are kept in `UserData/online/servers.json`.
 
 Caravans are kept in `UserData/online/caravans` on every member's PC, characters in `UserData/online/characters`. A server only
 lists the caravans that are being played and connects their players. A new caravan also has a rule for the prizes after a level:
