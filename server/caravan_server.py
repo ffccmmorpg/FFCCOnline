@@ -32,13 +32,17 @@ MAX_MEMBERS = 64
 MAX_HISTORY = 1000       # stamps of earlier saves in a copy
 HOLD = 600               # seconds a caravan stays here after its last member has gone
 IDLE_SECONDS = 25          # clients ping every 8 s; a silent one must not keep the monsters frozen for its friends
-BUILD = "8"
+BUILD = "9"
 TICK = 0.08
 MAX_AT = 2048             # bytes of one "at"
 HOST_GRACE = 15           # seconds: a leader who comes later than this does not take over an area
 MAX_TELL = 16 * 1024
 MAX_DEPTH = 8             # lists within lists that are passed on; the clients read 16 deep
 GOODBYE = 5               # seconds a closing connection has to take in what is waiting for it
+PARTY = 4                 # players in one caravan at a time, as in the original; whoever creates it may choose fewer
+CHOOSING = 600            # seconds a place is kept for somebody who is choosing a character before joining
+GRANT = 15                # the same for one more player on a PC, until that PC says that they are there
+RETURN = 45               # and for a traveller whose connection was lost
 CROWD = 16                # characters who see each other in one place; more are split into groups
 PER_HOST = 16             # connections from one address, so that nobody can take every place
 NEW_PER_HOST = 60         # caravans one address may open in an hour
@@ -194,9 +198,12 @@ def clean(m):
     out = {"id": hexed(m.get("id"), 16, "The caravan"), "name": text(m.get("name"), 1, 14, "The caravan's name"),
            "crest": number(m.get("crest"), 3, "The crest"),
            "prizes": number(m.get("prizes", 0), 1, "The rule for prizes"),      # 0: one ring for everybody, 1: shared
+           "limit": number(m.get("limit", PARTY), PARTY, "The number of players"),
            "salt": hexed(m.get("salt"), 16, "The password") if locked else "",
            "key": hexed(m.get("key"), 32, "The password") if locked else "",
            "members": [dict(member(o), seen=number(o.get("seen"), 1 << 40, "The date")) for o in m["members"]]}
+    if out["limit"] < 2:
+        raise Refused("The number of players is not valid.")
     out.update(progress(m))
     return out
 
@@ -218,12 +225,19 @@ class Client:
         self.players = 1                 # the same, on the map too
         self.mates = []                  # who the others are, from the camp
         self.ready = 0                   # 1 to 3: that player is still choosing a character
+        self.over = False                # more play there than the caravan has room for (games before build 9 do not ask)
+        self.grant = (0, 0.0)            # places asked for, until when
+        self.wants = None                # (door, since when): chooses a character for that caravan
         self.level = 0                   # for how many the level was filled with monsters
         self.came = self.joined = time.time()
         self.place = ""                  # the last scene; kept while the next one loads
         self.parts = set()               # the parts of this level that the player has seen
         self.hp = {}                     # player on this PC -> health
         self.gone = "lost the connection"        # what the log says when this connection ends
+
+    def places(self):
+        """Players here, whoever is still choosing a character included."""
+        return max(self.players + (self.ready > 0), self.size, self.grant[0] if time.monotonic() < self.grant[1] else 0)
 
     def names(self):
         return " + ".join([self.name or "?"] + [m["name"] for m in self.mates])
@@ -257,6 +271,7 @@ class Server:
         self.empty = {}          # door -> since when nobody is with it
         self.clients = set()
         self.travelling = {}     # door -> [Client]; the first one leads and stores the world's progress
+        self.kept = {}           # door -> {uid: (places, until when, host)}: travellers who lost their connection
         self.failures = {}       # host -> [times of wrong passwords]
         self.created = {}        # host -> [times of opened caravans]
         self.hosts = {}          # (door, area) -> the Client whose PC decides there
@@ -341,9 +356,52 @@ class Server:
     def online(self, cid):
         return [c for c in self.clients if c.caravan == cid]
 
+    def choosing(self, cid, but=None):
+        return sum(1 for c in self.clients if c is not but and c.wants and c.wants[0] == cid)
+
+    def taken(self, cid, but=None, uid=None):
+        """How many of the caravan's places are taken, without those of one client or character."""
+        now = time.monotonic()
+        n = sum(c.places() for c in self.online(cid) if c is not but and (uid is None or c.uid != uid)) + self.choosing(cid, but)
+        return n + sum(places for who, (places, until, host) in self.kept.get(cid, {}).items()
+                       if now < until and who != uid and (but is None or host != but.host))
+
+    def need_room(self, cid, places, client, uid=None):
+        limit = self.caravans[cid]["limit"]
+        left = limit - self.taken(cid, client, uid)
+        if places > left:
+            raise Refused(f"This caravan is full: it is for {limit} players." if left < 1 or places == 1 or client.caravan == cid else
+                          f"This caravan is for {limit} players and has room for {left} more.")
+
+    def stop_choosing(self, client):
+        wants, client.wants = client.wants, None
+        if wants and wants[0] in self.caravans:
+            self.announce(wants[0])
+
+    def expire(self):
+        """Places that were kept for somebody who did not come."""
+        now, changed = time.monotonic(), set()
+        for c in self.clients:
+            if c.wants and now - c.wants[1] > CHOOSING:
+                changed.add(c.wants[0])
+                c.wants = None
+            if c.grant[0] and now >= c.grant[1]:
+                c.grant = (0, 0.0)
+                changed.add(c.caravan)
+        for cid, places in list(self.kept.items()):
+            for uid in [uid for uid, k in places.items() if now >= k[1]]:
+                del places[uid]
+                changed.add(cid)
+            if not places:
+                del self.kept[cid]
+        for cid in changed:
+            if cid in self.caravans:
+                self.announce(cid)
+
     def summary(self, cid):
         copy, out = self.caravan(cid), self.travelling.get(cid, [])
         return {"id": cid, "name": copy["name"], "crest": copy["crest"], "prizes": copy["prizes"], "locked": bool(copy["key"]),
+                "players": self.taken(cid), "limit": copy["limit"], "choosing": self.choosing(cid),
                 "online": len(self.online(cid)), "members": len(copy["members"]), "year": copy["year"],
                 "played": copy["played"], "out": out[0].name if out else "", "party": len(out),
                 "where": next((c.area.split("/")[0] for c in out if c.area and not on_map(c.area)), "")}
@@ -383,6 +441,7 @@ class Server:
         if client.caravan is not None:
             self.on_leave(client)
             self.record("leave", f"{gone} after {span(time.time() - client.joined)}", client)
+        self.stop_choosing(client)
         cid, client.caravan = client.caravan, None
         client.area = client.at = client.saw = client.place = ""
         client.parts, client.hp = set(), {}
@@ -390,6 +449,8 @@ class Server:
             return
         out = self.travelling.get(cid, [])
         if client in out:
+            if gone in ("lost the connection", "stopped answering and was taken out", "quit the game"):      # a broken line often looks like the last
+                self.kept.setdefault(cid, {})[client.uid] = (client.places(), time.monotonic() + RETURN, client.host)
             out.remove(client)
             if not out:
                 del self.travelling[cid]
@@ -443,23 +504,60 @@ class Server:
             self.record("caravan", "opened the caravan", client, cid)
         return {"id": cid}
 
+    def let_in(self, client, copy, cid, proof, who=""):
+        """Whether the client has shown that it knows the password; False: it has not tried."""
+        if not copy["key"]:
+            return True
+        self.check_guessing(client.host)
+        nonce = client.nonces.pop(cid, None)
+        good = nonce and hmac.new(bytes.fromhex(copy["key"]), bytes.fromhex(nonce), hashlib.sha256).hexdigest()
+        if good and isinstance(proof, str) and hmac.compare_digest(good.encode(), proof.encode()):
+            return True
+        if proof:
+            self.failures.setdefault(client.host, []).append(time.time())
+            self.record("server", "gave a wrong password", client, cid, who)
+            raise Refused("That password is not right.")
+        return False
+
+    def op_hold(self, client, m):
+        """Keeps a place while the player chooses a character for this caravan. Without a caravan: not any more."""
+        cid = m.get("id")
+        if client.caravan is not None or not isinstance(cid, str) or not re.fullmatch("[0-9a-f]{16}", cid):
+            self.stop_choosing(client)
+            return {}
+        copy = self.caravans.get(cid)                 # may not be open yet: a member brings it along on joining
+        if copy and not self.let_in(client, copy, cid, m.get("proof")):
+            return {"password": True}
+        if copy:
+            self.need_room(cid, 1, client)
+        if client.wants and client.wants[0] != cid:
+            self.stop_choosing(client)
+        client.wants = (cid, time.monotonic())
+        if copy:
+            self.announce(cid)
+        return {}
+
+    def op_places(self, client, m):
+        """So many players, whoever is choosing a character included, are about to be on this PC."""
+        cid, n = self.need_joined(client), m.get("n")
+        if type(n) is not int or not 1 <= n <= PARTY:
+            raise Refused("The number of players is not valid.")
+        if n > client.places():
+            self.need_room(cid, n, client)
+        client.grant = (n, time.monotonic() + GRANT)
+        self.announce(cid)
+        return {}
+
     def op_join(self, client, m):
         copy, cid = self.caravan(m.get("id")), m["id"]
         who = member(m.get("member"))
-        if copy["key"]:
-            self.check_guessing(client.host)
-            nonce = client.nonces.pop(cid, None)
-            proof = m.get("proof")
-            good = nonce and hmac.new(bytes.fromhex(copy["key"]), bytes.fromhex(nonce), hashlib.sha256).hexdigest()
-            if not good or not isinstance(proof, str) or not hmac.compare_digest(good.encode(), proof.encode()):
-                if proof:
-                    self.failures.setdefault(client.host, []).append(time.time())
-                    self.record("server", "gave a wrong password", client, cid, who["name"])
-                    raise Refused("That password is not right.")
-                return {"password": True, "joined": False}
+        players = m.get("n") if type(m.get("n")) is int and 1 <= m.get("n") <= PARTY else 1       # more after a lost connection
+        if not self.let_in(client, copy, cid, m.get("proof"), who["name"]):
+            return {"password": True, "joined": False}
         known = next((o for o in copy["members"] if o["uid"] == who["uid"]), None)
         if known is None and len(copy["members"]) >= MAX_MEMBERS:
-            raise Refused("This caravan is full.")
+            raise Refused("This caravan is full: it has no room for more members.")
+        self.need_room(cid, players, client, who["uid"])
         if client.caravan is None and sum(1 for c in self.clients if c.caravan) >= self.max_players:
             raise Refused("This server is full.")
         for other in self.online(cid):
@@ -473,6 +571,9 @@ class Server:
         known.update(who, seen=int(time.time()))
         client.caravan, client.uid, client.name = cid, who["uid"], who["name"]
         client.joined = time.time()
+        client.players = client.size = players
+        client.mates, client.ready, client.over, client.grant = [], 0, False, (0, 0.0)
+        self.kept.get(cid, {}).pop(client.uid, None)
         self.empty.pop(cid, None)
         self.record("join", "joined", client)
         self.on_join(client)
@@ -490,8 +591,8 @@ class Server:
         cid = self.need_joined(client)
         out = self.travelling.setdefault(cid, [])
         if client not in out:
-            if sum(c.size for c in out) >= CROWD:
-                raise Refused(f"{CROWD} are already out with this caravan.")
+            if client.over:
+                raise Refused(f"This caravan is for {self.caravans[cid]['limit']} players, and there are more now.")
             out.append(client)
             self.record("area", "set out", client)
         self.announce(cid)
@@ -531,19 +632,21 @@ class Server:
         if cid is None:
             return None
         changed = False
+        room = max(1, self.caravans[cid]["limit"] - self.taken(cid, client))
         if "w" in m:
             try:
                 mates = companions(m["w"])
             except Refused:
                 return None
-            ready = m.get("b") if type(m.get("b")) is int and 0 <= m.get("b") <= 3 else 0
+            ready = m.get("b") if type(m.get("b")) is int and 0 <= m.get("b") <= 3 and client.players < room else 0
             changed = (mates, ready) != (client.mates, client.ready)
             client.mates, client.ready = mates, ready
         if client not in self.travelling.get(cid, []):      # in camp: who is ready on this PC
             n = m.get("n")
-            if type(n) is int and 1 <= n <= 4 and n != client.players:
+            if type(n) is int and 1 <= n <= 4:
+                client.over, n = n > room, min(n, room)
+                changed = changed or n != client.players
                 client.players = client.size = n
-                changed = True
             if changed:
                 self.announce(cid)
             return None
@@ -552,9 +655,10 @@ class Server:
             return None
         if type(m.get("t")) is not int or not passable(m["t"]) or not passable(people):
             return None
-        people = people[:max(1, CROWD - sum(c.size for c in self.travelling[cid] if c is not client))]
+        people = people[:room]
         # How many play on this PC, and for how many the level was filled with monsters: whoever comes later needs the same.
         players, level = (m.get(k) if type(m.get(k)) is int and 0 <= m.get(k) <= 4 else 0 for k in ("n", "s"))
+        players = min(max(1, players), room)
         if (max(1, players), level) != (client.players, client.level):
             client.players, client.level = max(1, players), level
             changed = changed or bool(area and area == client.area)
@@ -661,6 +765,8 @@ class Server:
                     self.record("caravan", "closed; nobody came back", cid=cid)
                     del self.empty[cid], self.caravans[cid]
                     self.completed.pop(cid, None)
+                    self.kept.pop(cid, None)
+                self.expire()
                 if len(self.news) > 1000:
                     self.news = {h: n for h, n in self.news.items() if time.monotonic() - n[1] < NEWS_BURST * NEWS_PACE}
                 self.tick()

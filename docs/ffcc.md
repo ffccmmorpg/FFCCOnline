@@ -25,8 +25,10 @@ Working:
 - Caravans online, with several players on each PC. Friends are players like those on this PC: enemies choose among everybody,
   charging, target circles, spells, attacks and sounds are seen and heard by all, and each friend has a corner of the screen with
   face, name, hearts and chosen command. A player has the same
-  colour on every PC; with more than four players some share one. No controller here reaches a friend; everybody's own PC moves them, runs their menus and
+  colour on every PC. No controller here reaches a friend; everybody's own PC moves them, runs their menus and
   decides what hits them, without waiting for the host.
+- A caravan is for up to four players at a time; whoever creates it can choose two or three. The list shows how many places
+  are taken, and nobody can join a full one: friends who are still choosing a character and other players on the same PC count.
 - Two extra players on one keyboard when only two gamepads are present.
 
 Known limits:

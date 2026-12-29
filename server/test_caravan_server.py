@@ -416,17 +416,130 @@ class CaravanServer(Meeting):
             cs.IDLE_SECONDS, cs.GOODBYE = idle, bye
 
     async def test_a_caravan_cannot_grow_past_the_limit_on_the_way(self):
-        crowd = cs.CROWD
-        cs.CROWD = 4
-        try:
+        for n, limit in ((7, 4), (8, 3)):
             a, b = await self.peer(), await self.peer()
-            await self.travel(a, 1, "Mira", caravan(7)); await self.travel(b, 2, "Tom", caravan(7))
+            await self.travel(a, 1, "Mira", caravan(n, limit=limit)); await self.travel(b, 2, "Tom", caravan(n, limit=limit))
             for p in (a, b):
-                p.tell("at", a="river_0/1", t=1, p=[[1], [2], [3], [4]])
-            await a.ask("ping"); await b.ask("ping")
-            self.assertLessEqual(sum(c.size for c in self.s.clients), 5)
-        finally:
-            cs.CROWD = crowd
+                p.tell("at", a="river_0/1", t=1, p=[[1], [2], [3], [4]], n=4)
+                await p.ask("ping")
+            here = [c for c in self.s.clients if c.caravan]
+            self.assertEqual((sum(c.size for c in here), sum(c.players for c in here)), (limit, limit))
+            await a.ask("leave"); await b.ask("leave")
+
+    async def row(self, p):
+        return next((c["players"], c["limit"], c["choosing"]) for c in (await p.ask("list"))["caravans"])
+
+    async def test_the_creator_chooses_how_many_may_play(self):
+        a, b, c = await self.peer(), await self.peer(), await self.peer()
+        for bad in (0, 1, 5, 16, "3", None, True):
+            self.assertFalse((await a.ask("open", copy=caravan(5, limit=bad)))["ok"], bad)
+        cid = await self.open(a, caravan(1, limit=2))
+        joined = await a.ask("join", id=cid, member=who(1))
+        self.assertEqual((joined["copy"]["limit"], joined["caravan"]["limit"], joined["caravan"]["players"]), (2, 2, 1))
+        self.assertTrue((await b.ask("join", id=cid, member=who(2)))["ok"])
+        self.assertEqual(await self.row(c), (2, 2, 0))
+        self.assertIn("full", (await c.ask("join", id=cid, member=who(3)))["error"])
+        self.assertEqual(len(self.s.caravans[cid]["members"]), 2)
+        await b.ask("leave")
+        self.assertTrue((await c.ask("join", id=cid, member=who(3)))["ok"])
+        old = await self.open(b, caravan(2))                                        # a copy from before there was a limit
+        self.assertEqual((await b.ask("join", id=old, member=who(2)))["caravan"]["limit"], 4)
+
+    async def test_whoever_chooses_a_character_has_a_place(self):
+        a, b, c = await self.peer(), await self.peer(), await self.peer()
+        cid = await self.open(a, caravan(1, limit=2))
+        self.assertTrue((await b.ask("hold", id=cid))["ok"])                        # before anybody has joined
+        self.assertTrue((await a.ask("hold", id=cid))["ok"])
+        self.assertIn("full", (await c.ask("hold", id=cid))["error"])
+        self.assertIn("full", (await c.ask("join", id=cid, member=who(3)))["error"])
+        self.assertTrue((await a.ask("join", id=cid, member=who(1)))["ok"])
+        self.assertEqual(await self.row(c), (2, 2, 1))
+        await b.ask("hold")                                                         # steps back
+        self.assertEqual(await self.row(c), (1, 2, 0))
+        self.assertEqual([e["caravan"]["players"] for e in a.events if e["ev"] == "members"] , [])
+        await a.ask("ping")
+        self.assertEqual([e["caravan"]["players"] for e in a.events if e["ev"] == "members"][-1], 1)
+        await b.ask("hold", id=cid)
+        b.close()                                                                   # or the window is closed
+        await asyncio.sleep(0.05)
+        self.assertEqual(await self.row(c), (1, 2, 0))
+        self.assertTrue((await c.ask("hold", id=cid))["ok"])
+        before, cs.CHOOSING = cs.CHOOSING, -1
+        self.s.expire(); cs.CHOOSING = before
+        self.assertEqual(await self.row(c), (1, 2, 0))
+        for bad in (5, "x", [], {}, cid + "0"):
+            self.assertTrue((await c.ask("hold", id=bad))["ok"])
+        self.assertEqual(await self.row(c), (1, 2, 0))
+
+    async def test_a_locked_caravan_keeps_places_for_those_with_the_password(self):
+        a, b = await self.peer(), await self.peer()
+        salt = "ab" * 16
+        key = hashlib.pbkdf2_hmac("sha256", b"moogle", bytes.fromhex(salt), 1000)
+        cid = await self.open(a, caravan(1, salt=salt, key=key.hex()))
+        proof = lambda c: hmac.new(key, bytes.fromhex(c["nonce"]), hashlib.sha256).hexdigest()
+        await a.ask("join", id=cid, member=who(1), proof=proof(await a.ask("challenge", id=cid)))
+        self.assertTrue((await b.ask("hold", id=cid))["password"])
+        self.assertEqual(await self.row(b), (1, 4, 0))
+        await b.ask("challenge", id=cid)
+        self.assertIn("password", (await b.ask("hold", id=cid, proof="00" * 32))["error"])
+        self.assertTrue((await b.ask("hold", id=cid, proof=proof(await b.ask("challenge", id=cid))))["ok"])
+        self.assertEqual(await self.row(b), (2, 4, 1))
+
+    async def test_players_on_one_pc_need_places_too(self):
+        a, b, c = await self.peer(), await self.peer(), await self.peer()
+        cid = await self.open(a, caravan(1, limit=3))
+        self.assertFalse((await a.ask("places", n=2))["ok"])                        # has not joined
+        await a.ask("join", id=cid, member=who(1)); await b.ask("join", id=cid, member=who(2))
+        self.assertTrue((await a.ask("places", n=2))["ok"])
+        self.assertEqual(await self.row(c), (3, 3, 0))                              # counts at once
+        self.assertIn("full", (await b.ask("places", n=2))["error"])
+        self.assertIn("full", (await c.ask("hold", id=cid))["error"])
+        a.tell("at", a="", t=0, p=[], n=1, s=0, w=[], b=1)                          # player 2 is choosing a character
+        await a.ask("places", n=2)
+        a.tell("at", a="", t=0, p=[], n=2, s=0, w=[], b=0)                          # and is there
+        self.assertIn("full", (await a.ask("places", n=3))["error"])
+        await a.ask("setout")
+        a.tell("at", a="world/0", t=1, p=[], n=2, s=0)
+        await a.ask("ping")
+        self.assertEqual(await self.row(c), (3, 3, 0))
+        a.tell("at", a="world/0", t=1, p=[], n=1, s=0)
+        await a.ask("places", n=1)
+        self.assertEqual(await self.row(c), (2, 3, 0))
+        for bad in (0, 5, "2", None, True):
+            self.assertFalse((await a.ask("places", n=bad))["ok"], bad)
+        self.assertTrue((await b.ask("places", n=2))["ok"])
+        next(x for x in self.s.clients if x.grant[0] == 2).grant = (2, 0)           # it never said that somebody is there
+        self.assertEqual(await self.row(c), (2, 3, 0))
+
+    async def test_older_games_cannot_bring_too_many(self):
+        cid, a, b = await self.together()                                           # these do not ask for places
+        b.tell("at", a="", t=0, p=[], n=4, s=0, w=[], b=0)
+        await b.ask("ping")
+        self.assertEqual(await self.row(b), (4, 4, 0))
+        self.assertIn("4 players", (await b.ask("setout"))["error"])
+        self.assertTrue((await a.ask("setout"))["ok"])
+        b.tell("at", a="", t=0, p=[], n=3, s=0, w=[], b=0)
+        await b.ask("ping")
+        self.assertTrue((await b.ask("setout"))["ok"])
+
+    async def test_a_lost_traveller_keeps_the_place(self):
+        cid, a, b = await self.together()
+        self.s.caravans[cid]["limit"] = 2
+        await a.ask("setout"); await b.ask("setout")
+        lost = next(c for c in self.s.clients if c.uid == who(2)["uid"])
+        b.close()
+        await asyncio.sleep(0.1)
+        self.s.kept[cid][lost.uid] = self.s.kept[cid][lost.uid][:2] + ("elsewhere",)      # the test is one address only
+        c = await self.peer()
+        self.assertEqual(await self.row(c), (2, 2, 0))
+        self.assertIn("full", (await c.ask("join", id=cid, member=who(3)))["error"])
+        self.assertTrue((await c.ask("join", id=cid, member=who(2)))["ok"])         # the same character
+        self.assertEqual(self.s.taken(cid), 2)
+        await c.ask("setout"); await c.ask("leave")                                 # leaving by themselves is different
+        self.assertEqual(self.s.taken(cid), 1)
+        self.s.kept[cid] = {"x": (1, 0, "elsewhere")}
+        self.s.expire()
+        self.assertEqual((self.s.kept, self.s.taken(cid)), ({}, 1))
 
     def test_limits_count_a_whole_ipv6_network(self):
         self.assertEqual(cs.network("2001:db8:1:2::5"), cs.network("2001:db8:1:2:ffff::1"))

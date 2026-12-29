@@ -6,8 +6,11 @@
 #include "memory.h"
 #include "online_draw.h"
 #include "online_menu.h"
+#include "online_people.h"
+#include "online_scale.h"
 #include "runtime_log.h"
 
+#include <chrono>
 #include <SDL3/SDL_scancode.h>
 
 #include <array>
@@ -144,6 +147,57 @@ void Preview(CpuContext* ctx) {
     Bring(ctx, wish);
 }
 
+// The world map's page "who plays": whoever wants to come along needs a place in the caravan first. Their press of A waits
+// until the server has answered.
+int g_places = 1, g_asker = -1, g_asked = 0, g_renew = 0;
+Pending g_answer;
+void MapPlaces() {
+    const View v = Look();
+    if (!v.joined && !v.away) { g_asker = -1; g_answer.reset(); return; }
+    static auto last = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last > std::chrono::seconds(1)) { g_places = 1; g_asker = -1; }       // the page has just opened
+    last = now;
+    const uint32_t entries = Mem::Read32(kMenu + 0x828);
+    int count = 1, choosing = 0;
+    bool wants[4] = {};
+    for (uint32_t i = 0; i < 4; ++i) {
+        const uint32_t entry = entries + i * 0x10;                   // WmCharaSelectEntry: 0xA confirmed, 0xB makes a character, 0xD connected
+        if (!i) continue;                                            // player 1's place is taken from the start
+        const bool in = Mem::Read8(entry + 0xA) || Mem::Read8(entry + 0xB);
+        if (Mem::Read8(entry + 0xB) && !choosing) choosing = int(i);
+        count += in;
+        wants[i] = !in && Mem::Read8(entry + 0xD) && (Mem::Read16(0x80244140u + 4 + i * 0x54 + 4) & kA);
+    }
+    Choosing(choosing);
+    const int here = LocalPlayers();
+    if (g_answer) {
+        const Result r = Poll(g_answer);
+        if (r.state != Result::Waiting) {
+            g_answer.reset();
+            if (g_asker >= 0) RT_LOG(RT_TAG_OS) << "online: asked for " << g_asked << " places on the map (player " << g_asker + 1 << "): " << (r.state == Result::Done ? "yes" : r.error) << std::endl;
+            if (r.state == Result::Done) g_places = g_asked;
+            else ShowNotice(r.error, 4);
+            if (r.state == Result::Done && g_asker >= 0) Mem::Write16(0x80244140u + 4 + uint32_t(g_asker) * 0x54 + 4, uint16_t(Mem::Read16(0x80244140u + 4 + uint32_t(g_asker) * 0x54 + 4) | kA));
+            if (g_asker >= 0) wants[g_asker] = false;
+            g_asker = -1;
+            g_renew = 0;
+        }
+    }
+    int room = std::max(g_places, here) - count;
+    for (uint32_t i = 1; i < 4; ++i) {
+        if (!wants[i]) continue;
+        if (!g_answer && room > 0) { --room; continue; }
+        const uint32_t pressed = 0x80244140u + 4 + i * 0x54 + 4;
+        Mem::Write16(pressed, uint16_t(Mem::Read16(pressed) & ~kA));
+        if (g_answer) continue;
+        g_asker = int(i); g_asked = count + 1;
+        g_answer = AskPlaces(g_asked);
+    }
+    // The server keeps it for a moment only, and hears when somebody steps back.
+    if (!g_answer && ++g_renew > 100 && (count > here || g_places > here)) { g_renew = 0; g_asked = std::max(count, here); g_answer = AskPlaces(g_asked); }
+}
+
 } // namespace MakeCode
 
 void MakeFrame(CpuContext* ctx) {
@@ -220,7 +274,7 @@ extern "C" void online_model_800eeb1c(CpuContext* ctx) {
 REGISTER_NATIVE_FUNCTION_AS(0x800EEB1C, online_model_800eeb1c, "online_model_800eeb1c");
 
 // The page "who plays" stands still and unseen meanwhile.
-extern "C" void online_choose_800f0a70(CpuContext* ctx) { if (!(MakeCode::g_open && MakeCode::g_map)) func_800F0A70(ctx); }
+extern "C" void online_choose_800f0a70(CpuContext* ctx) { if (!FfccSmooth::Drawing()) MakeCode::MapPlaces(); if (!(MakeCode::g_open && MakeCode::g_map)) func_800F0A70(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800F0A70, online_choose_800f0a70, "online_choose_800f0a70");
 extern "C" void online_stand_800f2b00(CpuContext* ctx) { if (!(MakeCode::g_open && MakeCode::g_map)) func_800F2B00(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800F2B00, online_stand_800f2b00, "online_stand_800f2b00");

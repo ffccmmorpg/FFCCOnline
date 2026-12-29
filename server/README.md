@@ -83,7 +83,16 @@ where its characters are and what they do, and hears about everyone else in the 
 - `tell`: something that happened (a hit, a fallen monster, helping a friend up), passed on as `told` to the travellers of the
   same caravan in the same area. Strangers see each other but never affect each other.
   At most 16 characters see each other in one place; when more come, they are split into groups. The members of a caravan
-  always end up in the same group, and at most 16 can be out with one caravan.
+  always end up in the same group.
+
+A caravan is for four players at a time, or for two or three if whoever creates it says so (`limit` in the copy). Everybody
+counts: each player on a PC, somebody who is still choosing a character, and for 45 seconds a traveller whose connection
+ended without leaving through the menu. The list and the camp show it as "3/4 players".
+
+- `hold` (a caravan, with the answer to its password if it has one) keeps a place while a character is chosen, for ten minutes
+  at most; without a caravan it gives the place back.
+- `places` asks for so many places for one PC, before one more player there may join in camp or on the world map.
+- Games from before build 9 do not ask. They are refused when they join or set out with too many.
 
 Enemies are for everybody who travels with the caravan, four at most, as in the original with that many players: more of them,
 with more health. Their health follows when somebody joins or leaves in the middle of a level, and wounds stay in proportion;

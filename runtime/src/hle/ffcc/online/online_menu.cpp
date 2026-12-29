@@ -57,7 +57,7 @@ struct State {
     Clock::time_point nextCheck{}, nextList{};
 
     std::string newName, newPassword;
-    int newCrest = 0, newPrizes = 0;
+    int newCrest = 0, newPrizes = 0, newLimit = 4;
 
     std::vector<Character> characters;
     Character draft;
@@ -213,11 +213,21 @@ void EnterCaravans(const SavedServer& s) {
         g.back.back().second = 0;
     });
 }
-void EnterCharacters(const Caravan& c) {
-    g.caravan = c;
-    g.characters = LoadCharacters();
-    Go(Page::Characters);
+void EnterCharacters(const Caravan& c, const std::string& password = "") {      // with a place in the caravan from here on
+    g.password = password;
+    WaitFor("Asking for a place...", HoldPlace(c, password), [c, password](const Result& r) {
+        if (r.state == Result::NeedPassword) {
+            OpenField("Password of " + c.name, "", 24, true, false, [c](const std::string& p) { EnterCharacters(c, p); });
+        } else if (r.state != Result::Done) { g.password.clear(); Say(r.error); }
+        else {
+            g.caravan = c;
+            g.characters = LoadCharacters();
+            Go(Page::Characters);
+        }
+    });
 }
+bool Full(const Caravan& c) { return c.players >= c.limit; }
+std::string Places(const Caravan& c) { return std::to_string(std::max(0, c.players)) + "/" + std::to_string(c.limit) + " players"; }
 void EnterCamp() {
     const std::vector<Character> all = Roster();
     g_journey.party = {all.empty() ? 0 : all.front().slot, -1, -1, -1};
@@ -307,10 +317,9 @@ void InputCaravans(uint16_t p) {
         return;
     }
     if (!(p & kA)) return;
-    g.password.clear();
     if (g.cursor < count) EnterCharacters(g.own[size_t(g.cursor)]);
     else if (g.cursor == count) { g.nextList = Clock::now(); Go(Page::OpenCaravans); }
-    else { g.newName.clear(); g.newPassword.clear(); g.newCrest = g.newPrizes = 0; Go(Page::NewCaravan); }
+    else { g.newName.clear(); g.newPassword.clear(); g.newCrest = g.newPrizes = 0; g.newLimit = 4; Go(Page::NewCaravan); }
 }
 
 void InputOpenCaravans(uint16_t p) {
@@ -318,13 +327,13 @@ void InputOpenCaravans(uint16_t p) {
     const int count = int(v.caravans.size());
     MoveInList(count, p);
     if (p & kB) { Back(); return; }
-    if (p & kA && g.cursor < count) { g.password.clear(); EnterCharacters(v.caravans[size_t(g.cursor)]); }
+    if (p & kA && g.cursor < count) EnterCharacters(v.caravans[size_t(g.cursor)]);
 }
 
 void InputVersions(uint16_t p) {
     if (g.versions.mayReplace) Step(g.cursor, 2, p, kUp, kDown);
     else g.cursor = 1;
-    if (p & kB) { LeaveCaravan(); Back(); return; }
+    if (p & kB) { LeaveCaravan(); while (g.page != Page::Caravans && g.page != Page::OpenCaravans && g.page != Page::Closed) Back(); return; }
     if (!(p & kA)) return;
     WaitFor("Getting the caravan ready...", ChooseVersion(g.cursor == 0), [](const Result& r) {
         if (r.state != Result::Done) { Say(r.error); return; }
@@ -335,16 +344,17 @@ void InputVersions(uint16_t p) {
 }
 
 void InputNewCaravan(uint16_t p) {
-    Step(g.cursor, 5, p, kUp, kDown);
+    Step(g.cursor, 6, p, kUp, kDown);
     if (p & kB) { Back(); return; }
-    if (g.cursor == 3 && Step(g.newPrizes, 2, p, kLeft, uint16_t(kRight | kA))) return;
+    if (int more = g.newLimit - 2; g.cursor == 3 && Step(more, 3, p, kLeft, uint16_t(kRight | kA))) { g.newLimit = more + 2; return; }
+    if (g.cursor == 4 && Step(g.newPrizes, 2, p, kLeft, uint16_t(kRight | kA))) return;
     if (g.cursor == 1 && Step(g.newCrest, 4, p, kLeft, kRight)) return;
     if (!(p & kA)) return;
     if (g.cursor == 0) OpenField("Caravan name", g.newName, 14, false, false, [](const std::string& t) { g.newName = Trim(t); g.cursor = 1; });
     else if (g.cursor == 1) { g.newCrest = (g.newCrest + 1) % 4; g.sound = 1; }
     else if (g.cursor == 2) OpenField("Password (empty: everyone may join)", g.newPassword, 24, true, true, [](const std::string& t) { g.newPassword = t; g.cursor = 3; });
     else if (g.newName.empty()) Say("Give your caravan a name first.");
-    else WaitFor("Creating the caravan...", CreateCaravan(g.newName, g.newCrest, g.newPrizes, g.newPassword), [](const Result& r) {
+    else WaitFor("Creating the caravan...", CreateCaravan(g.newName, g.newCrest, g.newPrizes, g.newLimit, g.newPassword), [](const Result& r) {
         if (r.state != Result::Done) { Say(r.error); return; }
         Back();
         g.own = LoadCaravans();
@@ -356,7 +366,7 @@ void InputNewCaravan(uint16_t p) {
 void InputCharacters(uint16_t p) {
     const int count = int(g.characters.size());
     MoveInPlaces(Pages(g.characters.size()), p);
-    if (p & kB) { Back(); return; }
+    if (p & kB) { FreePlace(); Back(); return; }
     if (p & kStart && g.cursor < count) {
         const Character c = g.characters[size_t(g.cursor)];
         Ask("Say farewell to " + c.name + "?\nThis removes the character from this PC.", [c] { DeleteCharacter(c.uid); g.characters = LoadCharacters(); g.cursor = std::min(g.cursor, Pages(g.characters.size()) * kPlaces - 1); });
@@ -459,10 +469,17 @@ void InputCompanion(uint16_t p) {
     } else if (InRecord(g_journey.who.data, slot)) Say("This character is away on another memory card.");
     else MakeCompanion(slot);
 }
+void BringAlong(int player);
 void InputOther(int player, uint16_t p) {
     int& mine = g_journey.party[size_t(player)];
     if (p & kB && mine >= 0) { ComeAlong(player, -1); g.sound = 3; return; }
     if (!(p & (kA | kStart))) return;
+    WaitFor("Asking for a place...", AskPlaces(int(Companions().size()) + (mine < 0 ? 2 : 1)), [player](const Result& r) {
+        if (r.state != Result::Done) Say(r.error); else BringAlong(player);
+    });
+}
+void BringAlong(int player) {
+    int& mine = g_journey.party[size_t(player)];
     const std::vector<Character> free = Free();
     const std::vector<uint8_t>& data = g_journey.who.data;
     if (mine < 0 && data.size() == kRecord * kRecords + 16) {                 // as last time
@@ -591,12 +608,13 @@ void DrawCaravans(Painter& p, const View& v) {
         Caravan c = open ? v.caravans[size_t(i)] : g.own[size_t(i)];
         const auto same = [&c](const Caravan& o) { return o.door == c.door; };
         const bool mine = !open || std::any_of(g.own.begin(), g.own.end(), same);
-        if (!open) if (const auto it = std::find_if(v.caravans.begin(), v.caravans.end(), same); it != v.caravans.end()) { c.online = it->online; c.out = it->out; }
+        if (!open) if (const auto it = std::find_if(v.caravans.begin(), v.caravans.end(), same); it != v.caravans.end()) { c.online = it->online; c.out = it->out; c.players = it->players; c.limit = it->limit; }
+        if (!c.online && !open) c.players = std::max(0, c.players);
         for (int k = 0; k < 2; ++k) p.Crest(c.crest, 88, y, 42);
         p.Line(140, y + kUpper, c.name, i == g.cursor ? kGold : kCream, 0.95f);
-        p.Line(140, y + kLower, c.unsaved ? "No saved progress yet" : c.members ? "Year " + std::to_string(c.year) + ", " + Count(c.members, "member", "members") + ", " + Ago(c.played) : "Has not set out yet", kCream, 0.7f, 0, 0.85f);
-        p.Line(416, y + kUpper, open && mine ? "You are a member" : c.locked ? "Password" : "Open to all", open && mine ? kGold : c.locked ? kGrey : kCream, 0.75f);
-        p.Line(416, y + kLower, !c.out.empty() ? c.out + " is travelling" : c.online ? std::to_string(c.online) + " in camp" : "Nobody in camp", c.online ? kGold : kCream, 0.7f);
+        p.Line(140, y + kLower, c.unsaved ? "No saved progress yet" : c.members ? "Year " + std::to_string(c.year) + ", " + Count(c.members, "member", "members") + ", " + (open ? mine ? "joined" : c.locked ? "password" : "open to all" : Ago(c.played)) : "Has not set out yet", kCream, 0.7f, 0, 0.85f);
+        if (c.players >= 0) p.Line(416, y + kUpper, Places(c) + (Full(c) ? ", full" : ""), Full(c) ? kGrey : c.players ? kGold : kCream, 0.8f);
+        p.Line(416, y + kLower, !c.out.empty() ? c.out + " is travelling" : c.online && c.players < 0 ? std::to_string(c.online) + " in camp" : c.online ? "In camp" : "Nobody in camp", c.online ? kGold : kCream, 0.7f);
     }
     Arrows(p, rows);
     p.Help(open ? (count ? "A: Join this caravan   B: Back" : "B: Back") : g.cursor < count ? "A: Continue   START: Delete   B: Back"
@@ -639,14 +657,16 @@ void DrawNewCaravan(Painter& p) {
     Entry(p, 0, "Name", g.newName.empty() ? "..." : g.newName, false);
     Entry(p, 1, "Crest", std::to_string(g.newCrest + 1), true);
     Entry(p, 2, "Password", g.newPassword.empty() ? "None" : std::string(g.newPassword.size(), '*').substr(0, 12), false);
-    Entry(p, 3, "Prizes", g.newPrizes == kShared ? "Shared" : "One each", true);
-    p.Plaque(250, 312, 230, g.cursor == 4, "Create");
-    if (g.cursor == 4) p.Hand(98, 318);
+    Entry(p, 3, "Players", g.newLimit == 2 ? "2" : "Up to " + std::to_string(g.newLimit), true);
+    Entry(p, 4, "Prizes", g.newPrizes == kShared ? "Shared" : "One each", true);
+    p.Plaque(250, 332, 230, g.cursor == 5, "Create");
+    if (g.cursor == 5) p.Hand(98, 338);
     const char* const help[] = {"The name everyone sees, and the name of your village.", "LEFT, RIGHT: Choose the crest.",
                                        "New members need it once. Leave it empty to let everyone in.",
+                                       "LEFT, RIGHT: How many may play together, those on one PC included.",
                                        g.newPrizes == kShared ? "After a level, several players may choose the same prize." : "After a level you choose in turn. Each prize goes to one player.",
                                        "A: Create the caravan   B: Back"};
-    p.Help(help[g.cursor % 5]);
+    p.Help(help[g.cursor % 6]);
 }
 
 // The game draws the places themselves, online_slots.cpp.
@@ -668,7 +688,7 @@ void DrawCamp(Painter& p, const View& v) {
     p.Panel(kPanelX, kPanelY, kPanelW, kPanelH);
     p.Title(v.caravan.name);
     for (int i = 0; i < 2; ++i) p.Crest(v.caravan.crest, 92, 94, 48);
-    p.Line(156, 108, "Year " + std::to_string(v.caravan.year) + (v.caravan.prizes == kShared ? ", shared prizes" : ""), kGold, 0.95f);
+    p.Line(156, 108, "Year " + std::to_string(v.caravan.year) + (v.caravan.prizes == kShared ? ", shared prizes" : "") + (v.caravan.players >= 0 ? ", " + Places(v.caravan) : ""), kGold, 0.85f);
     // Everybody has a row, those who share a PC below each other.
     struct Row { const Member* who; const Member* of; int hidden; };
     std::vector<Row> rows;
@@ -687,7 +707,7 @@ void DrawCamp(Painter& p, const View& v) {
         for (size_t i = 0; i < shown; ++i) rows.push_back({&more[i], &m, 0});
         if (m.online && !mine && m.ready > 0) rows.push_back({nullptr, &m, 0});
     }
-    p.Line(156, 129, v.caravan.out.empty() ? "The caravan is in camp." : out > 1 ? v.caravan.out + " and " + std::to_string(out - 1) + " more are travelling." : v.caravan.out + " is travelling. Set out to join in!", kCream, 0.7f);
+    p.Line(156, 129, v.caravan.choosing > 0 ? (v.caravan.choosing > 1 ? std::to_string(v.caravan.choosing) + " friends are" : std::string("A friend is")) + " choosing a character." : v.caravan.out.empty() ? "The caravan is in camp." : out > 1 ? v.caravan.out + " and " + std::to_string(out - 1) + " more are travelling." : v.caravan.out + " is travelling. Set out to join in!", kCream, 0.7f);
     const size_t down = rows.size() > 8 ? 6 : 4;            // rows in each of the two columns
     const float step = 132 / float(down), face = down > 4 ? step + 3 : step, size = down > 4 ? 0.7f : 0.85f;
     for (size_t i = 0; i < std::min(rows.size(), down * 2); ++i) {
@@ -712,7 +732,7 @@ void DrawCamp(Painter& p, const View& v) {
         p.Shade(x - 5, 286, 113, 26, 0.3f);
         p.Line(x, 299, std::to_string(i + 1), kGold, 0.7f);
         if (c != all.end()) { p.Face(c->tribe, c->gender, c->look, x + 14, 286, 25); p.Line(x + 44, 299, c->name, kCream, 0.7f); }
-        else p.Line(x + 18, 299, "A: Join", kGrey, 0.62f);
+        else p.Line(x + 18, 299, Full(v.caravan) ? "Full" : "A: Join", kGrey, 0.62f);
     }
     if (!v.caravan.where.empty()) {
         p.Plaque(320, 332, 240, g.cursor == 0, "Join Your Friends");

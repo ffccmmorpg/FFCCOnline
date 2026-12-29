@@ -48,6 +48,8 @@ struct Caravan {
     std::string where;              // the scene the travellers are in; empty: on the world map
     int crest = 0, online = 0, members = 0, year = 1, party = 0;     // party: how many are out
     int prizes = 0;                 // kOneEach, kShared
+    int players = -1, limit = 4;    // how many places are taken, whoever still chooses a character included (-1: an older server does not say), of how many
+    int choosing = 0;               // of those: not in the camp yet
     int64_t played = 0;
     bool locked = false;
     bool unsaved = false;           // this PC's copy has no progress in it yet
@@ -89,11 +91,15 @@ Result Poll(const Pending& p);
 Pending Connect(const std::string& address);
 void Disconnect();
 Pending RefreshCaravans();
-Pending CreateCaravan(const std::string& name, int crest, int prizes, const std::string& password);
+Pending CreateCaravan(const std::string& name, int crest, int prizes, int limit, const std::string& password);
+Pending HoldPlace(const Caravan& caravan, const std::string& password);     // while a character is chosen for it; refused when it is full
+void FreePlace();
+Pending AskPlaces(int players);             // before one more on this PC: so many, whoever is choosing a character included
 Pending JoinCaravan(const Caravan& caravan, const Character& who, const std::string& password);
 Pending ChooseVersion(bool mine);           // after TwoVersions; the other one is put away in caravans/backup
 Pending SetOut();
 void CampPlayers(std::vector<Character> mates, int ready = 0);      // who else plays on this PC, and who is still choosing
+void Choosing(int player);                  // on the way: 1 to 3, that player is choosing a character; 0: nobody
 void LeaveCaravan();
 // Progress is on this PC's disk when this returns (false: it could not be written), and sent as soon as the connection allows.
 bool StoreProgress(const std::vector<uint8_t>& data, int year);
