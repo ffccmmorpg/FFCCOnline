@@ -99,8 +99,6 @@ the controls, **F10** the settings, **Start** or **Y** opens your own menu. More
 
 - The moogles' minigames and the radar, which ran on the handhelds, are not there.
 - Some effects are not drawn as on the GameCube yet.
-- An earlier version closed by itself on rare occasions shortly after starting. If you see it, please open an issue with the log.
-- A question put to one player by name can only be answered by that player, and nothing on the screen says so. The original does the same.
 
 Bug reports and pull requests are welcome, see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
