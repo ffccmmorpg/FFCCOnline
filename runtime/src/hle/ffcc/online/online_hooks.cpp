@@ -80,6 +80,18 @@ void WriteGuest(uint32_t addr, const uint8_t* data, size_t size) { for (size_t i
 
 bool ModeScreen() { return g_frame - g_modeSeen < 4; }
 
+// The mode screen listens 50 frames after it appears, and also remembers a press from its very first frame. A press that
+// reached the game before our menu listens would go on without asking "Local or Online".
+constexpr int kModeListens = 52;
+int g_titleLeft = -1000;         // the title was fading out after a choice
+bool ModeOpens() { return ModeScreen() ? g_frame - g_modeSince < kModeListens : g_frame - g_titleLeft < 4; }
+void HoldChoice() {
+    for (uint32_t i = 0; i < 5; ++i) {
+        const uint32_t pad = 0x80244140u + 4 + i * 0x54;
+        for (uint32_t at : {0u, 2u, 4u, 6u, 0xCu, 0xEu, 0x10u}) ::Memory::Write16(pad + at, uint16_t(::Memory::Read16(pad + at) & ~(kA | kStart)));
+    }
+}
+
 void SendToGame() {
     // The script reads controller 1; the game keeps a merged copy in slot 5.
     for (const uint32_t pad : {0x80244140u + 4, 0x80244140u + 4 + 4 * 0x54}) {
@@ -221,6 +233,8 @@ void PadFrame() {
         if (::Memory::TryRead32(kWorldState, world) && world >= 0x80000000u && ::Memory::Read32(kMenuPcs + 0x740) == 1 &&
             ::Memory::Read16(world + 0x1C) == 6) EndJourney();       // back at the title
     }
+    if (uint32_t title = 0; !g_loaded && ::Memory::TryRead32(kWorldState, title) && title >= 0x80000000u && ::Memory::Read32(kMenuPcs + 0x740) == 1 &&
+                            ::Memory::Read16(title + 0x1C) == 6 && ::Memory::Read16(title + 0x10) == 3) g_titleLeft = g_frame;
     const uint16_t held = Held(0, g_before), down = uint16_t(held & ~g_before);
     g_repeat = held && held == g_before ? g_repeat + 1 : 0;
     const uint16_t repeats = g_repeat > 8 && g_repeat % 2 == 0 ? uint16_t(held & (kUp | kDown | kLeft | kRight)) : 0;
@@ -246,6 +260,7 @@ void PadFrame() {
         last = buttons;
         return;
     }
+    if (ModeOpens()) { HoldChoice(); g_before &= uint16_t(~(kA | kStart)); g_leaving = false; if (!MenuOpen()) return; }        // still held when it listens: pressed then
     if (!ModeScreen()) { g_leaving = false; return; }
     if (g_leaving) return;
 
@@ -277,7 +292,7 @@ void PadFrame() {
         } else if (!MenuOpen()) g_swallow = true;
         return;
     }
-    if (g_frame - g_modeSince < 55 || !(down & (kA | kStart)) || ReadScript(2009) != 1) return;
+    if (!(down & (kA | kStart)) || ReadScript(2009) != 1) return;
     if (ReadScript(2010) == 1) { OpenMenu(); SilencePads(); }
 }
 
