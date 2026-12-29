@@ -4,6 +4,10 @@
 > **This is a work in progress, and there are likely to be bugs.** See the [known issues](#known-issues), and please
 > [report](../../issues) what you find, with the log if you can.
 
+> [!NOTE]
+> **Practically everything added in this fork was made with AI** (Anthropic's Claude): code, testing and this readme, directed and
+> play-tested by a person. The projects it is built on are other people's work, see the [credits](#credits).
+
 An unofficial fan project that runs the GameCube game natively on Windows, made for playing it together: one to four players on
 one screen, and caravans that travel together online. It can also use the upgraded textures of the mobile version. No Game Boy Advances, no link cables, no emulator.
 
@@ -132,8 +136,8 @@ Wii, is kept in [`docs/wiicompiled.md`](docs/wiicompiled.md).
 
 Bundled components and their licences are in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
 
-**AI assistance:** this port was developed with Anthropic's Claude (Claude Code) and checked against the running game and the
-decompilation. No decompiled code is compiled into it.
+**AI:** practically all of this fork's own work was done by Anthropic's Claude (Claude Code), and checked against the running game and
+the decompilation. The port it was forked from says that it was developed with Claude, too. No decompiled code is compiled into it.
 
 ## Licence
 
