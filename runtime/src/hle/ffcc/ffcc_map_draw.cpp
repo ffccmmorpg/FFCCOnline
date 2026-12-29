@@ -4,6 +4,7 @@
 // then go out together, set up once. See-through pieces depend on what is behind them: they only pass pieces they do not
 // touch on the screen, and come last.
 #if defined(RECOMP_PROJECT_FFCC)
+#include "ffcc_smooth.h"
 #include "../gx/gx_internal.h"
 #include "abi_bridge.h"
 #include "hle_stubs.h"
@@ -292,6 +293,7 @@ float Distance(uint32_t object) {
 } // namespace
 
 extern "C" void map_object_80029094(CpuContext* ctx) {
+    if (FfccSmooth::Unseen()) return;
     static const bool original = std::getenv("WIICOMPILED_MAP") != nullptr;
     const uint32_t object = ctx->gpr[3], priority = ctx->gpr[4] & 0xFF, count = Memory::Read16(kMap + 0xC);
     if (original) { func_80029094(ctx); return; }

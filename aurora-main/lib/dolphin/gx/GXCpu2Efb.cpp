@@ -4,6 +4,14 @@
 
 #include <dolphin/gx/GXCpu2Efb.h>
 
+// As GXPeekZ, but the picture being drawn is not the one to look at next time.
+extern "C" void aurora_peek_z_only(u16 x, u16 y, u32* z) {
+  aurora::gfx::depth_peek::poll();
+  if (!aurora::gfx::depth_peek::read_latest(x, y, *z)) {
+    *z = g_gxState.clearDepth & 0x00ffffffu;
+  }
+}
+
 void GXPeekZ(u16 x, u16 y, u32* z) {
   aurora::gfx::depth_peek::poll();
 

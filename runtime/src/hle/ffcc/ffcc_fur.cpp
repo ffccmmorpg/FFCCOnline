@@ -4,6 +4,7 @@
 // still sets up lights, shadows and materials, but works on a copy of the model whose lists are empty; at the moment a layer's
 // hair pattern is loaded, the layer goes out whole: one table of positions, and the model's own list of corners.
 #if defined(RECOMP_PROJECT_FFCC)
+#include "ffcc_smooth.h"
 #include "../gx/gx_internal.h"
 #include "abi_bridge.h"
 #include "hle_stubs.h"
@@ -156,6 +157,7 @@ extern "C" void fur_800e25e8(CpuContext* ctx) {
     static const bool original = std::getenv("WIICOMPILED_FUR") != nullptr;             // =original, to compare
     static bool touched = false;
     if (!touched) { touched = true; for (uint32_t at = kCopy; at < kPlaces + kPlacesSize; at += 4096) Memory::Write32(at, 0); }
+    if (FfccSmooth::Unseen()) return;
     const uint32_t model = ctx->gpr[3];
     if (original || (Memory::Read8(model + 0x10C) & 0x40) == 0 || !CopyModel(model)) { func_800E25E8(ctx); return; }
     ctx->gpr[3] = kCopy;

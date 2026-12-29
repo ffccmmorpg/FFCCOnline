@@ -15,6 +15,8 @@ int Picture();                  // which one after the game frame, from 1
 uint32_t Tick();                // game frames so far
 bool Cut();                     // the camera jumped in this game frame: everything is where it is, nothing on its way
 bool WorldTurned();             // the title screen or world map went on to another screen while drawing: nothing in between
+bool Unseen();                  // the game draws a picture of its own that nobody will see: scenery and characters can be left out
+bool KeepsCopy(CpuContext* ctx, uint32_t to, uint32_t place, uint32_t size);   // before a part of the picture is copied; true: it is there already
 void Reset();                   // the scene is thrown away: there is no earlier game frame to go on from
 bool Enabled();
 void SetEnabled(bool on);

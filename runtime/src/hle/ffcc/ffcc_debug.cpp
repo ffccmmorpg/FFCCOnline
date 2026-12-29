@@ -76,7 +76,7 @@ void Record() {
         }
         return;
     }
-    if (const uint32_t n = frame++; n >= first && n <= last && (n - first) % step == 0) {
+    if (const uint32_t n = frame++; !FfccSmooth::Unseen() && n >= first && n <= last && (n - first) % step == 0) {
         const std::string path = std::string(dir) + "/n" + std::to_string(n) + ".png";
         aurora_request_frame_capture(aurora::gfx::current_frame() + 1u, path.c_str());
     }
@@ -193,7 +193,25 @@ extern "C" void func_800654B4(CpuContext* ctx);   // pppDrawShape
 extern "C" void skip_800654b4(CpuContext* ctx) { if (!Skipped(0x800654B4u)) func_800654B4(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800654B4, skip_800654b4, "skip_800654b4");
 extern "C" void func_8007096C(CpuContext* ctx);   // CChara::CModel::Draw
-extern "C" void skip_8007096c(CpuContext* ctx) { if (!Skipped(0x8007096Cu)) func_8007096C(ctx); }
+extern "C" void func_8003CA30(CpuContext* ctx);   // CMaterialSet::SetTextureSet
+extern "C" void func_80043F48(CpuContext* ctx);   // CTexAnimSet::SetTexGen
+extern "C" void skip_8007096c(CpuContext* ctx) {
+    // What an effect hangs on a character is drawn with it.
+    const auto bare = [&] { for (uint32_t at = 0xF0; at <= 0x108; at += 4) if (Memory::Read32(ctx->gpr[3] + at)) return false; return true; };
+    if (Skipped(0x8007096Cu)) return;
+    if (!FfccSmooth::Unseen() || !bare()) { func_8007096C(ctx); return; }
+    // Its textures and where they are scrolled to stay behind, and the next picture may use them before it draws this one.
+    const uint32_t model = ctx->gpr[3], materials = Memory::Read32(Memory::Read32(model + 0xA4) + 0x24), scrolls = Memory::Read32(model + 0xD4);
+    if (Memory::ReadFloat32(model + 0x9C) == 0) return;
+    ctx->gpr[3] = materials; ctx->gpr[4] = Memory::Read32(model + 0xB0); func_8003CA30(ctx);
+    if (scrolls != 0) { ctx->gpr[3] = scrolls; func_80043F48(ctx); }
+}
+extern "C" void func_80070690(CpuContext* ctx);   // CChara::CModel::DrawShadow
+extern "C" void unseen_80070690(CpuContext* ctx) { if (!FfccSmooth::Unseen() || Memory::Read32(ctx->gpr[3] + 0xF8) || Memory::Read32(ctx->gpr[3] + 0x100)) func_80070690(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x80070690, unseen_80070690, "unseen_80070690");
+extern "C" void func_8002E338(CpuContext* ctx);   // COctTree::Draw
+extern "C" void unseen_8002e338(CpuContext* ctx) { if (!FfccSmooth::Unseen()) func_8002E338(ctx); }
+REGISTER_NATIVE_FUNCTION_AS(0x8002E338, unseen_8002e338, "unseen_8002e338");
 REGISTER_NATIVE_FUNCTION_AS(0x8007096C, skip_8007096c, "skip_8007096c");
 extern "C" void func_80087FD0(CpuContext* ctx);   // pppDrawMdlTs
 extern "C" void skip_80087fd0(CpuContext* ctx) { if (!Skipped(0x80087FD0u)) func_80087FD0(ctx); }

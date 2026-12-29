@@ -193,10 +193,12 @@ PPC_NATIVE_OVERRIDE_VOID(801a6800, GX__GetViewportv_801733e0, (uint32_t oa), (oa
 // With zeros every sample reads "occluded" and the flare never draws. Aurora keeps a readback of
 // the depth attachment (gfx/depth_peek.cpp); forward to it and write the 24-bit Z back to the
 // guest pointer. Only GXPeekZ is linked into FFCC (GXPeekARGB/GXPoke* are UNUSED in the MAP).
+extern "C" void aurora_peek_z_only(u16 x, u16 y, u32* z);
 extern "C" void GX__PeekZ_ffcc(uint32_t x, uint32_t y, uint32_t za)
 {
     u32 z = 0;
-    GXPeekZ(static_cast<u16>(x), static_cast<u16>(y), &z);
+    if (FfccSmooth::Unseen()) aurora_peek_z_only(static_cast<u16>(x), static_cast<u16>(y), &z);     // there is no scenery in it
+    else GXPeekZ(static_cast<u16>(x), static_cast<u16>(y), &z);
     if (za != 0) {
         Memory::Write32(za, z);
     }
@@ -221,6 +223,7 @@ extern "C" void func_80016968(CpuContext* ctx);     // CGraphic::CreateSmallBack
 extern "C" void func_800DE29C(CpuContext* ctx);     // BlurChara_AfterDrawModelCallback
 extern "C" void func_80017980(CpuContext* ctx);     // CGraphic::GetBackBufferRect2(dst, ...)
 
+extern bool g_copyIsThere;                          // gx_copy.cpp: the texture was made a moment ago, leave it
 namespace {
 enum class Blurring { No, SmallPicture, Glow } g_blurring = Blurring::No;
 int g_blurCopies = 0;               // since it began
@@ -242,6 +245,7 @@ extern "C" void small_back_texture_80016968(CpuContext* ctx) {
 }
 extern "C" void blur_chara_800de29c(CpuContext* ctx) { WhileBlurring(ctx, Blurring::Glow, func_800DE29C); }
 extern "C" void back_buffer_rect_80017980(CpuContext* ctx) {
+    g_copyIsThere = FfccSmooth::KeepsCopy(ctx, ctx->gpr[4] + ctx->gpr[10], ctx->gpr[6] << 16 | (ctx->gpr[7] & 0xFFFF), ctx->gpr[8] << 16 | (ctx->gpr[9] & 0xFFFF));
     ++g_blurCopies;
     if (g_blurCopies == 1) g_blurSaved = ctx->gpr[4];
     // Four copies hold the quarters of the screen at full size, the fifth is the small picture.
@@ -249,6 +253,7 @@ extern "C" void back_buffer_rect_80017980(CpuContext* ctx) {
                        (g_blurring == Blurring::Glow && g_blurCopies > 1 && ctx->gpr[4] != g_blurSaved);
     if (small) aurora_set_unscaled_copies(true);
     func_80017980(ctx);
+    g_copyIsThere = false;
     if (small) aurora_set_unscaled_copies(false);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x80016968, small_back_texture_80016968, "small_back_texture_80016968");

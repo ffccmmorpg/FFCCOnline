@@ -276,6 +276,49 @@ void DrawBetween(CpuContext* ctx, double part, Clock::time_point showAt, bool ch
     }
 }
 
+// ---- the game's own picture when only ours are shown
+// Its drawing still has to run, because it counts fades and menus on. But the scenery and the characters are most of the
+// work, change nothing in the game, and are left out. Some effects keep a copy of the picture for later: for the trail of the
+// motion blur and for a wanted copy of the screen everything is drawn. For copies nobody could foresee the picture is drawn
+// once more, whole; those that our pictures make for themselves all the time do not count.
+bool g_unseen = false;                                // our pictures were shown and this one will not be
+int g_leftOut = 0;                                    // 0: not decided yet, 1: yes, -1: no
+bool g_again = false;
+struct ScreenCopy { uint32_t to, place, size, tick; bool again; int ticks; };      // ticks: in how many game frames in a row
+std::vector<ScreenCopy> g_copies;
+
+bool LeftOut() {
+    if (!g_unseen || g_drawing) return false;
+    if (g_leftOut == 0) {
+        constexpr uint32_t kGraphicPcs = 0x80268E90u, kWanted = 0xBC, kBlurMode = 0xE4, kBlurFades = 0xE8, kBlurs = 0x7358;
+        g_leftOut = R32(kGraphicPcs + kWanted) || R32(kGraphicPcs + kBlurMode) || R32(kGraphicPcs + kBlurFades) || R32(kGraphic + kBlurs) ? -1 : 1;
+    }
+    return g_leftOut > 0;
+}
+
+void DrawAgain(CpuContext* ctx) {
+    const int32_t interrupts = OS__DisableInterrupts_801a65ac();
+    AxDspHle::JoinMixWorker();
+    Copy(false, [](uint32_t, size_t) {});
+    const auto menus = FfccMenus::Keep();
+    const auto registers = std::make_unique<CpuContext>(*ctx);
+    g_drawing = g_again = true;
+    g_part = 1;
+    GXSetColorUpdate(GX_TRUE);
+    GXSetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+    EnsureAuroraFrameActive();
+    GXDrawDone();
+    GXCopyDisp(::Memory::GetPointer(R32(kGraphic + 0x71E4)), GX_TRUE);      // an empty screen
+    CallDrawing(ctx);
+    Copy(true, [](uint32_t at, size_t size) { GxGuestWrite::NotifyWrite(at, uint32_t(size)); });
+    FfccMenus::PutBack(menus);
+    *ctx = *registers;
+    g_drawing = g_again = false;
+    func_80102FB4(ctx);
+    *ctx = *registers;
+    OS__RestoreInterrupts_801a65d4(interrupts);
+}
+
 // ---- when to show what
 double g_refresh = 0;                                 // of the screen the window is on
 Clock::time_point g_next{};                           // the next picture of our own is for this moment
@@ -341,7 +384,8 @@ void BeforeFlip() {
     if (g_slow.game) std::this_thread::sleep_for(std::chrono::milliseconds(g_slow.game));
     if (g_left != Clock::time_point{}) { auto t = g_left; const double ms = Since(t); g_games += (std::min(ms, 60.0) - g_games) * 0.1; }
     if (g_instead) aurora_skip_next_presentation();
-    g_instead = false;
+    g_instead = g_unseen = false;
+    g_leftOut = 0;
 }
 void AfterFlip(CpuContext* ctx) {
     // WIICOMPILED_SMOOTH_FLIP=<n>: as if somebody switched the setting every n game frames.
@@ -406,9 +450,35 @@ void AfterFlip(CpuContext* ctx) {
     static const bool check = std::getenv("WIICOMPILED_SMOOTH_CHECK") != nullptr;
     if (check) DrawBetween(ctx, 1, start, true);
     g_picture = 0;
+    // WIICOMPILED_SMOOTH_UNSEEN=0: the game's own pictures are always whole; 1: never, and not shown either.
+    static const char* const unseen = std::getenv("WIICOMPILED_SMOOTH_UNSEEN");
+    if (unseen && *unseen != '0' && FixedPictures() > 1) g_instead = true;
+    g_unseen = g_instead && !(unseen && *unseen == '0');
     g_left = Clock::now();
 }
 } // namespace SmoothImpl
+
+namespace FfccSmooth {
+bool Unseen() { return LeftOut(); }
+bool KeepsCopy(CpuContext* ctx, uint32_t to, uint32_t place, uint32_t size) {
+    const auto find = [&] { return std::find_if(g_copies.begin(), g_copies.end(), [&](const ScreenCopy& c) { return c.to == to && c.place == place && c.size == size; }); };
+    std::erase_if(g_copies, [](const ScreenCopy& c) { return g_tick - c.tick > 1; });
+    if (g_drawing) {
+        const auto known = find();
+        if (known == g_copies.end()) g_copies.push_back({to, place, size, g_tick, g_again, 1});
+        else { known->ticks += known->tick != g_tick; known->tick = g_tick; known->again = g_again; }
+        return false;
+    }
+    if (!LeftOut()) return false;
+    if (const auto known = find(); known != g_copies.end()) {
+        if (known->again && known->tick == g_tick) return true;
+        if (known->ticks > 2) return false;           // less often may be an effect that wants it once, seen first in a picture of ours
+    }
+    DrawAgain(ctx);
+    if (FfccStats::Enabled()) RT_LOGF(RT_TAG_GX, "smooth: a copy of the screen to %08X was wanted, drawn again\n", to);
+    return find() != g_copies.end();
+}
+}
 
 extern "C" void smooth_flip_80047528(CpuContext* ctx) { SmoothImpl::BeforeFlip(); func_80047528(ctx); SmoothImpl::AfterFlip(ctx); ++SmoothImpl::g_tick; }
 REGISTER_NATIVE_FUNCTION_AS(0x80047528, smooth_flip_80047528, "smooth_flip_80047528");

@@ -42,8 +42,12 @@ void RememberEfbCopyDestination(uint32_t addr, uint32_t size) {
 
 } // namespace
 
+// Set while the game asks for a copy that is there already (hle/ffcc/ffcc_smooth.cpp): the memory it clears
+// for it is not the end of that copy.
+bool g_copyIsThere = false;
+
 void InvalidateEfbCopyDestinationsForRange(uint32_t addr, uint32_t size) {
-    if (size == 0) {
+    if (size == 0 || g_copyIsThere) {
         return;
     }
 
@@ -194,6 +198,7 @@ extern "C" void GX__CopyTex_8016fd74(uint32_t da, uint32_t c) {
         }
     }
 #endif
+    if (g_copyIsThere) return;
     EnsureAuroraFrameActive();
     // Match GX FIFO ordering: texture copies observe all prior draws.
     GXDrawDone();
