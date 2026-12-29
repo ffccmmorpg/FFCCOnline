@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cmath>
 #include <cstring>
 
 #if defined(RECOMP_PROJECT_FFCC)
@@ -560,6 +561,24 @@ void online_getcharacter(uint32_t, uint32_t player, uint32_t out) {          // 
 PPC_NATIVE_OVERRIDE_VOID(800cca58, online_wantcharacter, (uint32_t a0, uint32_t a1, uint32_t a2), (a0, a1, a2));     // InitCmakeInfo
 PPC_NATIVE_OVERRIDE_VOID(800cbc4c, online_getcharacter, (uint32_t a0, uint32_t a1, uint32_t a2), (a0, a1, a2));      // GetCMakeInfo
 
+namespace {
+// Behind the names at the end of the game: grass and sky are rows of tiles, just long enough for 4:3; the clouds drift from
+// one side to the other and start again.
+bool StaffLayer(CpuContext* ctx, const char* name) {
+    const bool cloud = std::strncmp(name, "a_cloud", 7) == 0;
+    if (!cloud && std::strcmp(name, "a_gland") != 0 && std::strcmp(name, "a_sky") != 0 && std::strcmp(name, "a_sky2") != 0) return false;
+    const int x = int32_t(ctx->gpr[6]), w = int32_t(ctx->gpr[8]), more = int(std::ceil(320 * (FfccWide::Factor() - 1)));
+    if (w <= 0) return false;
+    const CpuContext asked = *ctx;
+    const auto draw = [&](int at) { *ctx = asked; ctx->gpr[6] = uint32_t(at); func_8006A764(ctx); };
+    if (cloud) { draw(int(std::lround(320 + (x + w / 2.0 - 320) * (640 + w + 2 * more) / (640 + w) - w / 2.0))); return true; }
+    draw(x);
+    if (x <= 0 && x + w > 0) for (int at = x; at > -more;) draw(at -= w);                      // the one at the left edge
+    if (x < 640 && x + w >= 640) for (int at = x + w; at < 640 + more; at += w) draw(at);        // the one at the right edge
+    return true;
+}
+}
+
 extern "C" void online_layer_8006a764(CpuContext* ctx) {
     char name[12] = {};
     for (uint32_t i = 0; i + 1 < sizeof(name); ++i) if ((name[i] = char(::Memory::Read8(ctx->gpr[5] + i))) == 0) break;
@@ -574,7 +593,10 @@ extern "C" void online_layer_8006a764(CpuContext* ctx) {
         if (std::strcmp(name, "mode_m") == 0) DrawMenu(ctx);
         return;
     }
-    const bool bends = (::Memory::Read32(ctx->gpr[1] + 16) >> 1 & 3) == 3, across = int32_t(ctx->gpr[6]) <= 0 && int32_t(ctx->gpr[6]) + int32_t(ctx->gpr[8]) * ctx->fpr[1].d >= 640;
+    if (FfccWide::Factor() != 1 && StaffLayer(ctx, name)) return;
+    const uint32_t flags = ::Memory::Read32(ctx->gpr[1] + 16);
+    const double wide = int32_t(ctx->gpr[8]) * ctx->fpr[1].d, left = int32_t(ctx->gpr[6]) - (flags & 1 ? wide / 2 : 0);      // 1: placed by its middle
+    const bool bends = (flags >> 1 & 3) == 3, across = left <= 0 && left + wide >= 640;
     FfccWide::Screen whole(bends || across || std::strncmp(name, "playmode_bg", 11) == 0);       // what is behind it, or a backdrop
     func_8006A764(ctx);
 }
