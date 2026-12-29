@@ -24,7 +24,7 @@ void func_800164C4(CpuContext*); void func_80016FB0(CpuContext*); void func_8002
 void func_80038050(CpuContext*); void func_80042010(CpuContext*); void func_800462B8(CpuContext*); void func_800771C4(CpuContext*);
 void func_80078ED4(CpuContext*); void func_8007D0E4(CpuContext*); void func_800D7FF8(CpuContext*); void func_800DE8C4(CpuContext*);
 void func_800E46DC(CpuContext*); void func_800F67E0(CpuContext*); void func_80107744(CpuContext*); void func_80109B6C(CpuContext*);
-void func_80023014(CpuContext*); void func_80095F58(CpuContext*); void func_800235C0(CpuContext*); void func_801432E0(CpuContext*); void func_801862A0(CpuContext*);
+void func_80023014(CpuContext*); void func_80095F58(CpuContext*); void func_800235C0(CpuContext*); void func_801432E0(CpuContext*); void func_801862A0(CpuContext*); void func_80104594(CpuContext*);
 }
 
 namespace {
@@ -147,6 +147,21 @@ extern "C" void wide_light_801862a0(CpuContext* ctx) {
     func_801862A0(ctx);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x801862A0, wide_light_801862a0, "wide_light_801862a0");
+
+// THPSimpleDrawCurrentFrame: the film is 4:3, and what was drawn before it would be seen beside it.
+extern "C" void wide_film_80104594(CpuContext* ctx) {
+    if (FfccWide::Factor() != 1) {
+        const CpuContext saved = *ctx;
+        const uint32_t color = (ctx->gpr[1] -= 0x20) + 8;
+        ::Memory::Write32(color, 0x000000FF);
+        ctx->gpr[3] = 0x8032EC70; ctx->gpr[4] = color;                              // Util
+        ctx->fpr[1].d = ctx->fpr[2].d = 0; ctx->fpr[3].d = 640; ctx->fpr[4].d = 448;
+        wide_quad_80023b4c(ctx);
+        *ctx = saved;
+    }
+    func_80104594(ctx);
+}
+REGISTER_NATIVE_FUNCTION_AS(0x80104594, wide_film_80104594, "wide_film_80104594");
 
 // CMenuPcs::SetProjection: a window in a menu with something three-dimensional in it.
 extern "C" void wide_menuview_800f67e0(CpuContext* ctx) {
