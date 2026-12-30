@@ -15,6 +15,7 @@
 #include "online_map.h"
 #include "online_make.h"
 #include "online_menu.h"
+#include "online_options.h"
 #include "online_monsters.h"
 #include "online_people.h"
 #include "online_prizes.h"
@@ -170,6 +171,7 @@ void Load(std::string scene) {
     if (scene == "world" && SceneName() == scene) { scene = "ffcc_2"; g_detour = Detour::Out; }       // the map does not survive being loaded over itself: by way of a small scene, in the dark
     PutString(kGame + 0xCB30, scene, 16);
     ::Memory::Write32(kGame + 0xCB28, 1);
+    MapAsked();
 }
 
 void Travel(const std::string& scene) {
@@ -576,12 +578,17 @@ void KeepProgress(CpuContext* ctx) {
     RT_LOG(RT_TAG_OS) << "online: progress handed over, year " << year << std::endl;
 }
 
+// Where Z opens the caravan's options: on the map, and with player 1's menu open.
+bool OnMap() {
+    uint32_t world = 0;
+    return ::Memory::Read32(kMenuPcs + 0x740) == 1 && ::Memory::TryRead32(kWorldState, world) && world >= 0x80000000u && ::Memory::Read8(kMenuPcs + 0xD) != 0 &&
+           ::Memory::Read16(world + 0x1C) == 4 && ::Memory::Read16(world + 0x10) == 2 && ::Memory::Read8(kMenuPcs + 0x13) == 0;      // m_wmMenuRequest, m_menuMode, m_mainState, m_wmMoveExit
+}
+bool OptionsHere() { return g_travelling && g_loaded && !PrizesOpen() && (FfccMenus::Open(0) || OnMap()); }
+
 // On the map: who plays on this PC, and how to get to where that is changed ("Set Out" on the wheel). The game never says.
 void DrawParty(CpuContext* ctx) {
-    uint32_t world = 0;
-    if (::Memory::Read32(kMenuPcs + 0x740) != 1 || !::Memory::TryRead32(kWorldState, world) || world < 0x80000000u) return;
-    if (::Memory::Read8(kMenuPcs + 0xD) == 0 || ::Memory::Read16(world + 0x1C) != 4 || ::Memory::Read16(world + 0x10) != 2 || ::Memory::Read8(kMenuPcs + 0x13) != 0) return;     // m_wmMenuRequest, m_menuMode, m_mainState, m_wmMoveExit
-    if (FfccMenus::Paused()) return;
+    if (!OnMap() || FfccMenus::Paused()) return;
     const std::string words = FfccControls::Hint("B: Party & Menu");
     Painter p(ctx);
     p.Text(-200, -200, " ", kCream, 0.7f);
@@ -690,6 +697,7 @@ extern "C" void online_draw_8009631c(CpuContext* ctx) {
     SkipDraw(ctx);
     DrawVersion(ctx);
     DrawUpdate(ctx);
+    OptionsDraw(ctx, OptionsHere());
     FfccControls::Draw(ctx, ModeScreen() && !MenuOpen());
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8009631C, online_draw_8009631c, "online_draw_8009631c");
@@ -706,6 +714,8 @@ extern "C" void online_pad_80020494(CpuContext* ctx) {
         menus &= std::any_of(t.actors.begin(), t.actors.end(), [](const Actor& a) { return a.menu; });
     }
     SkipPads(FfccOnlineOut());
+    OptionsFrame();
+    OptionsPads(OptionsHere());
     FfccMenus::Frame(ctx, menus, alone);
     if (FfccMenus::Paused() && g_travelling && g_loaded) PeopleWaiting();
     PadFrame();

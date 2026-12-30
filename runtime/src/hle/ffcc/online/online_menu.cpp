@@ -4,6 +4,7 @@
 #include "online_make.h"
 #include "online_slots.h"
 #include "online_menu.h"
+#include "online_options.h"
 #include "online_draw.h"
 
 #include <SDL3/SDL_clipboard.h>
@@ -28,7 +29,7 @@ using Clock = std::chrono::steady_clock;
 const char* const kTribes[4] = {"Clavat", "Lilty", "Yuke", "Selkie"};
 constexpr int kRows = 5;                               // rows a list shows at once
 
-enum class Page { Closed, Mode, Servers, Caravans, OpenCaravans, NewCaravan, Characters, NewCharacter, Camp, Companion };
+enum class Page { Closed, Mode, Servers, Caravans, OpenCaravans, NewCaravan, Characters, NewCharacter, Camp, Companion, Options };
 
 // ---- the text field: a letter grid for controllers, and the keyboard types straight into it
 const char* const kLetters[] = {"ABCDEFGHIJKLM", "NOPQRSTUVWXYZ", "abcdefghijklm", "nopqrstuvwxyz", "0123456789.-:", "!?&'+,/()_@#*"};
@@ -58,8 +59,9 @@ struct State {
     SavedServer server;
     Clock::time_point nextCheck{}, nextList{};
 
-    std::string newName, newPassword;
-    int newCrest = 0, newPrizes = 0, newLimit = 4;
+    std::string newPassword;
+    Caravan fresh;                                     // the one that is being created
+    Caravan options;                                   // as the page shows them
 
     std::vector<Character> characters;
     Character draft;
@@ -321,7 +323,7 @@ void InputCaravans(uint16_t p) {
     if (!(p & kA)) return;
     if (g.cursor < count) EnterCharacters(g.own[size_t(g.cursor)]);
     else if (g.cursor == count) { g.nextList = Clock::now(); Go(Page::OpenCaravans); }
-    else { g.newName.clear(); g.newPassword.clear(); g.newCrest = g.newPrizes = 0; g.newLimit = 4; Go(Page::NewCaravan); }
+    else { g.newPassword.clear(); g.fresh = Caravan(); Go(Page::NewCaravan); }
 }
 
 void InputOpenCaravans(uint16_t p) {
@@ -333,17 +335,16 @@ void InputOpenCaravans(uint16_t p) {
 }
 
 void InputNewCaravan(uint16_t p) {
-    Step(g.cursor, 6, p, kUp, kDown);
+    Step(g.cursor, 5, p, kUp, kDown);
     if (p & kB) { Back(); return; }
-    if (int more = g.newLimit - 2; g.cursor == 3 && Step(more, 3, p, kLeft, uint16_t(kRight | kA))) { g.newLimit = more + 2; return; }
-    if (g.cursor == 4 && Step(g.newPrizes, 2, p, kLeft, uint16_t(kRight | kA))) return;
-    if (g.cursor == 1 && Step(g.newCrest, 4, p, kLeft, kRight)) return;
+    if (g.cursor == 1 && Step(g.fresh.crest, 4, p, kLeft, kRight)) return;
     if (!(p & kA)) return;
-    if (g.cursor == 0) OpenField("Caravan name", g.newName, 14, false, false, [](const std::string& t) { g.newName = Trim(t); g.cursor = 1; });
-    else if (g.cursor == 1) { g.newCrest = (g.newCrest + 1) % 4; g.sound = 1; }
+    if (g.cursor == 0) OpenField("Caravan name", g.fresh.name, 14, false, false, [](const std::string& t) { g.fresh.name = Trim(t); g.cursor = 1; });
+    else if (g.cursor == 1) { g.fresh.crest = (g.fresh.crest + 1) % 4; g.sound = 1; }
     else if (g.cursor == 2) OpenField("Password (empty: everyone may join)", g.newPassword, 24, true, true, [](const std::string& t) { g.newPassword = t; g.cursor = 3; });
-    else if (g.newName.empty()) Say("Give your caravan a name first.");
-    else WaitFor("Creating the caravan...", CreateCaravan(g.newName, g.newCrest, g.newPrizes, g.newLimit, g.newPassword), [](const Result& r) {
+    else if (g.cursor == 3) { g.options = g.fresh; Go(Page::Options); }
+    else if (g.fresh.name.empty()) Say("Give your caravan a name first.");
+    else WaitFor("Creating the caravan...", CreateCaravan(g.fresh, g.newPassword), [](const Result& r) {
         if (r.state != Result::Done) { Say(r.error); return; }
         Back();
         g.own = LoadCaravans();
@@ -402,8 +403,27 @@ Ways CampWays(const View& v) {
     return {host ? !v.caravan.where.empty() || v.caravan.opening : v.caravan.party > 0, host};
 }
 
+// The options of the caravan that is being created, or of the one whose camp this is.
+bool ForNew() { return !g.back.empty() && g.back.back().first == Page::NewCaravan; }
+bool MayChange() { return ForNew() || CampWays(Look()).setOut; }
+void InputOptions(uint16_t p) {
+    const bool may = MayChange();
+    if (!may) TakeOptions(g.options, Look().caravan);
+    if (p & (kUp | kDown)) Step(g.cursor, kOptions, p, kUp, kDown);
+    else if (p & (kLeft | kRight | kA)) g.sound = may && OptionStep(g.options, g.cursor, p & kLeft ? -1 : 1) ? 1 : 4;
+    if (!(p & (kB | kStart))) return;
+    if (ForNew()) { TakeOptions(g.fresh, g.options); Back(); return; }
+    if (!may || SameOptions(g.options, Look().caravan)) { Back(); return; }
+    WaitFor("Changing the options...", ChangeOptions(g.options), [](const Result& r) {
+        if (r.state == Result::Done) { Back(); return; }
+        TakeOptions(g.options, Look().caravan);
+        Say(r.error);
+    });
+}
+
 void Depart();
 void InputCamp(uint16_t p) {
+    if (p & kY) { g.options = Look().caravan; Go(Page::Options); return; }
     const Ways ways = CampWays(Look());
     if (!ways.join || !ways.setOut) g.cursor = 0;
     else if (p & (kUp | kDown)) { g.cursor = g.cursor ? 0 : 1; g.sound = 1; return; }
@@ -421,7 +441,7 @@ void Depart() {
     WaitFor("Getting the caravan ready...", SetOut(), [](const Result& r) {
         if (r.state != Result::Done) { Say(r.error); return; }
         g_journey.caravan = Look().caravan;
-        g_journey.caravan.prizes = r.mine.prizes;
+        TakeOptions(g_journey.caravan, r.mine);
         g_journey.progress = r.data;
         const auto go = [](bool opening) { g_journey.opening = opening; g.choice = Choice::SetOut; g.sound = 11; };
         if (!r.data.empty() || g_journey.join) { go(r.data.empty() && g_journey.caravan.opening); return; }
@@ -636,20 +656,34 @@ void Entry(Painter& p, int row, const std::string& label, const std::string& val
 void DrawNewCaravan(Painter& p) {
     p.Panel(kPanelX, kPanelY, kPanelW, kPanelH);
     p.Title("New Caravan");
-    p.Crest(g.newCrest, 418, 128, 130);
-    Entry(p, 0, "Name", g.newName.empty() ? "..." : g.newName, false);
-    Entry(p, 1, "Crest", std::to_string(g.newCrest + 1), true);
+    p.Crest(g.fresh.crest, 418, 128, 130);
+    Entry(p, 0, "Name", g.fresh.name.empty() ? "..." : g.fresh.name, false);
+    Entry(p, 1, "Crest", std::to_string(g.fresh.crest + 1), true);
     Entry(p, 2, "Password", g.newPassword.empty() ? "None" : std::string(g.newPassword.size(), '*').substr(0, 12), false);
-    Entry(p, 3, "Players", g.newLimit == 2 ? "2" : "Up to " + std::to_string(g.newLimit), true);
-    Entry(p, 4, "Prizes", g.newPrizes == kShared ? "Shared" : "One each", true);
-    p.Plaque(250, 332, 230, g.cursor == 5, "Create");
-    if (g.cursor == 5) p.Hand(98, 338);
+    Entry(p, 3, "Options", SameOptions(g.fresh, Caravan()) ? "Standard" : "Your own", false);
+    p.Plaque(250, 312, 230, g.cursor == 4, "Create");
+    if (g.cursor == 4) p.Hand(98, 318);
     const char* const help[] = {"The name everyone sees, and the name of your village.", "LEFT, RIGHT: Choose the crest.",
                                        "New members need it once. Leave it empty to let everyone in.",
-                                       "LEFT, RIGHT: How many may play together, those on one PC included.",
-                                       g.newPrizes == kShared ? "After a level, several players may choose the same prize." : "After a level you choose in turn. Each prize goes to one player.",
+                                       "A: Players, prizes, loot, the moogle and the chalice. You can change them later, too.",
                                        "A: Create the caravan   B: Back"};
-    p.Help(help[g.cursor % 6]);
+    p.Help(help[g.cursor % 5]);
+}
+
+void DrawOptions(Painter& p) {
+    const bool may = MayChange();
+    p.Panel(kPanelX, kPanelY, kPanelW, kPanelH);
+    p.Title(ForNew() ? "Options" : Look().caravan.name);
+    for (int i = 0; i < kOptions; ++i) {
+        const float y = kFirstRow + float(i) * 35;
+        const bool here = g.cursor == i;
+        if (here) { p.Glow(66, y - 6, 500, 40); p.Hand(52, y + 14); }
+        p.Line(92, y + 14, OptionName(i), here ? kGold : kCream, 0.85f);
+        const std::string value = OptionValue(g.options, i);
+        p.Line(300, y + 14, here && may ? "< " + value + " >" : value, may ? kCream : kGrey, 0.85f);
+    }
+    p.Line(320, 332, OptionHelp(g.options, g.cursor), kCream, 0.7f, 0.5f);
+    p.Help(ForNew() || may ? "LEFT, RIGHT: Change   B: Done" : "Only the caravan's host can change these.   B: Back");
 }
 
 // The game draws the places themselves, online_slots.cpp.
@@ -721,17 +755,17 @@ void DrawCamp(Painter& p, const View& v) {
         p.Plaque(320, 332, 240, g.cursor == 0, "Join Your Friends");
         p.Plaque(320, 366, 240, g.cursor != 0, "Set Out");
         p.Hand(164, g.cursor ? 372.0f : 338.0f);
-        p.Help(g.cursor ? "Begin on the world map." : "Go straight to where your friends are.");
+        p.Help(std::string(g.cursor ? "Begin on the world map." : "Go straight to where your friends are.") + "   Y: Options");
         return;
     }
     if (!ways.join && !ways.setOut) {
         if (!v.caravan.head.empty()) p.Line(320, 352, v.caravan.head + " is the host and sets out first.", kGold, 0.8f, 0.5f);
-        p.Help("B: Leave the camp");
+        p.Help("Y: Options   B: Leave the camp");
         return;
     }
     p.Plaque(320, 344, ways.join ? 240 : 200, true, ways.join ? "Join Your Friends" : "Set Out");
     p.Hand(ways.join ? 164.0f : 184.0f, 349);
-    p.Help(ways.join ? "A: Go to your friends   B: Leave the camp" : "A: Set out   B: Leave the camp");
+    p.Help(ways.join ? "A: Go to your friends   Y: Options   B: Leave the camp" : "A: Set out   Y: Options   B: Leave the camp");
 }
 
 void DrawDialog(Painter& p) {
@@ -886,7 +920,7 @@ void MenuInput(uint16_t pressed) {
     }
     if (g.page >= Page::Caravans && !g.dialog.open && !CreatingLocal()) {
         const View v = Look();
-        if (!v.connected || ((g.page == Page::Camp || g.page == Page::Companion || g.made) && !v.joined)) {
+        if (!v.connected || ((g.page == Page::Camp || g.page == Page::Companion || g.made || (g.page == Page::Options && !ForNew())) && !v.joined)) {
             const std::string why = v.trouble.empty() ? "The connection to the server was lost." : v.trouble;
             if (g.field.open) CloseField();
             g.made = nullptr;
@@ -911,6 +945,7 @@ void MenuInput(uint16_t pressed) {
     case Page::NewCharacter: InputNewCharacter(pressed); break;
     case Page::Camp: InputCamp(pressed); break;
     case Page::Companion: InputCompanion(pressed); break;
+    case Page::Options: InputOptions(pressed); break;
     }
 }
 
@@ -927,6 +962,7 @@ void DrawMenu(CpuContext* ctx) {
     case Page::Caravans:
     case Page::OpenCaravans: DrawCaravans(p, v); break;
     case Page::NewCaravan: DrawNewCaravan(p); break;
+    case Page::Options: DrawOptions(p); break;
     case Page::Characters:
     case Page::Companion:
     case Page::NewCharacter: break;

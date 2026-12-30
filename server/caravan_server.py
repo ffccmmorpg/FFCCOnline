@@ -29,15 +29,16 @@ happened) without waiting for an answer. Everyone in the same scene gets a "seen
 import argparse, asyncio, base64, binascii, hashlib, hmac, ipaddress, json, math, os, re, secrets, sys, time
 
 PROTO = 3                 # games up to 0.2.2 only look at this, and call a server with another number "Other version"
-VERSION = "0.3.0"         # of the server, not of the game; only games made for it may join (kServerVersion in online_client.h)
+VERSION = "0.4.0"         # of the server, not of the game; only games made for it may join (kServerVersion in online_client.h)
 MAX_LINE = 256 * 1024
 MAX_SAVE = 64 * 1024
 MAX_MEMBERS = 64
 PROGRESS = ("stamp", "history", "data", "year", "played")
+RULES = ("prizes", "loot", "limit", "moogle", "circle", "pace")
 MAX_HISTORY = 1000       # stamps of earlier saves in a copy
 HOLD = 600               # seconds a caravan stays here after its last member has gone
 IDLE_SECONDS = 25          # clients ping every 8 s; a silent one must not keep the monsters frozen for its friends
-BUILD = "11"
+BUILD = "12"
 TICK = 0.08
 MAX_AT = 2048             # bytes of one "at"
 HOST_GRACE = 15           # seconds: a leader who comes later than this does not take over an area
@@ -50,6 +51,8 @@ GRANT = 15                # the same for one more player on a PC, until that PC 
 LOST = ("lost the connection", "stopped answering and was taken out", "was replaced by a newer connection",
         "quit the game")      # a broken line often looks like the last
 RETURN = 45               # and for a traveller whose connection was lost
+MAP_TICKS = 2             # the world map's news go out every so many ticks
+MAP_MOST = 24             # caravans that one player sees there, the nearest first
 CROWD = 16                # characters who see each other in one place; more are split into groups
 PER_HOST = 16             # connections from one address, so that nobody can take every place
 NEW_PER_HOST = 60         # caravans one address may open in an hour
@@ -156,6 +159,13 @@ def on_map(area):
     return area.split("/")[0] == "world"
 
 
+def cart(value):
+    """Where a caravan stands on the world map: x, y, z in tenths, its turn in hundredths, on the ship, the stop it stands at (-1: on its way)."""
+    if not isinstance(value, list) or len(value) != 6 or not all(type(v) is int and abs(v) <= 20000 for v in value):
+        return None
+    return value
+
+
 def door_of(cid):
     return hashlib.sha256(("door" + cid).encode()).hexdigest()[:16]
 
@@ -202,6 +212,21 @@ def progress(m):
             "played": number(m.get("played"), 1 << 40, "The date")}
 
 
+def rules(m):
+    """What the host may change at any time. A copy from before a rule existed has what was so then."""
+    out = {"prizes": number(m.get("prizes", 0), 1, "The rule for prizes"),      # 0: one ring for everybody, 1: shared
+           "loot": number(m.get("loot", 0), 1, "The rule for loot"),            # 0: whoever is first, 1: everybody gets their own
+           "limit": number(m.get("limit", PARTY), PARTY, "The number of players"),
+           "moogle": number(m.get("moogle", 1), 1, "The rule for the moogle"),  # 0: he stays away
+           "circle": number(m.get("circle", 100), 200, "The size of the chalice's circle"),       # both in percent of the original
+           "pace": number(m.get("pace", 100), 200, "The moogle's speed")}
+    if out["limit"] < 2:
+        raise Refused("The number of players is not valid.")
+    if min(out["circle"], out["pace"]) < 100:
+        raise Refused("The caravan's options are not valid.")
+    return out
+
+
 def clean(m):
     """A caravan's copy as a client sent it, with nothing in it that does not belong there."""
     if not isinstance(m, dict) or not isinstance(m.get("members"), list) or len(m["members"]) > MAX_MEMBERS:
@@ -209,13 +234,10 @@ def clean(m):
     locked = bool(m.get("key"))
     out = {"id": hexed(m.get("id"), 16, "The caravan"), "name": text(m.get("name"), 1, 14, "The caravan's name"),
            "crest": number(m.get("crest"), 3, "The crest"),
-           "prizes": number(m.get("prizes", 0), 1, "The rule for prizes"),      # 0: one ring for everybody, 1: shared
-           "limit": number(m.get("limit", PARTY), PARTY, "The number of players"),
            "salt": hexed(m.get("salt"), 16, "The password") if locked else "",
            "key": hexed(m.get("key"), 32, "The password") if locked else "",
            "members": [dict(member(o), seen=number(o.get("seen"), 1 << 40, "The date")) for o in m["members"]]}
-    if out["limit"] < 2:
-        raise Refused("The number of players is not valid.")
+    out.update(rules(m))
     out.update(progress(m))
     return out
 
@@ -233,6 +255,8 @@ class Client:
         self.since = 0.0
         self.at = ""                     # this player's entry in "seen", ready to send
         self.saw = ""
+        self.cart = None                 # where its caravan was last seen on the world map
+        self.mapped = ""                 # the last news of the map it got
         self.size = 1                    # characters on this PC
         self.players = 1                 # the same, on the map too
         self.mates = []                  # who the others are, from the camp
@@ -421,8 +445,8 @@ class Server:
 
     def summary(self, cid):
         copy, out, head = self.caravan(cid), self.travelling.get(cid, []), self.head(cid)
-        return {"id": cid, "name": copy["name"], "crest": copy["crest"], "prizes": copy["prizes"], "locked": bool(copy["key"]),
-                "players": self.taken(cid), "limit": copy["limit"], "choosing": self.choosing(cid),
+        return {"id": cid, "name": copy["name"], "crest": copy["crest"], **{k: copy[k] for k in RULES}, "locked": bool(copy["key"]),
+                "players": self.taken(cid), "choosing": self.choosing(cid),
                 "online": len(self.online(cid)), "members": len(copy["members"]), "year": copy["year"],
                 "played": copy["played"], "head": head.name if head else "", "out": out[0].name if out else "", "party": len(out),
                 "where": next((c.area.split("/")[0] for c in out if c.area and not on_map(c.area)), ""),
@@ -465,7 +489,8 @@ class Server:
             self.record("leave", f"{gone} after {span(time.time() - client.joined)}", client)
         self.stop_choosing(client)
         cid, client.caravan = client.caravan, None
-        client.area = client.at = client.saw = client.place = ""
+        client.area = client.at = client.saw = client.place = client.mapped = ""
+        client.cart = None
         client.parts, client.hp = set(), {}
         if cid is None:
             return
@@ -674,6 +699,22 @@ class Server:
         self.announce(cid)
         return {"leads": out[0] is client, "copy": self.caravan(cid)}
 
+    def op_rules(self, client, m):
+        """The host changes the caravan's options, in camp or on the way. Everybody hears it at once."""
+        cid = self.need_joined(client)
+        if self.heads.get(cid) != client.uid:
+            head = self.head(cid)
+            raise Refused(f"Only the host{f', {head.name},' if head else ''} can change the caravan's options.")
+        copy = self.caravan(cid)
+        new = rules({**{k: copy[k] for k in RULES}, **{k: m[k] for k in RULES if k in m}})
+        if new["limit"] < copy["limit"] and new["limit"] < self.taken(cid):
+            raise Refused(f"There are {self.taken(cid)} players in the caravan now.")
+        if any(copy[k] != new[k] for k in RULES):
+            copy.update(new)
+            self.record("caravan", "changed the caravan's options", client)
+            self.announce(cid)
+        return {}
+
     def op_replace(self, client, m):
         """Games before build 10 could bring their own version while everybody was in camp."""
         self.need_joined(client)
@@ -736,10 +777,12 @@ class Server:
         self.falls(client, people)
         if not area or area != client.area:
             moved = area.split("/")[0] != client.area.split("/")[0]
-            client.area, client.since, client.saw = area, time.monotonic(), ""
+            client.area, client.since, client.saw, client.mapped = area, time.monotonic(), "", ""
             if moved:                      # friends in camp can follow
                 self.announce(cid)
         client.size = max(1, len(people), client.players)
+        if on_map(area):
+            client.cart = cart(m.get("m")) or client.cart
         entry = json.dumps({"id": client.id, "c": cid, "t": m.get("t"), "p": people}, separators=(",", ":"))
         client.at = entry if area and people and len(entry) <= MAX_AT else ""
         return None
@@ -825,7 +868,37 @@ class Server:
                 if line != c.saw and c.send_text(line):
                     c.saw = line
 
+    def journeys(self):
+        """For the world map: the caravans on their way, and how many play in each place. A caravan is where its host is."""
+        rows, here = [], {}
+        for cid, out in self.travelling.items():
+            for c in out:
+                if c.place and not on_map(c.place):
+                    scene = plain(c.place, 15)
+                    here[scene] = here.get(scene, 0) + c.size
+            lead = next((c for c in out if c.place), None)
+            at = next((c.cart for c in out if c.cart), None)
+            if lead and (at or not on_map(lead.place)):
+                rows.append({"c": cid, "n": self.caravans[cid]["name"], "w": "" if on_map(lead.place) else plain(lead.place, 15), "m": at or []})
+        return rows, here
+
+    def tell_map(self):
+        watching = [c for c in self.clients if c.caravan and on_map(c.area)]
+        if not watching:
+            return
+        rows, here = self.journeys()
+        counts = json.dumps(here, separators=(",", ":"))
+        for c in watching:
+            others = [r for r in rows if r["c"] != c.caravan]
+            if len(others) > MAP_MOST:
+                mine = c.cart or [0, 0, 0]
+                others.sort(key=lambda r: math.dist(r["m"][:3], mine[:3]) if r["m"] else math.inf)
+            line = '{"ev":"map","c":%s,"h":%s}\n' % (json.dumps(others[:MAP_MOST], separators=(",", ":")), counts)
+            if line != c.mapped and c.send_text(line):
+                c.mapped = line
+
     async def run(self):
+        ticks = 0
         while True:
             await asyncio.sleep(TICK)
             try:
@@ -838,6 +911,9 @@ class Server:
                 if len(self.news) > 1000:
                     self.news = {h: n for h, n in self.news.items() if time.monotonic() - n[1] < NEWS_BURST * NEWS_PACE}
                 self.tick()
+                ticks += 1
+                if ticks % MAP_TICKS == 0:
+                    self.tell_map()
             except Exception as e:         # keep the others moving whatever happens
                 log(f"internal error {type(e).__name__}: {e}")
 
