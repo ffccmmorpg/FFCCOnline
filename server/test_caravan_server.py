@@ -1,6 +1,6 @@
 """python test_caravan_server.py - checks the caravan server over a real local connection."""
-import asyncio, base64, hashlib, hmac, json, os, tempfile, time, unittest
-import admin_web
+import asyncio, base64, hashlib, hmac, json, os, re, tempfile, time, unittest
+import admin_web, public_web
 import caravan_server as cs
 
 cs.log = lambda line: None
@@ -13,6 +13,8 @@ class Peer:
         return self
 
     async def ask(self, op, **kw):
+        if op in ("open", "hold", "join"):
+            kw.setdefault("v", cs.VERSION)
         self.w.write(json.dumps(dict(kw, op=op)).encode() + b"\n")
         while True:
             m = json.loads(await asyncio.wait_for(self.r.readline(), 5))
@@ -103,6 +105,24 @@ class CaravanServer(Meeting):
         run.cancel(); cs.HOLD, cs.TICK = before
         self.assertEqual((self.s.caravans, self.s.empty), ({}, {}))
         self.assertIn("Nobody", (await c.ask("join", id=cid, member=who(1)))["error"])
+
+    async def test_only_games_of_the_same_version_may_join(self):
+        a, b = await self.peer(), await self.peer()
+        self.assertEqual((await a.ask("status"))["version"], cs.VERSION)
+        cid = await self.open(a, caravan(1))
+        await a.ask("join", id=cid, member=who(1))
+        for v, word in ((None, "Outdated client"), ("0.2.2", "Outdated client"), ("x", "Outdated client"), (5, "Outdated client"), ("99.0.0", "Outdated server")):
+            for op, kw in (("open", {"copy": caravan(2)}), ("hold", {"id": cid}), ("join", {"id": cid, "member": who(2, "Rolf")})):
+                got = await b.ask(op, v=v, **kw)
+                self.assertEqual((got["ok"], got["error"][:15]), (False, word), (op, v))
+        self.assertEqual(((await b.ask("list"))["caravans"][0]["players"], len(self.s.caravans)), (1, 1))
+        self.assertTrue(cs.newer("0.10.0", "0.9.9"))
+        self.assertTrue((await b.ask("join", id=cid, member=who(2, "Rolf")))["joined"])
+
+    def test_the_game_has_the_same_version(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(cs.__file__)), "..", "runtime", "src", "hle", "ffcc", "online", "online_client.h")
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(re.search(r'kVersion = "([^"]+)"', f.read()).group(1), cs.VERSION)
 
     async def test_members_bring_their_copies(self):
         a, b = await self.peer(), await self.peer()
@@ -861,6 +881,64 @@ class AdminPage(Meeting):
         bans.add("10.1.2.3", 1, "")
         bans.list[0]["until"] = int(time.time()) - 1
         self.assertIsNone(bans.hit("10.1.2.3"))
+
+
+class PublicPage(Meeting):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.page = public_web.Public(self.s, cs, 27440)
+        self.web = await asyncio.start_server(self.page.serve, "127.0.0.1", 0, limit=16 * 1024)
+
+    async def asyncTearDown(self):
+        self.web.close()
+        await super().asyncTearDown()
+
+    async def http(self, path, body=None, kind="application/json", ip="10.0.0.1"):
+        r, w = await asyncio.open_connection("127.0.0.1", self.web.sockets[0].getsockname()[1])
+        data = json.dumps(body).encode() if body is not None else b""
+        w.write(f"{'GET' if body is None else 'POST'} {path} HTTP/1.1\r\nX-Forwarded-For: {ip}\r\nContent-Type: {kind}\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data)
+        head, _, rest = (await asyncio.wait_for(r.read(), 10)).partition(b"\r\n\r\n")
+        w.close()
+        return int(head.split()[1]), rest
+
+    async def locked(self):
+        salt = "ab" * 16
+        a = await self.peer()
+        cid = await self.open(a, caravan(1, salt=salt, key=hashlib.pbkdf2_hmac("sha256", b"moogle & co", bytes.fromhex(salt), 100000).hex()))
+        nonce = (await a.ask("challenge", id=cid))["nonce"]
+        proof = hmac.new(bytes.fromhex(self.s.caravans[cid]["key"]), bytes.fromhex(nonce), hashlib.sha256).hexdigest()
+        self.assertTrue((await a.ask("join", id=cid, member=who(1), proof=proof))["joined"])
+        return cid, a
+
+    async def test_it_shows_the_list_and_no_secrets(self):
+        cid, a = await self.locked()
+        status, page = await self.http("/")
+        self.assertEqual((status, b"Open caravans" in page), (200, True))
+        s = json.loads((await self.http("/api/caravans"))[1])
+        self.assertEqual((s["players"], s["version"], s["port"]), (1, cs.VERSION, 27440))
+        self.assertEqual(s["caravans"], [{"id": cid, "name": "Tipa", "crest": 1, "locked": True, "players": 1, "limit": 4, "year": 1, "head": "Mira", "where": "In camp"}])
+        text = json.dumps(s)
+        for secret in (caravan(1)["id"], who(1)["uid"], "127.0.0.1", self.s.caravans[cid]["key"], "ab" * 16):
+            self.assertNotIn(secret, text)
+        await a.ask("setout")
+        for area, where in (("gob_1/2", "Goblin Wall"), ("world/0", "On the way")):
+            a.tell("at", a=area, t=1, p=[actor("Mira", 8)], n=1, s=1); await a.ask("ping")
+            self.assertEqual(json.loads((await self.http("/api/caravans"))[1])["caravans"][0]["where"], where)
+
+    async def test_it_checks_a_password_and_takes_no_place(self):
+        cid, a = await self.locked()
+        self.assertEqual((await self.http("/api/password", {"id": cid, "password": "moogle & co"}))[0], 200)
+        self.assertEqual(self.s.taken(cid), 1)
+        self.assertEqual(len(self.s.clients), 1)
+        for bad in ({}, [], {"id": cid}, {"id": cid, "password": 5}, {"id": cid, "password": "x" * 25}, {"id": "nowhere", "password": "x"}):
+            self.assertEqual((await self.http("/api/password", bad))[0], 400, bad)
+        self.assertEqual((await self.http("/api/password", {"id": cid, "password": "moogle & co"}, kind="text/plain"))[0], 403)
+        codes = [(await self.http("/api/password", {"id": cid, "password": "wrong"}))[0] for _ in range(10)]
+        self.assertEqual(set(codes), {400})
+        self.assertIn(b"Too many", (await self.http("/api/password", {"id": cid, "password": "moogle & co"}))[1])
+        self.assertEqual((await self.http("/api/password", {"id": cid, "password": "moogle & co"}, ip="10.0.0.2"))[0], 200)
+        self.s.banned = lambda host: host == "10.0.0.3"
+        self.assertEqual((await self.http("/api/password", {"id": cid, "password": "moogle & co"}, ip="10.0.0.3"))[0], 403)
 
 
 if __name__ == "__main__":

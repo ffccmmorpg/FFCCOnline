@@ -6,6 +6,7 @@
 #include "../ffcc_sound_files.h"
 #include "online_skip.h"
 #include "online_draw.h"
+#include "online_link.h"
 #include "../ffcc_controls.h"
 #include "../ffcc_menus.h"
 #include "online_map.h"
@@ -44,6 +45,7 @@ extern "C" void func_8011C9C8(CpuContext* ctx);   // CGPartyObj::CheckGameOver
 extern "C" void func_800C369C(CpuContext* ctx);   // CMemoryCardMan::MakeSaveData
 
 namespace FfccOnline {
+void PressPads(uint16_t buttons);
 namespace {
 
 constexpr uint32_t kGame = 0x8021EEC0u, kGameWork = kGame + 8, kCaravanWork = kGame + 0x13F0, kCharaRomTable = kGame + 0xC5A0;
@@ -245,8 +247,51 @@ bool MakeLocal() {
     return true;
 }
 
+// ---- "Join" on the web page. The game goes to the mode screen by itself, and the menu does the rest.
+JoinLink g_link;
+bool g_linked = false;           // on the way there
+bool g_playing = false;          // past the title: a game that was started there may be under way
+int g_linkedAt = 0, g_linkNews = -1;
+bool AtTitle() {
+    uint32_t title = 0;
+    return !g_loaded && ::Memory::TryRead32(kWorldState, title) && title >= 0x80000000u && ::Memory::Read32(kMenuPcs + 0x740) == 1 && ::Memory::Read16(title + 0x1C) == 6;
+}
+void LinkFrame() {
+    if (AtTitle()) g_playing = false; else if (ModeScreen()) g_playing = true;
+    const bool busy = g_travelling || (g_playing && (g_leaving || !ModeScreen()));
+    if (JoinLink l; g_frame % 10 == 0 && TakeLink(l)) {
+        ShowWindow();
+        g_link = l; g_linked = true; g_linkedAt = g_frame;
+        RT_LOG(RT_TAG_OS) << "online: a link to a caravan" << (busy ? ", but a game is under way" : "") << std::endl;
+    }
+    if (g_linked && busy) { g_linked = false; g_linkNews = g_frame + 200; }
+    if (g_linked && g_frame - g_linkedAt > 3000) g_linked = false;
+}
+bool LinkGoes() {                // START past the opening, A at the title
+    if (!g_linked || g_playing || ModeScreen()) return false;
+    if (g_frame - g_titleLeft > 75 && g_frame % 20 == 0) PressPads(AtTitle() ? uint16_t(kA | kStart) : uint16_t(kStart));
+    return true;
+}
+void DrawLinkNews(CpuContext* ctx) {
+    if (g_frame > g_linkNews) return;
+    Painter p(ctx);
+    p.Text(-200, -200, " ", kCream, 0.7f);     // see DrawNotice
+    const std::string line = "To join a caravan from the web page, go back to the title first, then use the link again.";
+    const float w = p.Width(line, 0.7f) + 32;
+    p.Shade(320 - w / 2, 146, w, 28, 0.8f);
+    p.Line(320, 160, line, kGold, 0.7f, 0.5f);
+}
+
+void DrawVersion(CpuContext* ctx) {
+    if (!AtTitle() && !ModeScreen()) return;
+    Painter p(ctx);
+    p.Text(-200, -200, " ", kCream, 0.7f);     // see DrawNotice
+    p.Line(626, 436, std::string("v") + kVersion, kCream, 0.6f, 1, 0.85f);
+}
+
 void PadFrame() {
     ++g_frame;
+    LinkFrame();
     if (MakeLocal()) return;
     GoTo();
     FollowFriends();
@@ -273,6 +318,7 @@ void PadFrame() {
 
     if (g_press > 0 && --g_press == 0) { SendToGame(); return; }
     if (g_press > 0) { SilencePads(); return; }
+    if (LinkGoes()) return;
     if (g_swallow) { if (held) { SilencePads(); return; } g_swallow = false; }
     if (g_loaded && TalkHolding()) { HoldPads(); return; }
     if (uint16_t buttons = held; g_loaded && MapPads(buttons)) {
@@ -285,6 +331,7 @@ void PadFrame() {
     if (ModeOpens()) { HoldChoice(); g_before &= uint16_t(~(kA | kStart)); g_leaving = false; if (!MenuOpen()) return; }        // still held when it listens: pressed then
     if (!ModeScreen()) { g_leaving = false; return; }
     if (g_leaving) return;
+    if (g_linked && (MenuOpen() || ReadScript(2009) == 1)) { g_linked = false; g_swallow = false; OpenByLink(g_link); g_link = JoinLink(); }
 
     if (MenuOpen()) {
         static std::array<uint16_t, 4> before{};
@@ -553,7 +600,9 @@ extern "C" void online_draw_8009631c(CpuContext* ctx) {
     SlotsFrame(ctx);
     MakeFrame(ctx);
     DrawNotice(ctx);
+    DrawLinkNews(ctx);
     SkipDraw(ctx);
+    DrawVersion(ctx);
     FfccControls::Draw(ctx, ModeScreen() && !MenuOpen());
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8009631C, online_draw_8009631c, "online_draw_8009631c");

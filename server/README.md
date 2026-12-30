@@ -18,6 +18,7 @@ Players then choose **Multiplayer > Online > Add a server** and type the machine
 | `--players`, `--caravans` | limits (128 at once, 200 open caravans; besides, one address gets 16 places and may open 60 caravans an hour) |
 | `--admin-port` | serve the admin's web page on this port (off by default; see below) |
 | `--admin-host` | where that page listens (only on the machine itself) |
+| `--public-port`, `--public-host` | the same for the page for everybody (off by default; see below) |
 | `--data` | folder for the page's log, bans and login (systemd's state folder, otherwise `caravan-data`) |
 | `--keep-days` | how long the log is kept (90 days) |
 
@@ -53,6 +54,37 @@ only. To reach it from elsewhere, put a web server with HTTPS in front, for exam
 The service above then needs `--admin-port 8092` in `ExecStart` and a line `StateDirectory=caravans`.
 
 A game reports a completed level itself. Games from before that was added are only noticed when friends finish a level together.
+
+## The page for everybody
+
+With `--public-port 8094` the server has a second page (`public_web.py` and `public.html` beside `caravan_server.py`; Python 3.9 or
+newer) with the open caravans and how many players are online: what the list in the game shows. It has no login, shows no
+addresses and stores nothing. It is plain HTTP on the machine itself too; with Caddy, at the root of the address that players use
+for the game:
+
+    play.example.org {
+        reverse_proxy 127.0.0.1:8094
+    }
+
+**Join** opens the game with a link, `ffcconline://join/<caravan>?s=<server>&p=<password>`; the setup registers these links. The page
+reserves no place: the game connects and joins as if the player had chosen the caravan in its list, and a character is chosen there.
+A password is checked on the page (ten wrong ones from an address, here or in the game, lock it out for five minutes) and handed to
+the game in the link. The link names the server by the page's own address, and the game only follows it to a server in its list. A game
+that is running already takes the link over, unless somebody is playing: then it asks them to go back to the title first.
+
+## Versions
+
+The game and the server carry the same version (`kVersion` in `online_client.h`, `VERSION` in `caravan_server.py`), the one of the
+release. A server only lets in games of its own version. The server list says "Outdated client" when the server is newer than the
+game and "Outdated server" when it is older, and such a server cannot be entered; the server refuses such games as well.
+
+**Never update a server before the release it belongs to is published**, or nobody can join. The order is: raise both versions, tag,
+publish the release, then update the server. This says whether it is time:
+
+    python3 scripts/ffcc/check_release.py --deploy
+
+It wants the release to be the latest published one, with the setup in it, and the server's files to be the ones of its tag. The
+workflow does not build a release whose tag is not the version of both.
 
 ## What is stored where
 
@@ -102,7 +134,7 @@ ended without leaving through the menu. The list and the camp show it as "3/4 pl
 - `hold` (a caravan, with the answer to its password if it has one) keeps a place while a character is chosen, for ten minutes
   at most; without a caravan it gives the place back.
 - `places` asks for so many places for one PC, before one more player there may join in camp or on the world map.
-- Games from before build 9 do not ask. They are refused when they join or set out with too many.
+- `open`, `hold` and `join` say the game's version in `v`; see "Versions".
 
 Enemies are for everybody who travels with the caravan, four at most, as in the original with that many players: more of them,
 with more health. Their health follows when somebody joins or leaves in the middle of a level, and wounds stay in proportion;

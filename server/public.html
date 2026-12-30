@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FFCC Online: open caravans</title>
+<meta name="description" content="Caravans that are being played right now, and how many players are online.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1l5 5-5 9-5-9z' fill='%2363c7c0'/%3E%3C/svg%3E">
+<style>
+  :root { --bg:#10201f; --panel:#182b2a; --line:#2f4846; --text:#f1ead8; --dim:#a9b8b0; --gold:#ecc46f; --bad:#f39a8d; color-scheme:dark; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; background:var(--bg); color:var(--text); font:16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  [hidden] { display:none !important; }
+  a { color:var(--gold); }
+  button, input { font:inherit; color:inherit; }
+  :focus-visible { outline:2px solid var(--gold); outline-offset:2px; }
+  .wrap { max-width:820px; margin:0 auto; padding:36px 20px 60px; }
+  h1, h2 { font-family:Georgia, "Times New Roman", serif; font-weight:400; margin:0; line-height:1.2; }
+  h1 { font-size:34px; }
+  h2 { font-size:22px; overflow-wrap:anywhere; }
+  .now { margin:8px 0 28px; color:var(--dim); font-variant-numeric:tabular-nums; }
+  .now b { color:var(--gold); font-weight:600; }
+  ul { list-style:none; margin:0; padding:0; border-top:1px solid var(--line); }
+  li { display:grid; grid-template-columns:22px minmax(0, 1fr) auto auto; gap:4px 16px; align-items:center; padding:16px 4px; border-bottom:1px solid var(--line); }
+  svg { display:block; }
+  .about { color:var(--dim); font-size:14px; overflow-wrap:anywhere; }
+  .seats { text-align:right; font-variant-numeric:tabular-nums; }
+  .seats small { display:block; color:var(--dim); font-size:13px; }
+  button { min-width:92px; padding:9px 16px; border:1px solid var(--gold); border-radius:4px; background:transparent; color:var(--gold); cursor:pointer; }
+  button:hover:not(:disabled), button.main { background:var(--gold); color:#1b1608; }
+  button:disabled { border-color:var(--line); color:var(--dim); cursor:default; }
+  .none { padding:40px 0; border-block:1px solid var(--line); }
+  .none p { margin:6px 0 0; color:var(--dim); }
+  .foot { margin-top:28px; color:var(--dim); font-size:14px; }
+  dialog { width:min(420px, calc(100vw - 32px)); padding:24px; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px; }
+  dialog::backdrop { background:rgba(4, 12, 12, .7); }
+  dialog p { margin:10px 0 0; }
+  dialog label { display:block; margin:16px 0 4px; color:var(--dim); font-size:14px; }
+  dialog input { width:100%; padding:9px 11px; background:var(--bg); border:1px solid var(--line); border-radius:4px; }
+  .error { min-height:24px; margin:6px 0 0; color:var(--bad); font-size:14px; }
+  .buttons { display:flex; justify-content:flex-end; gap:10px; margin-top:18px; }
+  @media (max-width:560px) {
+    .wrap { padding-top:24px; }
+    li { grid-template-columns:22px minmax(0, 1fr) auto; }
+    li button { grid-column:2 / -1; margin-top:6px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Open caravans</h1>
+  <p class="now" id="now" role="status">Asking the server...</p>
+  <ul id="list" hidden></ul>
+  <div class="none" id="none" hidden><h2>Nobody is on the road right now</h2><p>Caravans appear here while somebody is playing them. Start one in the game under Multiplayer, Online.</p></div>
+  <p class="foot"><span id="needs"></span> <a href="https://github.com/ffccmmorpg/FFCCOnline/releases" rel="noopener">Get the game</a></p>
+</div>
+
+<dialog id="ask" aria-labelledby="askName">
+  <form id="form">
+    <h2 id="askName"></h2>
+    <label for="password">Caravan password</label>
+    <input id="password" type="password" maxlength="24" autocomplete="off" required>
+    <p class="error" id="error" role="alert"></p>
+    <div class="buttons"><button type="button" data-close>Cancel</button><button class="main" id="go">Join</button></div>
+  </form>
+</dialog>
+<dialog id="opening" aria-labelledby="openName">
+  <h2 id="openName"></h2>
+  <p>Your browser may ask whether it may open FFCC Online. The game then goes to this caravan, and you choose a character there.</p>
+  <p><span id="nothing"></span> <a href="https://github.com/ffccmmorpg/FFCCOnline/releases" rel="noopener">Get the game</a></p>
+  <div class="buttons"><button type="button" id="again">Open again</button><button type="button" class="main" data-close>Close</button></div>
+</dialog>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id), COLOURS = ["#6fc5c9", "#e08f6a", "#9cc46c", "#c59be0"];
+let state = null, shown = "", chosen = null, link = "";
+
+function make(tag, text, name) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (name) e.className = name; return e; }
+function crystal(colour) {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  s.setAttribute("viewBox", "0 0 16 16"); s.setAttribute("width", "22"); s.setAttribute("aria-hidden", "true");
+  p.setAttribute("d", "M8 0l5 6-5 10-5-10z"); p.setAttribute("fill", colour); s.append(p); return s;
+}
+const count = (n, one, many) => n + " " + (n === 1 ? one : many);
+
+function show() {
+  const now = $("now"); now.textContent = "";
+  now.append(make("b", count(state.players, "player", "players")), " online in " + count(state.caravans.length, "caravan", "caravans") + " on " + state.name);
+  $("needs").textContent = "Joining needs version " + state.version + " of the game, installed with its setup.";
+  $("nothing").textContent = "Nothing happens? Joining from here needs version " + state.version + ".";
+  const text = JSON.stringify(state.caravans);
+  if (text === shown) return;                     // keeps the keyboard's place in the list
+  shown = text;
+  const had = document.activeElement && document.activeElement.dataset.id;
+  $("list").replaceChildren(...state.caravans.map(c => {
+    const row = make("li"), what = make("div"), seats = make("div", c.players + "/" + c.limit, "seats"), join = make("button", c.players >= c.limit ? "Full" : "Join");
+    what.append(make("h2", c.name), make("div", [c.where, "Year " + c.year, c.head && "hosted by " + c.head].filter(Boolean).join(", "), "about"));
+    seats.append(make("small", c.locked ? "password" : "open to all"));
+    join.disabled = c.players >= c.limit; join.dataset.id = c.id; join.setAttribute("aria-label", join.textContent + ": " + c.name);
+    join.onclick = () => start(c);
+    row.append(crystal(COLOURS[c.crest & 3]), what, seats, join);
+    return row;
+  }));
+  $("list").hidden = !state.caravans.length; $("none").hidden = !!state.caravans.length;
+  if (had) document.querySelector(`[data-id="${CSS.escape(had)}"]`)?.focus();
+}
+
+async function load() {
+  if (document.hidden) return;
+  try {
+    const r = await fetch("api/caravans");
+    if (!r.ok) throw 0;
+    state = await r.json(); show();
+  } catch { $("now").textContent = "The server does not answer right now. This page keeps trying."; $("list").hidden = $("none").hidden = true; shown = ""; }
+}
+
+function start(c) {
+  chosen = c;
+  if (!c.locked) { open(c, ""); return; }
+  $("askName").textContent = c.name; $("password").value = ""; $("error").textContent = "";
+  $("ask").showModal();
+}
+function open(c, password) {
+  link = "ffcconline://join/" + c.id + "?s=" + encodeURIComponent(location.hostname + ":" + state.port) + (password ? "&p=" + encodeURIComponent(password) : "");
+  $("openName").textContent = "Joining " + c.name;
+  $("opening").showModal();
+  location.href = link;
+}
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  const c = chosen, password = $("password").value;
+  $("go").disabled = true; $("error").textContent = "";
+  try {
+    const r = await fetch("api/password", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: c.id, password }) });
+    const m = await r.json();
+    if (!$("ask").open || chosen !== c) return;
+    if (r.ok) { $("ask").close(); open(c, password); }
+    else { $("error").textContent = m.error; $("password").select(); }
+  } catch { $("error").textContent = "The server does not answer. Try again in a moment."; }
+  finally { $("go").disabled = false; }
+};
+$("again").onclick = () => { location.href = link; };
+for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => b.closest("dialog").close();
+$("opening").onclose = () => { link = ""; };
+document.addEventListener("visibilitychange", load);
+load(); setInterval(load, 5000);
+</script>
+</body>
+</html>

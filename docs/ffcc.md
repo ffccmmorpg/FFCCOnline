@@ -59,7 +59,7 @@ connection and no other programs. If something fails, `setup.log` in the folder 
 Running a newer setup over an installed game updates it and keeps saves, settings and textures. It finds the folder by itself,
 needs no disc image as long as the unpacked disc is there, and asks to close the game if it is running.
 
-Without its window: `CrystalChroniclesPC-Setup.exe /quiet /iso <image> /to <folder> [/obb <file>] [/servers <file>] [/noshortcut]`.
+Without its window: `CrystalChroniclesPC-Setup.exe /quiet /iso <image> /to <folder> [/obb <file>] [/servers <file>] [/noshortcut] [/nolinks]`.
 
 To pass it on with a server of your own, any of these does:
 

@@ -28,7 +28,8 @@ happened) without waiting for an answer. Everyone in the same scene gets a "seen
 """
 import argparse, asyncio, base64, binascii, hashlib, hmac, ipaddress, json, math, os, re, secrets, sys, time
 
-PROTO = 2
+PROTO = 3                 # games up to 0.2.2 only look at this, and call a server with another number "Other version"
+VERSION = "0.3.0"         # of the release this server belongs to; only games of the same version may join (kVersion in online_client.h)
 MAX_LINE = 256 * 1024
 MAX_SAVE = 64 * 1024
 MAX_MEMBERS = 64
@@ -93,6 +94,11 @@ def finite(digits):
     if not math.isfinite(value):
         raise ValueError("not a number")
     return value
+
+
+def newer(a, b):
+    """Whether version a is newer than b."""
+    return [int(n) for n in a.split(".")] > [int(n) for n in b.split(".")]
 
 
 def refuse(word):
@@ -290,6 +296,7 @@ class Server:
         self.banned = lambda host: False
         self.on_join = self.on_leave = lambda client: None       # for the statistics
         self.on_change = lambda: None
+        self.checking, self.one_check = 0, asyncio.Lock()        # passwords typed on the web page
 
     # ---- the log
     def record(self, kind, what, client=None, cid=None, who=None):
@@ -489,9 +496,36 @@ class Server:
         if len(recent) >= 10:
             raise Refused("Too many wrong passwords. Wait a few minutes.")
 
+    def need_version(self, m):
+        theirs = m.get("v")
+        if theirs == VERSION:
+            return
+        if not isinstance(theirs, str) or not re.fullmatch(r"\d{1,4}\.\d{1,4}\.\d{1,4}", theirs) or newer(VERSION, theirs):
+            raise Refused(f"Outdated client. This server needs version {VERSION} of the game.")
+        raise Refused(f"Outdated server. It runs version {VERSION}, and your game is version {theirs}.")
+
+    async def right_password(self, cid, password, host):
+        """For the web page. Wrong tries count together with those made in the game."""
+        copy = self.caravan(cid)
+        if not copy["key"]:
+            return True
+        if self.checking >= 8:
+            raise Refused("The server is busy. Try again in a moment.")
+        self.checking += 1
+        try:
+            async with self.one_check:                     # one at a time: it is slow on purpose
+                self.check_guessing(host)
+                key = await asyncio.to_thread(hashlib.pbkdf2_hmac, "sha256", password.encode(), bytes.fromhex(copy["salt"]), 100000)
+                if hmac.compare_digest(key, bytes.fromhex(copy["key"])):
+                    return True
+                self.failures.setdefault(host, []).append(time.time())
+                return False
+        finally:
+            self.checking -= 1
+
     # ---- requests
     def op_status(self, client, m):
-        return {"name": self.name, "proto": PROTO, "build": BUILD, "max": self.max_players,
+        return {"name": self.name, "proto": PROTO, "version": VERSION, "build": BUILD, "max": self.max_players,
                 "players": sum(1 for c in self.clients if c.caravan),
                 "caravans": len({c.caravan for c in self.clients if c.caravan})}
 
@@ -511,6 +545,7 @@ class Server:
 
     def op_open(self, client, m):
         """Bring a caravan here from a member's copy, unless it is here already."""
+        self.need_version(m)
         copy = clean(m.get("copy"))
         cid = door_of(copy["id"])
         if cid not in self.caravans:
@@ -548,6 +583,7 @@ class Server:
         if client.caravan is not None or not isinstance(cid, str) or not re.fullmatch("[0-9a-f]{16}", cid):
             self.stop_choosing(client)
             return {}
+        self.need_version(m)
         copy = self.caravans.get(cid)                 # may not be open yet: a member brings it along on joining
         if copy and not self.let_in(client, copy, cid, m.get("proof")):
             return {"password": True}
@@ -572,6 +608,7 @@ class Server:
         return {}
 
     def op_join(self, client, m):
+        self.need_version(m)
         copy, cid = self.caravan(m.get("id")), m["id"]
         who = member(m.get("member"))
         players = m.get("n") if type(m.get("n")) is int and 1 <= m.get("n") <= PARTY else 1       # more after a lost connection
@@ -861,7 +898,11 @@ async def main(args):
         sys.path.append(os.path.dirname(os.path.abspath(__file__)))
         import admin_web
         await admin_web.start(server, sys.modules[__name__], args)
-    server.record("server", f"'{args.name}' is listening on port {args.port}")
+    if args.public_port:
+        sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+        import public_web
+        await public_web.start(server, sys.modules[__name__], args)
+    server.record("server", f"'{args.name}' {VERSION} is listening on port {args.port}")
     ticking = asyncio.create_task(server.run())
     async with listener:
         await listener.serve_forever()
@@ -876,6 +917,8 @@ if __name__ == "__main__":
     ap.add_argument("--caravans", type=int, default=200, help="most caravans at once")
     ap.add_argument("--admin-port", type=int, default=0, help="serve the admin's web page on this port (default: no page, and nothing is stored)")
     ap.add_argument("--admin-host", default="127.0.0.1", help="address of the page (default: this machine only, for a proxy with HTTPS)")
+    ap.add_argument("--public-port", type=int, default=0, help="serve a page for everybody on this port: the open caravans and how many play (default: no page)")
+    ap.add_argument("--public-host", default="127.0.0.1", help="address of that page (default: this machine only, for a proxy with HTTPS)")
     ap.add_argument("--data", default=os.environ.get("STATE_DIRECTORY") or "caravan-data", help="folder for the log, the bans and the admin's login")
     ap.add_argument("--keep-days", type=int, default=90, help="how long the log is kept (default: 90 days)")
     a = ap.parse_args()

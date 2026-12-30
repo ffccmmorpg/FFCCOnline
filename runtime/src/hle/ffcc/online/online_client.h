@@ -13,6 +13,7 @@
 namespace FfccOnline {
 
 constexpr int kDefaultPort = 27440;
+constexpr const char* kVersion = "0.3.0";    // of this release; a server only lets in games of its own version (VERSION in caravan_server.py)
 
 // ---- the player's files, kept in UserData/online
 struct SavedServer { std::string name, address; bool bundled = false; };
@@ -33,12 +34,13 @@ std::filesystem::path CardFolder(const std::string& caravanId);      // a path: 
 
 // ---- is a server there?
 struct ServerStatus {
-    enum State { Checking, Online, Offline, Different } state = Checking;
-    std::string name;
+    enum State { Checking, Online, Offline, OutdatedClient, OutdatedServer } state = Checking;      // the last two: nobody with this game may join there
+    std::string name, version;      // version: empty for servers from before 0.3.0
     int players = 0, max = 0, caravans = 0, delayMs = 0;
 };
 void CheckServer(const std::string& address);              // starts a check in the background
 ServerStatus StatusOf(const std::string& address);
+std::string WhyNot(const ServerStatus& s);                 // why this game may not join there; empty: it may
 
 // ---- the connection
 struct Caravan {

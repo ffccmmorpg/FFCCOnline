@@ -2,7 +2,7 @@
 // install.py do the work, showing how far that is. Built by make_setup.py with the C# compiler that is part of
 // Windows, so it needs nothing installed; that compiler knows C# 5 only.
 //
-// Without windows:  Setup.exe /quiet /iso <image> /to <folder> [/obb <file>] [/servers <file>] [/noshortcut]
+// Without windows:  Setup.exe /quiet /iso <image> /to <folder> [/obb <file>] [/servers <file>] [/noshortcut] [/nolinks]
 // An update needs no /iso, and no /to when this setup (or its shortcut) put the game there.
 using System;
 using System.Collections.Generic;
@@ -58,6 +58,7 @@ class Failure : Exception { public Failure(string m) : base(m) { } }
 class Wishes {
     public string Iso = "", To = "", Obb = "", Servers = null;       // Servers: the text of the list, null: leave it as it is
     public bool Shortcut = true;
+    public bool Links = true;                                        // "Join" on a server's web page opens this game
 }
 
 // The work itself, away from the window. Tell(title, 0..100)
@@ -99,6 +100,7 @@ class Work {
             if (list != null) args += " --servers " + Quote(list);
             Python(Path.Combine(kit, "python\\python.exe"), args);
             Installed.Remember(w.To);
+            if (w.Links) Installed.TakeLinks(Exe);
             if (w.Shortcut || Installed.OldShortcut(w.To)) Link();
         } finally {
             Clear(kit);
@@ -184,6 +186,17 @@ static class Installed {
         try { using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Key)) k.SetValue("Folder", folder); } catch (Exception) { }
     }
 
+    /// ffcconline:// links open the game, for this Windows user.
+    public static void TakeLinks(string exe) {
+        try {
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey("Software\\Classes\\ffcconline")) {
+                k.SetValue("", "URL:FFCC Online"); k.SetValue("URL Protocol", "");
+                using (RegistryKey i = k.CreateSubKey("DefaultIcon")) i.SetValue("", "\"" + exe + "\",0");
+                using (RegistryKey c = k.CreateSubKey("shell\\open\\command")) c.SetValue("", "\"" + exe + "\" \"%1\"");
+            }
+        } catch (Exception) { }
+    }
+
     /// Where the last setup put the game, or null. Older setups left only their shortcut behind.
     public static string Find() {
         try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Key)) { string f = k == null ? null : k.GetValue("Folder") as string; if (f != null && In(f)) return f; } } catch (Exception) { }
@@ -247,13 +260,14 @@ class Window : Form {
     static readonly Color Paper = Color.FromArgb(250, 246, 236), Ink = Color.FromArgb(62, 44, 28), Gold = Color.FromArgb(150, 110, 50);
 
     public Window(Wishes w) {
-        Text = "Crystal Chronicles PC port setup";
+        Text = "Crystal Chronicles PC port setup " + Application.ProductVersion;
         Font = new Font("Segoe UI", 9.75f); BackColor = Paper; ForeColor = Ink;
         FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96); ClientSize = new Size(640, 580);
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
 
-        Label title = Say(this, "Crystal Chronicles PC port", 24, 16, 590, 34); title.Font = new Font("Georgia", 17f, FontStyle.Bold); title.ForeColor = Gold;
+        Label title = Say(this, "Crystal Chronicles PC port", 24, 16, 460, 34); title.Font = new Font("Georgia", 17f, FontStyle.Bold); title.ForeColor = Gold;
+        Label version = Say(this, "Version " + Application.ProductVersion, 494, 24, 120, 22); version.TextAlign = ContentAlignment.TopRight;
         Say(this, "The game is built on this PC from your own disc. Nothing from the game is in this setup.", 26, 52, 590, 22);
         ask = new Panel(); ask.SetBounds(0, 80, 640, 410); Controls.Add(ask);
         iso = Row("", 4, w.Iso, "Disc images|*.iso;*.gcm|All files|*.*", null); disc = above;
@@ -263,7 +277,7 @@ class Window : Form {
         servers = new TextBox(); servers.Multiline = true; servers.AcceptsReturn = true; servers.ScrollBars = ScrollBars.Vertical; servers.Font = new Font("Consolas", 9.5f);
         servers.SetBounds(26, 222, 588, 118); given = w.Servers != null; if (given) List(w.Servers); ask.Controls.Add(servers);
         shortcut = new CheckBox(); shortcut.Text = "Put a shortcut on the desktop"; shortcut.Checked = w.Shortcut; shortcut.SetBounds(26, 350, 400, 26); ask.Controls.Add(shortcut);
-        Say(ask, "Needs about 7 GB of room for a while, then 1.5 GB, or 3 GB with textures. No internet connection is used.", 26, 378, 590, 22);
+        Say(ask, "Needs about 7 GB of room for a while, then 1.5 GB, or 3 GB with textures. Works without internet.", 26, 378, 590, 22);
 
         state = Say(this, "", 26, 494, 590, 22);
         bar = new ProgressBar(); bar.SetBounds(26, 518, 588, 10); bar.Visible = false; Controls.Add(bar);
@@ -384,6 +398,7 @@ static class Program {
             string a = args[i].ToLowerInvariant(), next = i + 1 < args.Length ? args[i + 1] : "";
             if (a == "/quiet") quiet = true;
             else if (a == "/noshortcut") w.Shortcut = false;
+            else if (a == "/nolinks") w.Links = false;
             else if (a == "/iso") { w.Iso = next; ++i; }
             else if (a == "/to") { w.To = next; ++i; }
             else if (a == "/obb") { w.Obb = next; ++i; }

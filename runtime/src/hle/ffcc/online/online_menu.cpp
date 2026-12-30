@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <ctime>
 #include <functional>
@@ -199,9 +200,9 @@ void RememberServer(const std::string& address, const std::string& name) {      
     list.insert(list.begin(), {name, address});
     SaveServers(list);
 }
-void EnterCaravans(const SavedServer& s) {
+void EnterCaravans(const SavedServer& s, std::function<void()> then = nullptr) {
     g.server = s;
-    WaitFor("Travelling to the server...", Connect(s.address), [](const Result& r) {
+    WaitFor("Travelling to the server...", Connect(s.address), [then](const Result& r) {
         if (r.state != Result::Done) { Say(r.error); return; }
         const ServerStatus status = StatusOf(g.server.address);
         if (!status.name.empty()) g.server.name = status.name;
@@ -210,6 +211,7 @@ void EnterCaravans(const SavedServer& s) {
         g.own = LoadCaravans();
         Go(Page::Caravans);
         g.back.back().second = 0;
+        if (then) then();
     });
 }
 void EnterCharacters(const Caravan& c, const std::string& password = "") {      // with a place in the caravan from here on
@@ -293,7 +295,7 @@ void InputServers(uint16_t p) {
     } else if (p & kA) {
         if (!onServer) { AddServer(""); return; }
         const ServerStatus s = StatusOf(g.servers[g.cursor].address);
-        if (s.state == ServerStatus::Different) Say("This server speaks another version. The game or the server needs an update.");
+        if (const std::string why = WhyNot(s); !why.empty()) Say(why);
         else if (s.state == ServerStatus::Offline) {
             const SavedServer& own = g.servers[size_t(g.cursor)];
             if (own.bundled) { Say("This server does not answer right now. Please try again later."); return; }
@@ -383,18 +385,30 @@ void SaveDraft() {
 }
 void InputNewCharacter(uint16_t p) { g.making |= p; }          // the game's own screen, online_make.cpp
 
-bool CanJoin() { return !Look().caravan.where.empty(); }
+// Only the host sets out. Once friends are on the way, everybody else joins them, wherever they are; a host who is in camp
+// while friends travel has both ways.
+struct Ways { bool join = false, setOut = false; };
+bool Mine(const Member& m) {
+    const Character& me = g_journey.who;
+    return m.online && m.name == me.name && m.tribe == me.tribe && m.gender == me.gender && m.look == me.look && m.trade == me.trade;
+}
+Ways CampWays(const View& v) {
+    const auto me = std::find_if(v.members.begin(), v.members.end(), Mine);
+    const bool host = me != v.members.end() && me->head;
+    return {host ? !v.caravan.where.empty() : v.caravan.party > 0, host};
+}
 
 void Depart();
 void InputCamp(uint16_t p) {
-    if (!CanJoin()) g.cursor = 0;
+    const Ways ways = CampWays(Look());
+    if (!ways.join || !ways.setOut) g.cursor = 0;
     else if (p & (kUp | kDown)) { g.cursor = g.cursor ? 0 : 1; g.sound = 1; return; }
     if (p & kB) { Ask("Leave the caravan's camp?", [] { Leave(); }); return; }
-    if (!(p & (kA | kStart))) return;
-    g_journey.join = CanJoin() && g.cursor == 0;
+    if (!(p & (kA | kStart)) || (!ways.join && !ways.setOut)) return;
+    g_journey.join = ways.join && g.cursor == 0;
     for (const Member& m : Look().members) {
         if (!m.online || m.ready <= 0) continue;
-        Ask("Player " + std::to_string(m.ready + 1) + " on " + m.name + "'s PC is still getting ready. Set out without them? They can join you on the way.", Depart);
+        Ask("Player " + std::to_string(m.ready + 1) + " on " + m.name + "'s PC is still getting ready. Go without them? They can join you on the way.", Depart);
         return;
     }
     Depart();
@@ -558,7 +572,7 @@ void DrawServers(Painter& p) {
         const bool online = st.state == ServerStatus::Online;
         p.Line(92, y + kUpper, name.substr(0, 24), i == g.cursor ? kGold : online ? kCream : kGrey, 0.95f);
         p.Line(92, y + kLower, name == s.address ? "" : s.address.substr(0, 34), kCream, 0.7f, 0, 0.85f);
-        const std::string word = online ? "Online" : st.state == ServerStatus::Checking ? "Looking..." : st.state == ServerStatus::Different ? "Other version" : "Offline";
+        const std::string word = online ? "Online" : st.state == ServerStatus::Checking ? "Looking..." : st.state == ServerStatus::OutdatedClient ? "Outdated client" : st.state == ServerStatus::OutdatedServer ? "Outdated server" : "Offline";
         if (online) p.Image(kArtCrystal, 398, y + kOnly - 17, 32, 48, 0, 0, 0.7f, 0.7f);
         p.Line(428, y + kUpper, word, online ? kGold : kGrey, 0.85f);
         if (online) {
@@ -566,8 +580,10 @@ void DrawServers(Painter& p) {
             p.Line(552, y + kUpper, delay, kCream, 0.7f, 1);
             p.Line(428, y + kLower, std::to_string(st.players) + "/" + std::to_string(st.max) + " players", kCream, 0.7f);
         }
+        if (!st.version.empty()) p.Line(388, y + kLower, "v" + st.version, online ? kCream : kGrey, 0.7f, 1);
     }
     Arrows(p, count + 1);
+    p.Line(92, kFirstRow + kRows * kRowH + 4, std::string("Your game: v") + kVersion, kCream, 0.7f);
     p.Help(g.cursor < count ? (g.servers[size_t(g.cursor)].bundled ? "A: Travel there   B: Back" : "A: Travel there   START: Remove   B: Back") : "A: Type a server's address   B: Back");
 }
 
@@ -657,13 +673,11 @@ void DrawCamp(Painter& p, const View& v) {
     std::vector<Row> rows;
     std::vector<Member> own;
     int out = 0;
-    const Character& me = g_journey.who;
     for (const Character& c : Companions()) own.push_back({c.name, c.tribe, c.gender, c.look, c.trade});
-    bool found = false, host = false;
+    bool found = false;
     for (const Member& m : v.members) {
-        const bool mine = !found && m.online && m.name == me.name && m.tribe == me.tribe && m.gender == me.gender && m.look == me.look && m.trade == me.trade;
+        const bool mine = !found && Mine(m);
         found = found || mine;
-        if (mine) host = m.head;
         const std::vector<Member>& more = mine ? own : m.mates;
         const size_t shown = !m.online ? 0 : mine ? more.size() : std::min(more.size(), size_t(m.players - 1));
         if (m.out && !mine) out += m.players;
@@ -671,7 +685,7 @@ void DrawCamp(Painter& p, const View& v) {
         for (size_t i = 0; i < shown; ++i) rows.push_back({&more[i], &m, 0});
         if (m.online && !mine && m.ready > 0) rows.push_back({nullptr, &m, 0});
     }
-    p.Line(156, 129, v.caravan.choosing > 0 ? (v.caravan.choosing > 1 ? std::to_string(v.caravan.choosing) + " friends are" : std::string("A friend is")) + " choosing a character." : v.caravan.out.empty() ? "The caravan is in camp." : out > 1 ? v.caravan.out + " and " + std::to_string(out - 1) + " more are travelling." : v.caravan.out + " is travelling. Set out to join in!", kCream, 0.7f);
+    p.Line(156, 129, v.caravan.choosing > 0 ? (v.caravan.choosing > 1 ? std::to_string(v.caravan.choosing) + " friends are" : std::string("A friend is")) + " choosing a character." : v.caravan.out.empty() ? "The caravan is in camp." : out > 1 ? v.caravan.out + " and " + std::to_string(out - 1) + " more are travelling." : v.caravan.out + " is travelling.", kCream, 0.7f);
     const size_t down = rows.size() > 8 ? 6 : 4;            // rows in each of the two columns
     const float step = 132 / float(down), face = down > 4 ? step + 3 : step, size = down > 4 ? 0.7f : 0.85f;
     for (size_t i = 0; i < std::min(rows.size(), down * 2); ++i) {
@@ -698,21 +712,22 @@ void DrawCamp(Painter& p, const View& v) {
         if (c != all.end()) { p.Face(c->tribe, c->gender, c->look, x + 14, 286, 25); p.Line(x + 44, 299, c->name, kCream, 0.7f); }
         else p.Line(x + 18, 299, Full(v.caravan) ? "Full" : "A: Join", kGrey, 0.62f);
     }
-    if (!v.caravan.where.empty()) {
+    const Ways ways = CampWays(v);
+    if (ways.join && ways.setOut) {
         p.Plaque(320, 332, 240, g.cursor == 0, "Join Your Friends");
         p.Plaque(320, 366, 240, g.cursor != 0, "Set Out");
         p.Hand(164, g.cursor ? 372.0f : 338.0f);
         p.Help(g.cursor ? "Begin on the world map." : "Go straight to where your friends are.");
         return;
     }
-    if (!host && v.caravan.party == 0 && !v.caravan.head.empty()) {
-        p.Line(320, 352, v.caravan.head + " is the host and sets out first.", kGold, 0.8f, 0.5f);
+    if (!ways.join && !ways.setOut) {
+        if (!v.caravan.head.empty()) p.Line(320, 352, v.caravan.head + " is the host and sets out first.", kGold, 0.8f, 0.5f);
         p.Help("B: Leave the camp");
         return;
     }
-    p.Plaque(320, 344, 200, true, "Set Out");
-    p.Hand(184, 349);
-    p.Help("A: Set out   B: Leave the camp");
+    p.Plaque(320, 344, ways.join ? 240 : 200, true, ways.join ? "Join Your Friends" : "Set Out");
+    p.Hand(ways.join ? 164.0f : 184.0f, 349);
+    p.Help(ways.join ? "A: Go to your friends   B: Leave the camp" : "A: Set out   B: Leave the camp");
 }
 
 void DrawDialog(Painter& p) {
@@ -777,6 +792,37 @@ void DrawOver(Painter& p) {
 
 // ---------------------------------------------------------------- the hooks' side
 void OpenMenu() { g = State(); g.page = Page::Mode; g.cursor = 1; g.sound = 2; }
+static void FollowLink(const JoinLink& link) {
+    if (g.field.open) CloseField();
+    Disconnect();
+    g = State();
+    g.page = Page::Mode; g.cursor = 1;
+    Go(Page::Servers);
+    EnterServers();
+    const auto full = [](std::string a) { for (char& c : a) c = char(std::tolower(static_cast<unsigned char>(c))); return a.find(':') == std::string::npos ? a + ":" + std::to_string(kDefaultPort) : a; };
+    const auto same = [&](const SavedServer& s) { return full(s.address) == full(link.server); };
+    const auto at = std::find_if(g.servers.begin(), g.servers.end(), same);
+    // A link may come from anywhere: it only leads to servers this player has chosen.
+    if (at == g.servers.end()) { Say("This caravan is on a server that is not in your list: " + link.server + ". If you trust it, add it here and use the link again."); return; }
+    g.cursor = int(at - g.servers.begin());
+    EnterCaravans(*at, [link] {
+        Go(Page::OpenCaravans);
+        const View v = Look();
+        const auto c = std::find_if(v.caravans.begin(), v.caravans.end(), [&](const Caravan& o) { return o.door == link.door; });
+        if (c == v.caravans.end()) { Say("Nobody is with that caravan any more."); return; }
+        g.cursor = int(c - v.caravans.begin());
+        EnterCharacters(*c, link.password);
+    });
+}
+void OpenByLink(const JoinLink& link) {
+    if (MenuOpen() && Look().joined) {
+        const Caravan now = Look().caravan;
+        if (now.door == link.door) { Say("You are with this caravan already."); return; }
+        Ask("Leave " + now.name + " and join the caravan from the web page?", [link] { FollowLink(link); });
+        return;
+    }
+    FollowLink(link);
+}
 void CreateLocal(int player, int slot, std::function<void(const Character*)> done) {
     g = State();
     g.page = Page::NewCharacter;

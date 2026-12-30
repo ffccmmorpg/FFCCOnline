@@ -1549,7 +1549,14 @@ int RuntimeMain(int argc, char** argv) {
     }
 }
 
+#if defined(RECOMP_PROJECT_FFCC)
+bool FfccLinkStart(int& argc, char** argv);
+#endif
+
 int main(int argc, char** argv) {
+#if defined(RECOMP_PROJECT_FFCC)
+    if (!FfccLinkStart(argc, argv)) return EXIT_SUCCESS;
+#endif
     return RuntimeMain(argc, argv);
 }
 extern "C" bool g_dynamicAspectRatioEnabled = false;

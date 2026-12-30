@@ -2,6 +2,7 @@
 
 #include "runtime_log.h"
 
+#include <cstdio>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -471,13 +472,13 @@ struct Session {
         Json reply;
         const bool member = !held["id"].Text().empty();
         if (member) {
-            Ask(Json().Set("op", "open").Set("copy", held), reply);
+            Ask(Json().Set("op", "open").Set("v", kVersion).Set("copy", held), reply);
             if (!reply["ok"].True()) { r.error = reply["error"].Text(); return false; }
         }
         Json who_;
         who_.Set("uid", c.uid).Set("name", c.name).Set("tribe", c.tribe).Set("gender", c.gender).Set("look", c.look).Set("trade", c.trade);
         Json request;
-        request.Set("op", "join").Set("id", door).Set("member", who_);
+        request.Set("op", "join").Set("v", kVersion).Set("id", door).Set("member", who_);
         if (out) { std::lock_guard g(lock); request.Set("n", here); }
         if (!Prove(request, held["key"].Text(), password, r)) return false;
         Ask(request, reply);
@@ -705,6 +706,22 @@ fs::path CardFolder(const std::string& caravanId) {
 }
 
 // ---------------------------------------------------------------- server status
+static ServerStatus::State Compare(const std::string& theirs) {
+    if (theirs == kVersion) return ServerStatus::Online;
+    unsigned a[3] = {}, b[3] = {};
+    std::sscanf(theirs.c_str(), "%4u.%4u.%4u", &a[0], &a[1], &a[2]);
+    std::sscanf(kVersion, "%4u.%4u.%4u", &b[0], &b[1], &b[2]);
+    return std::lexicographical_compare(b, b + 3, a, a + 3) ? ServerStatus::OutdatedClient : ServerStatus::OutdatedServer;
+}
+static std::string VersionOf(const Json& status) {
+    const std::string v = status["version"].Text().substr(0, 14);
+    return v.find_first_not_of("0123456789.") == std::string::npos ? v : "";
+}
+std::string WhyNot(const ServerStatus& s) {
+    if (s.state == ServerStatus::OutdatedClient) return "Outdated client. This server needs version " + s.version + ", and your game is version " + kVersion + ". Please update the game.";
+    if (s.state == ServerStatus::OutdatedServer) return "Outdated server. " + (s.version.empty() ? "It is older than" : "It runs version " + s.version + ", and") + " your game" + (s.version.empty() ? ", version " : " is version ") + kVersion + ".";
+    return "";
+}
 void CheckServer(const std::string& address) {
     {
         std::lock_guard g(g_statusLock);
@@ -721,7 +738,8 @@ void CheckServer(const std::string& address) {
             const auto t0 = Clock::now();
             if (line.Send(Json().Set("op", "status")) && line.Receive(m, 4000) > 0 && m["ok"].True()) {
                 s.delayMs = int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count());
-                s.state = m["proto"].Int() == 2 ? ServerStatus::Online : ServerStatus::Different;
+                s.version = VersionOf(m);
+                s.state = Compare(s.version);
                 s.name = m["name"].Text(); s.players = int(m["players"].Int());
                 s.max = int(m["max"].Int()); s.caravans = int(m["caravans"].Int());
             }
@@ -762,6 +780,10 @@ Pending Connect(const std::string& address) {
         Json status;
         s.Ask(Json().Set("op", "status"), status);
         s.build = std::atoi(status["build"].Text().c_str());
+        ServerStatus there;
+        there.version = VersionOf(status);
+        there.state = status["ok"].True() ? Compare(there.version) : ServerStatus::Online;
+        if (r.error = WhyNot(there); !r.error.empty()) { s.line.Close(); return; }
         List(s, r);
         std::lock_guard g(s.lock);
         s.view.connected = r.state == Result::Done;
@@ -804,7 +826,7 @@ Pending HoldPlace(const Caravan& caravan, const std::string& password) {
             if (ReadCopy(own.id, copy)) key = copy["key"].Text();
         }
         Json request, reply;
-        request.Set("op", "hold").Set("id", caravan.door);
+        request.Set("op", "hold").Set("v", kVersion).Set("id", caravan.door);
         // Nobody has the caravan open: then there is nothing to prove yet.
         if (Result no; !s.Prove(request, key, password, no) && !s.line.Open()) { r.error = no.error; return; }
         s.Ask(request, reply);

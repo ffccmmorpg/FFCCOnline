@@ -1,6 +1,7 @@
 // What the online menus share with the hooks around them (online_hooks.cpp).
 #pragma once
 #include "online_client.h"
+#include "online_link.h"
 
 #include <algorithm>
 #include <array>
@@ -19,6 +20,7 @@ enum Button : uint16_t {
 };
 
 void OpenMenu();
+void OpenByLink(const JoinLink& link);     // straight to that caravan; asks first when this player is in another one's camp
 bool MenuOpen();
 void MenuInput(uint16_t pressed);          // once per game frame, repeats included
 void DrawMenu(CpuContext* ctx);
