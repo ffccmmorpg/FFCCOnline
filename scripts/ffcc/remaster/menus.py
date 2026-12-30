@@ -9,7 +9,7 @@ from . import crop, disc, etc2, unity
 LIKE = 0.75
 CUT = {"menuback": 140}         # what the remaster has more of at the left than the disc
 FADE = 60                       # rows over which that picture takes over from the disc's, of which it lacks the top
-RIM = 8                         # pixels around a piece where nothing of the disc's outline must stay
+RIM = 12                        # pixels around a piece where nothing of the disc's outline must stay
 # {disc name: (bundle, picture)}: the whole texture is one picture.
 WHOLE = {
     "bonus14": "multimatching_common_tex", "e_seen": "e", "f_seen": "f", "option10": "characterselect", "pomp": "pomp",
@@ -95,7 +95,10 @@ def _compose(original, place, sheets):
         if original[..., 3].min() < 255:
             out[max(to_y - RIM, 0):to_y + h + RIM, max(to_x - RIM, 0):to_x + w + RIM, 3] = 0
     for bundle, sheet, x, y, w, h, to_x, to_y, to_w, to_h in pieces:
-        new = crop.resample(sheets[bundle, sheet][y:y + h, x:x + w], 0, 0, w, h, to_w, to_h).clip(0, 255)
+        part = sheets[bundle, sheet][y:y + h, x:x + w]
+        if original[..., 3].min() < 255:
+            part = _trimmed(part)
+        new = crop.resample(part, 0, 0, w, h, to_w, to_h).clip(0, 255)
         spot = out[to_y:to_y + to_h, to_x:to_x + to_w]
         new[..., 3] *= room[to_y:to_y + to_h, to_x:to_x + to_w]
         share = np.ones((to_h, 1, 1))
@@ -103,6 +106,16 @@ def _compose(original, place, sheets):
             share[:FADE, 0, 0] = (np.arange(FADE) + .5) / FADE
         spot[:] = spot * (1 - share) + new * share
     return out
+
+
+def _trimmed(piece):
+    """The piece without what its outermost pixels have of the neighbouring picture: whatever nothing further in belongs to."""
+    piece = piece.copy()
+    for side in (piece, piece[::-1], piece.swapaxes(0, 1), piece[:, ::-1].swapaxes(0, 1)):
+        if len(side) > 1:
+            inner = np.pad(side[1, :, 3] > 0, 1)
+            side[0, ~(inner[:-2] | inner[1:-1] | inner[2:]), 3] = 0
+    return piece
 
 
 def _near(seen):
@@ -162,6 +175,8 @@ def learn(archive, old, tell):
                                [*p[:2], p[2] + p[4] - end, p[3], end, p[5], p[6] + p[8] - wide, p[7], wide, p[9]]]
                 else:
                     pieces.append(p)
+        if name == "face":                      # the title's and the world map's sheet has only the first four rows
+            pieces = [p for p in pieces if p[7] < height]
         if any(p[6] >= width or p[7] >= height for p in pieces):        # another picture with this name
             places[file] = "no match found"
             continue
