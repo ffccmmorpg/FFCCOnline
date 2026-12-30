@@ -12,6 +12,7 @@
 //   WIICOMPILED_RECORD=<first>,<last>[,<step>] - with WIICOMPILED_SHOT_DIR set, capture consecutive scene
 //       frames as n<number>.png, to see flicker.
 //       "WIICOMPILED_RECORD=film": while the file film.txt is there, a picture per game step (25 a second), as f<number>.png.
+//       "WIICOMPILED_RECORD=smooth": the same with the pictures in between, f<number>_<k>.png being on the way to f<number>.
 //   WIICOMPILED_TEXTURE_FLIP=<n> - switch between the disc's and the replacement textures every n scene
 //       frames (disc first), to compare them from the same spot.
 #include "ffcc_wide.h"
@@ -72,13 +73,15 @@ void Record() {
         return e != nullptr && step > 0 ? std::getenv("WIICOMPILED_SHOT_DIR") : nullptr;
     }();
     if (dir == nullptr) return;
-    static const bool film = std::string(std::getenv("WIICOMPILED_RECORD")) == "film";
+    static const bool smooth = std::string(std::getenv("WIICOMPILED_RECORD")) == "smooth", film = smooth || std::string(std::getenv("WIICOMPILED_RECORD")) == "film";
     if (film) {
         static uint32_t taken = 0;
         std::error_code ec;
-        if (FfccSmooth::Drawing() || !std::filesystem::exists(std::string(dir) + "/film.txt", ec)) return;
-        char name[24];
-        std::snprintf(name, sizeof(name), "/f%05u.png", taken++);
+        const bool between = FfccSmooth::Drawing();
+        if ((between && (!smooth || taken == 0)) || !std::filesystem::exists(std::string(dir) + "/film.txt", ec)) return;
+        char name[32];
+        if (between) std::snprintf(name, sizeof(name), "/f%05u_%d.png", taken - 1, int(FfccSmooth::Picture()));
+        else { std::snprintf(name, sizeof(name), "/f%05u.png", taken++); if (FfccSmooth::Unseen()) return; }
         aurora_request_frame_capture(aurora::gfx::current_frame() + 1u, (std::string(dir) + name).c_str());
         return;
     }

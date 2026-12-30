@@ -566,6 +566,7 @@ void MoveEffects() {
         if (const uint32_t stage = Now(set + 4); In(stage, 0x120) && std::find(stages.begin(), stages.end(), stage) == stages.end()) stages.push_back(stage);
         if (Was(m) != set || !Same(m + 4, 4) || !Same(m + 0x74, 4) || int32_t(Was(m + 0x14)) == -0x1000) continue;
         if (int32_t(Now(m + 0x34)) <= 0x2000 && int32_t(Was(m + 0x34)) > int32_t(Now(m + 0x34))) continue;       // its count began anew: another of the kind took the place of one that ended
+        if (int32_t(Was(m + 0x34)) <= 0x1000) continue;       // in its first step an effect has no place yet: that is the middle of the level or anything at all
         const V3 a = Column(Load(g_before, m + 0x78), 3), b = Column(Load(g_now, m + 0x78), 3);
         if (!(Length(b - a) <= 3 * kFar)) continue;
         MixMatrix(m + 0x78);
