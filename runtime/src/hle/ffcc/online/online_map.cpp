@@ -7,6 +7,7 @@
 #include "online_people.h"
 #include "online_prizes.h"
 #include "online_share.h"
+#include "online_sound.h"
 #include "online_stand.h"
 
 #include "abi_bridge.h"
@@ -45,7 +46,7 @@ struct Hop { int64_t serial = 0; int from = 0, pad = 0; };
 struct Driver { bool known = false, idle = false; int node = 0, before = 0; bool ship = false; };
 
 int g_now = 0, g_entered = 0, g_lost = 0, g_toldAt = -1000, g_fadeAt = 0, g_goAt = 0, g_hostSince = 0;
-int64_t g_serial = 0, g_heard = 0;
+int64_t g_serial = 0, g_heard = 0, g_storyAge = 0;    // g_storyAge: how far the story is; who comes late with an older one is told
 std::string g_area, g_previous, g_me, g_host, g_hostNow, g_crown, g_crownName, g_next;
 bool g_again = false;                                 // the scene we are in is loaded once more
 bool g_world = false, g_company = false, g_hadCompany = false, g_met = false, g_ride = false, g_wasIdle = false;
@@ -55,6 +56,7 @@ float g_x = 0, g_z = 0;
 std::deque<Hop> g_hops;
 Driver g_driver;
 std::vector<int64_t> g_carried;
+Json g_sound;                                         // the music for the scene we are taken to
 size_t g_storySaid = 0, g_seenBy = 0;
 
 float GetF(uint32_t a) { const uint32_t v = Mem::Read32(a); float f; std::memcpy(&f, &v, 4); return f; }
@@ -88,17 +90,20 @@ void TellStory(const Scene& around) {
     size_t story = 0;
     std::string text;
     if (g_world || who != g_seenBy) { text = Story(); story = std::hash<std::string>()(text); }
+    if (g_world && g_storySaid && story != g_storySaid) ++g_storyAge;
     if (who == g_seenBy && (!g_world || story == g_storySaid)) return;
     g_seenBy = who; g_storySaid = story;
-    Tell(Json().Set("a", g_area).Set("W", text));
+    Json m = Json().Set("a", g_area).Set("W", text).Set("Wn", g_storyAge);
+    if (!g_world) m.Set("B", SoundState());
+    Tell(m);
 }
 
 bool OwnScene(const std::string& name) {                // scenes that belong to one player, or to none
     return name.empty() || name == "world" || name == "title" || name == "startmap" || name.rfind("farewell", 0) == 0 || name.rfind("ff", 0) == 0;
 }
-void Go(const std::string& name, const std::vector<int64_t>& carried, int in) {
+void Go(const std::string& name, const std::vector<int64_t>& carried, int in, const Json& sound = Json()) {
     if (g_goAt) return;
-    g_next = name; g_carried = carried; g_goAt = g_now + in;
+    g_next = name; g_carried = carried; g_sound = sound; g_goAt = g_now + in;
 }
 
 void Settle(const Scene& around) {                      // the crown does not jump while everybody is still loading
@@ -172,11 +177,16 @@ void World(const Scene& around) {
 
 } // namespace MapCode
 
-void MapHear(CpuContext*, const Told& told, const Scene& around) {
+void MapHear(CpuContext* ctx, const Told& told) {
     using namespace MapCode;
     const Json& m = *told.what;
-    const bool host = told.from == around.host;
-    if (const std::string story = m["W"].Text(); host && !story.empty() && (g_world || g_now - g_entered < 150)) HearStory(story);
+    const bool host = told.host;
+    if (const std::string story = m["W"].Text(); !story.empty()) {
+        const int64_t age = m["Wn"].Int(g_storyAge);
+        if ((g_world || g_now - g_entered < 150) && (age > g_storyAge || (host && age == g_storyAge))) { HearStory(story); g_storyAge = age; }
+        else if (host && age < g_storyAge) { Tell(Json().Set("a", g_area).Set("W", Story()).Set("Wn", g_storyAge)); Note("the host's story is old"); }
+    }
+    if (host && !g_world && !m["B"].IsNull() && m["G"].IsNull() && g_now - g_entered < 150) SoundJoin(ctx, m["B"]);
     if (host && g_world) {
         if (const std::vector<Json>& v = m["M"].Items(); v.size() >= 4) g_driver = {true, v[0].Int() != 0, int(v[1].Int()), int(v[2].Int()), v[3].Int() != 0};
         for (const Json& row : m["H"].Items()) {
@@ -191,7 +201,7 @@ void MapHear(CpuContext*, const Told& told, const Scene& around) {
         std::vector<int64_t> carried;
         for (size_t i = 1; i < v.size(); ++i) carried.push_back(v[i].Int());
         Note(told.from + " goes to " + name);
-        Go(name, carried, g_world ? 45 : kOwnWay);      // elsewhere our own scripts mostly do the same by themselves
+        Go(name, carried, g_world ? 45 : kOwnWay, m["B"]);      // elsewhere our own scripts mostly do the same by themselves
     }
 }
 
@@ -215,14 +225,16 @@ void MapFrame(CpuContext* ctx, const Scene& around, const std::string& area, boo
     Settle(around);
     if (world) {
         const auto registers = *ctx;
-        for (const Told& t : TakeTold()) if ((*t.what)["a"].Text() == g_area) MapHear(ctx, t, around);
+        for (const Told& t : TakeTold()) if ((*t.what)["a"].Text() == g_area) MapHear(ctx, t);
         World(around);
         *ctx = registers;
     }
     TellStory(around);
+    static bool prizes = false;
+    if (std::exchange(prizes, PrizesOpen()) && !PrizesOpen()) ++g_storyAge;          // the level is done: who left it early does not know
     if (g_goAt && !g_world && !(Mem::Read32(kShown) & 1)) g_goAt = std::max(g_goAt, g_now + 10);      // never out of a scene that is still running here
     if (g_goAt && !g_world && PrizesOpen()) { g_goAt = std::max(g_goAt, g_now + kOwnWay); g_fadeAt = 0; }                       // nor before our players have their prizes
-    if (g_goAt && !g_fadeAt && g_now >= g_goAt - 45) { g_fadeAt = g_now; if (g_next != "world") ShowNotice("The caravan moves on...", 4); }
+    if (g_goAt && !g_fadeAt && g_now >= g_goAt - 45) { g_fadeAt = g_now; SoundFade(ctx, g_sound); if (g_next != "world") ShowNotice("The caravan moves on...", 4); }
 }
 
 bool TakeTravel(std::string& scene) {
@@ -230,6 +242,7 @@ bool TakeTravel(std::string& scene) {
     if (!g_goAt || g_now < g_goAt || !g_fadeAt) return false;
     for (size_t i = 0; i < std::size(kCarry) && i < g_carried.size(); ++i) Mem::Write32(ScriptGlobal(kCarry[i]), uint32_t(g_carried[i]));
     scene = g_next;
+    SoundTake(g_sound);
     g_goAt = 0;
     if (!g_world && scene.substr(0, scene.find('_')) != g_area.substr(0, g_area.find_first_of("_/"))) ForgetLevel();
     RT_LOG(RT_TAG_OS) << "online: going to " << scene << " with the caravan" << std::endl;
@@ -244,8 +257,8 @@ void MapLeaving(const std::string& next) {
     Json v = Json::List();
     v.Add(next);
     for (const int i : kCarry) v.Add(int64_t(Mem::Read32(ScriptGlobal(i))));
-    Json m = Json().Set("a", g_area).Set("G", std::move(v));
-    if (g_world) m.Set("W", Story());
+    Json m = Json().Set("a", g_area).Set("G", std::move(v)).Set("B", SoundState());
+    if (g_world) m.Set("W", Story()).Set("Wn", ++g_storyAge);
     Tell(m);
     Note("leads to " + next);
 }
@@ -266,15 +279,17 @@ void MapAway(const std::string& scene) {
     using namespace MapCode;
     if (!g_area.empty()) g_previous = g_met ? g_area : std::string();
     if (OwnScene(scene) && scene != "world") g_previous.clear();
+    if (scene == "title" || scene == "startmap") g_storyAge = 0;
     g_met = false;
     g_area.clear(); g_crown.clear(); g_world = g_company = g_ride = false; g_goAt = g_fadeAt = 0;
 }
 
 bool MapPads(uint16_t& buttons) {
     using namespace MapCode;
-    if (!g_ride) return false;
+    const bool unsettled = g_world && g_company && g_now - g_hostSince < kSettle;       // the host may still be loading
+    if (!g_ride && !unsettled) return false;
     buttons = uint16_t(buttons & 0x200);                // the caravan's menu stays our own
-    if (!g_hops.empty() && g_pressing > 0) buttons = uint16_t(g_hops.front().pad);
+    if (g_ride && !g_hops.empty() && g_pressing > 0) buttons = uint16_t(g_hops.front().pad);
     return true;
 }
 

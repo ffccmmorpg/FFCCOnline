@@ -330,8 +330,11 @@ void MonstersFrame(CpuContext* ctx, const Scene& around, const std::string& area
     ++g_now;
     if (g_where != area) { MonstersGone(); g_where = area; g_entered = g_now; g_home = nullptr; NoteHomes(); TakeTold(); return; }
     NoteHomes();
-    const bool company = around.area == area &&
+    bool company = around.area == area &&
         std::any_of(around.others.begin(), around.others.end(), [&](const Traveller& t) { return t.caravan == around.caravan; });
+    std::vector<Told> told;
+    if (company || g_shared) for (Told& t : TakeTold()) if ((*t.what)["a"].Text() == area) told.push_back(std::move(t));
+    company = company || !told.empty();              // where they went is often their last word before they are gone
     if (!company) {
         if (g_shared) { for (Monster& m : g_monsters) m.known = false; g_host.clear(); g_shared = false; }
         ShareAlone(ctx);
@@ -344,7 +347,7 @@ void MonstersFrame(CpuContext* ctx, const Scene& around, const std::string& area
     const auto registers = std::make_unique<CpuContext>(*ctx);
     ctx->gpr[1] -= 0x400;
     ChooseHost(around);
-    for (const Told& t : TakeTold()) if ((*t.what)["a"].Text() == g_where) { StandsHear(ctx, t); Hear(ctx, t); ShareHear(ctx, t, around); TalkHear(ctx, t); MapHear(ctx, t, around); LevelHear(ctx, t); PrizesHear(t, around); }
+    for (const Told& t : told) { StandsHear(ctx, t); Hear(ctx, t); ShareHear(ctx, t, around); TalkHear(t); MapHear(ctx, t); LevelHear(ctx, t); PrizesHear(t, around); }
     ShareFrame(ctx, around, area);
     LevelFrame(ctx, around, area);
     PrizesFrame(ctx, around, area);

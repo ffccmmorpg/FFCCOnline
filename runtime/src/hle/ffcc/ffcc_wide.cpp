@@ -24,7 +24,7 @@ void func_800164C4(CpuContext*); void func_80016FB0(CpuContext*); void func_8002
 void func_80038050(CpuContext*); void func_80042010(CpuContext*); void func_800462B8(CpuContext*); void func_800771C4(CpuContext*);
 void func_80078ED4(CpuContext*); void func_8007D0E4(CpuContext*); void func_800D7FF8(CpuContext*); void func_800DE8C4(CpuContext*);
 void func_800E46DC(CpuContext*); void func_800F67E0(CpuContext*); void func_80107744(CpuContext*); void func_80109B6C(CpuContext*);
-void func_80023014(CpuContext*); void func_80095F58(CpuContext*); void func_800235C0(CpuContext*); void func_801432E0(CpuContext*); void func_801862A0(CpuContext*); void func_80104594(CpuContext*); void func_80054588(CpuContext*);
+void func_80023014(CpuContext*); void func_80095F58(CpuContext*); void func_800235C0(CpuContext*); void func_801432E0(CpuContext*); void func_801862A0(CpuContext*); void func_80104594(CpuContext*); void func_80054588(CpuContext*); void func_800D6110(CpuContext*);
 }
 
 namespace {
@@ -80,6 +80,8 @@ extern "C" void wide_texshadow_80078ed4(CpuContext* ctx) { FfccWide::Screen whol
 REGISTER_NATIVE_FUNCTION_AS(0x80078ED4, wide_texshadow_80078ed4, "wide_texshadow_80078ed4");
 extern "C" void wide_mana_800d7ff8(CpuContext* ctx) { FfccWide::Screen whole; func_800D7FF8(ctx); }          // SetEnvMap (pppYmMana)
 REGISTER_NATIVE_FUNCTION_AS(0x800D7FF8, wide_mana_800d7ff8, "wide_mana_800d7ff8");
+extern "C" void wide_mana1_800d6110(CpuContext* ctx) { FfccWide::Screen whole; func_800D6110(ctx); }          // Mana_BeforeDrawCallback: who carries it, mirrored in the myrrh
+REGISTER_NATIVE_FUNCTION_AS(0x800D6110, wide_mana1_800d6110, "wide_mana1_800d6110");
 extern "C" void wide_mana2_80107744(CpuContext* ctx) { FfccWide::Screen whole; func_80107744(ctx); }          // Mana2_BeforeDrawCallback
 REGISTER_NATIVE_FUNCTION_AS(0x80107744, wide_mana2_80107744, "wide_mana2_80107744");
 extern "C" void wide_mirror_800e46dc(CpuContext* ctx) { FfccWide::Screen whole; func_800E46DC(ctx); }          // drawParaboloidMap

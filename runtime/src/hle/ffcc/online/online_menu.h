@@ -45,6 +45,7 @@ void MenuOther(int player, uint16_t pressed);
 bool InRecord(const std::vector<uint8_t>& data, int slot);     // Character::data: is there somebody in this place?
 
 // The journey that starts with "Set out".
+bool Mine(const Member& m);                  // is that this PC?
 struct Journey { Caravan caravan; Character who; std::vector<uint8_t> progress; bool opening = false, join = false; std::array<int, 4> party{0, -1, -1, -1}; int Players() const { return int(std::count_if(party.begin(), party.end(), [](int s) { return s >= 0; })); } };   // join: straight to the friends; party: each player's place in the record
 Journey& CurrentJourney();
 

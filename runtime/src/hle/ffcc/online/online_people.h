@@ -9,7 +9,7 @@ struct CpuContext;
 
 namespace FfccOnline {
 
-void PeopleFrame(CpuContext* ctx, bool travelling);     // once per game frame, before models are drawn
+void PeopleFrame(CpuContext* ctx, bool out);            // once per game frame, before models are drawn
 void PeopleWaiting();                                   // in its place while the menus hold the game: friends keep hearing from us
 void PeopleNames(CpuContext* ctx);                      // over the finished picture
 void PeopleMemory(FfccSmooth::Regions& used);           // what the friends use of the memory outside the game's own

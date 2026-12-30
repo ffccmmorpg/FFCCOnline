@@ -10,6 +10,7 @@ struct CpuContext;
 namespace FfccOnline {
 
 int LocalPlayers();                 // who plays on this PC, 1 to 4
+int CaravanPlayers();                   // everybody who is out with the caravan, 0: nobody
 int LevelPlayers();                 // for how many this level was filled with monsters; 0: not by us
 void ScaleFrame(const Scene& around, const std::string& area, int players);     // players: ours in this level
 

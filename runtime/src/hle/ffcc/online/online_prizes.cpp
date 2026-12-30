@@ -40,7 +40,7 @@ constexpr uint32_t kFound = 0x1F6, kName = 0x3CA, kScores = 0xBC4;              
 constexpr uint32_t kMenuPcs = 0x802EA1C0u, kStateAt = kMenuPcs + 0x82C, kWindowAt = kMenuPcs + 0x848, kSpritesAt = kMenuPcs + 0x84C, kLeaf = 0x19;
 constexpr uint32_t kSummaryAt = 0x8032EEA8u, kPlacesAt = 0x8032EEB0u;
 constexpr uint32_t kTakenMask = 8, kMissingMask = 9, kItemsAt = 0xA, kPeople = 0x1C, kPersonSize = 0x2C, kSlot = 0, kRank = 0x18, kPicked = 0x24;   // BonusSummaryData
-constexpr uint32_t kReady = 0xB, kTurn = 0xE, kDelay = 0x1A, kPhase = 0x1C, kPointer = 0x26;               // BonusMenuState
+constexpr uint32_t kReady = 0xB, kTurn = 0xE, kFinish = 0x18, kDelay = 0x1A, kPhase = 0x1C, kPointer = 0x26;               // BonusMenuState
 constexpr uint32_t kPads = 0x80244140u + 4, kPadSize = 0x54, kDown = 4, kRepeat = 0x10;
 constexpr int kNoWindow = 3, kChoosing = 4, kCheckMark = 0x23, kPrizes = 8;
 constexpr int kPatience = 40 * 25, kGoneAfter = 10 * 25, kNoSign = 75 * 25, kNoRing = 45 * 25;       // frames: a turn without a touch; a friend out of reach
@@ -227,7 +227,8 @@ void Choose(CpuContext* ctx) {
     bool mine = true;
     uint32_t answered = 0;
     const Turn* after = nullptr;
-    const Turn* const next = inTurn ? Next(mine, &after) : nullptr;
+    const bool through = started && turn >= count;                  // our players have chosen: nobody goes on before the others have, too
+    const Turn* const next = inTurn || (g_together && through) ? Next(mine, &after) : nullptr;
     if (!quiet && started) mine = true;                             // what has begun is finished
     if (started && turn < count && person) {
         const uint32_t slot = Mem::Read32(person + kSlot) & 3;
@@ -251,12 +252,13 @@ void Choose(CpuContext* ctx) {
             }
         }
     }
-    if (inTurn && next) {
+    if (next) {
         if (!mine) {
             Side& their = g_friends[next->pc];
             const std::string sign = next->pc + std::to_string(next->slot) + "," + std::to_string(their.pointer) + "," + std::to_string(their.late);
             if (sign != g_sign) { g_sign = sign; g_signAt = g_frames; }
             if (g_frames - g_signAt > kNoSign) { their.passed = true; g_sign.clear(); }
+            if (through && !their.passed) Mem::Write16(state + kFinish, 0);
             g_line = next->name + " is choosing";
             if (const int at = g_friends[next->pc].pointer; at >= 0 && started && Short(state + kPointer) != at) Mem::Write16(state + kPointer, uint16_t(at));
         } else if (turn < count) g_line = next->name + ", choose your prize!";

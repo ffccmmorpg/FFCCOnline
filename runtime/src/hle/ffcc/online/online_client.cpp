@@ -244,6 +244,7 @@ Caravan ReadCaravan(const Json& j) {
     Caravan c;
     c.door = j["id"].Text(); c.name = j["name"].Text(); c.out = j["out"].Text(); c.head = j["head"].Text(); c.where = j["where"].Text(); c.onMap = j["map"].True();
     if (c.where.size() > 15 || c.where.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos) c.where.clear();
+    if (c.where == "ff44_1") { c.where.clear(); c.opening = true; }      // nowhere one could follow them to
     c.crest = int(j["crest"].Int()) & 3; c.prizes = int(j["prizes"].Int()) & 1; c.online = int(j["online"].Int()); c.members = int(j["members"].Int());
     c.players = int(std::clamp<int64_t>(j["players"].Int(-1), -1, 99)); c.limit = int(std::clamp<int64_t>(j["limit"].Int(4), 2, 4)); c.choosing = int(std::clamp<int64_t>(j["choosing"].Int(), 0, 99));
     c.party = int(j["party"].Int()); c.year = int(j["year"].Int(1)); c.played = j["played"].Int(); c.locked = j["locked"].True();
@@ -446,7 +447,7 @@ struct Session {
             }
             ++scene.serial;
         }
-        if (m["ev"].Text() == "told" && told.size() < 1000) told.push_back({m["from"].Text(), std::make_shared<const Json>(m["m"])});
+        if (m["ev"].Text() == "told" && told.size() < 1000) told.push_back({m["from"].Text(), std::make_shared<const Json>(m["m"]), m["from"].Text() == scene.host});
         // Not back in by itself: that would throw the other one out. What is played from here on stays on this PC.
         if (m["ev"].Text() == "bye") { view.joined = false; view.trouble = m["why"].Text().substr(0, 100); out = false; view.away = false; }
     }

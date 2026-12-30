@@ -4,7 +4,9 @@
 // of a memory card; the characters come from this PC and never leave it.
 #include "../ffcc_wide.h"
 #include "../ffcc_sound_files.h"
+#include "online_scale.h"
 #include "online_skip.h"
+#include "online_sound.h"
 #include "online_draw.h"
 #include "online_link.h"
 #include "../ffcc_controls.h"
@@ -158,6 +160,7 @@ void EndJourney() {
     g_travelling = g_loaded = g_following = false;
     g_detour = Detour::None;
     TalkJoin(false);
+    MapAway("title");
     Disconnect();
     RT_LOG(RT_TAG_OS) << "online: journey ended" << std::endl;
 }
@@ -378,7 +381,7 @@ void PadFrame() {
     static const int test = std::getenv("WIICOMPILED_SKIP_OPENING") ? std::atoi(std::getenv("WIICOMPILED_SKIP_OPENING")) : 0;     // for tests: in this frame of it
     static int openingFor = 0;
     openingFor = Opening() ? openingFor + 1 : 0;
-    if (Opening() && (down & kStart || (test && openingFor == test))) g_skipWanted = true;
+    if (Opening() && ((down & kStart && !g_travelling) || (test && openingFor == test))) g_skipWanted = true;
 
     if (UpdateFrame(down, uint16_t(down | repeats))) { SilencePads(); return; }
     if (g_press > 0 && --g_press == 0) { SendToGame(); return; }
@@ -537,6 +540,7 @@ void SceneChange(CpuContext* ctx, uint32_t name) {
         if (const std::string to = ContinueWith(next); to != next) { next = to; PutString(name, next, 16); }
     }
     if (g_travelling && g_loaded) MapLeaving(next);
+    SoundLeaving(ctx);
     if (next == "ffcc_5" && (std::exchange(g_skipped, false) || (g_travelling && !g_loaded))) FfccSoundFiles::LeaveOpening(ctx);
     if (!g_travelling || g_loaded || next != "ffcc_5") return;
     PutString(name, "world", 16);
@@ -604,7 +608,7 @@ std::string LineTrouble(const View& v) {
 
 void DrawNotice(CpuContext* ctx) {
     static bool opening = false;
-    if (Opening() != opening) { opening = !opening; if (opening) Notice(FfccControls::Hint("START: Skip the opening"), 6); }
+    if (Opening() != opening) { opening = !opening; if (opening && !(g_travelling && CaravanPlayers() > 1)) Notice(FfccControls::Hint("START: Skip the opening"), 6); }
     if (!g_travelling || (!g_loaded && !opening)) return;
     static bool waiting = false;
     static int stored = 0;
@@ -655,6 +659,7 @@ using namespace FfccOnline;
 std::filesystem::path FfccOnlineCardFolder() { return g_travelling ? CardFolder(CurrentJourney().caravan.id) : std::filesystem::path(); }
 bool FfccSoloOnTitle() { return ModeScreen() && ReadScript(2010) == 0; }
 bool FfccOnlineTravelling() { return g_travelling && g_loaded; }
+bool FfccOnlineOut() { return g_travelling && (g_loaded || Opening()); }      // the opening included
 void FfccOnlineSceneChange(CpuContext* ctx, uint32_t name) { SceneChange(ctx, name); }
 
 extern "C" void online_draw_8009631c(CpuContext* ctx) {
@@ -692,12 +697,12 @@ extern "C" void online_pad_80020494(CpuContext* ctx) {
         alone = false;
         menus &= std::any_of(t.actors.begin(), t.actors.end(), [](const Actor& a) { return a.menu; });
     }
-    SkipPads(g_travelling && g_loaded);
+    SkipPads(FfccOnlineOut());
     FfccMenus::Frame(ctx, menus, alone);
     if (FfccMenus::Paused() && g_travelling && g_loaded) PeopleWaiting();
     PadFrame();
     LeaveOpening(ctx);
-    SkipPress();
+    if (SkipPress() && Opening()) g_skipWanted = true;
 }
 REGISTER_NATIVE_FUNCTION_AS(0x80020494, online_pad_80020494, "online_pad_80020494");
 
