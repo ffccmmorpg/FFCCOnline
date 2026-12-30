@@ -1,4 +1,5 @@
 // The online menus: Local / Online -> servers -> this PC's caravans (or the open ones) -> characters -> the caravan's camp.
+#include "../ffcc_rate.h"
 #include "../ffcc_smooth.h"
 #include "online_make.h"
 #include "online_slots.h"
@@ -162,7 +163,8 @@ std::vector<Character> Roster() {
             const size_t at = i * kRecord;
             if (!InRecord(own.data, int(i)) || own.data[at + 0x8C0]) continue;        // 0x8C0: away, on somebody else's memory card
             Character c;
-            for (size_t n = 0; n < 7 && own.data[at + 0xF0 + n]; ++n) c.name += char(own.data[at + 0xF0 + n]);
+            for (size_t n = 0; n < kNameBytes && own.data[at + 0xF0 + n]; ++n) c.name += char(own.data[at + 0xF0 + n]);
+            c.name = PlainName(c.name);
             c.slot = int(i);
             c.tribe = int(Number(own.data, at + 0x2E, 2)) & 3; c.gender = int(Number(own.data, at + 0x30, 2)) & 1;
             c.look = int(Number(own.data, at + 0x32, 2)) & 3; c.trade = int(Number(own.data, at + 0x8BC, 4)) & 7;

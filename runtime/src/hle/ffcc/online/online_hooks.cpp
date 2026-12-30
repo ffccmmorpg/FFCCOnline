@@ -2,6 +2,7 @@
 //
 // A caravan's journey uses the game's single-player path. The world's progress comes from the caravan's copy in place
 // of a memory card; the characters come from this PC and never leave it.
+#include "../ffcc_rate.h"
 #include "../ffcc_wide.h"
 #include "../ffcc_sound_files.h"
 #include "online_skip.h"
@@ -71,7 +72,7 @@ std::string g_notice, g_lastNotice;
 
 uint32_t ScriptVariable(int index) {
     uint32_t values = 0;
-    return ::Memory::TryRead32(kScript + 0xC, values) && values >= 0x80000000u ? values + uint32_t(index) * 4 : 0;
+    return ::Memory::TryRead32(kScript + 0xC, values) && values >= 0x80000000u ? values + uint32_t(ScriptNumber(index)) * 4 : 0;
 }
 uint32_t ReadScript(int index) { const uint32_t a = ScriptVariable(index); return a ? ::Memory::Read32(a) : 0; }
 
@@ -151,7 +152,7 @@ void LeaveOpening(CpuContext* ctx) {
 
 bool g_following = false;
 enum class Detour { None, Out, Back } g_detour = Detour::None;     // from the map to another place on it
-void Notice(const std::string& text, int seconds) { g_notice = text; g_noticeUntil = g_frame + seconds * 25; }
+void Notice(const std::string& text, int seconds) { g_notice = text; g_noticeUntil = g_frame + seconds * kGameRate; }
 
 void EndJourney() {
     if (!g_travelling) return;
@@ -640,11 +641,16 @@ void DrawNotice(CpuContext* ctx) {
 void ShowNotice(const std::string& text, int seconds) { Notice(text, seconds); }
 
 std::string TradeName(int trade) {
+#if FFCC_JAPAN                      // our own menus are in English
+    static const char* const names[8] = {"Blacksmith", "Tailor", "Farmer", "Rancher", "Miller", "Fisherman", "Merchant", "Alchemist"};
+    return names[trade & 7];
+#else
     std::string out;
     uint32_t text = 0;
     if (::Memory::TryRead32(0x80214140u + uint32_t(trade & 7) * 4, text) && text >= 0x80000000u && text < 0x81800000u)
         for (uint32_t i = 0; i < 16; ++i) { const char c = char(::Memory::Read8(text + i)); if (!c) break; out += c; }
     return out;
+#endif
 }
 
 } // namespace FfccOnline
@@ -790,7 +796,8 @@ std::vector<Character> PartyMates() {                            // players 2 to
         const uint32_t slot = ::Memory::Read32(kPartySlots + i * 4), work = kCaravanWork + slot * 0xC30;
         if (slot >= 8 || !::Memory::Read32(work + 0x3A4)) continue;
         Character c;
-        for (uint32_t n = 0; n < 7; ++n) if (const char l = char(::Memory::Read8(work + 0x3CA + n))) c.name += l; else break;
+        for (uint32_t n = 0; n < kNameBytes; ++n) if (const char l = char(::Memory::Read8(work + 0x3CA + n))) c.name += l; else break;
+        c.name = PlainName(c.name);
         c.tribe = ::Memory::Read16(work + 0x3E0) & 3; c.gender = ::Memory::Read16(work + 0x3E2) & 1; c.look = ::Memory::Read16(work + 0x3E4) & 3;
         out.push_back(std::move(c));
     }

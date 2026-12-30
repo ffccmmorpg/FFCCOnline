@@ -1,3 +1,4 @@
+#include "../ffcc_rate.h"
 #include "online_client.h"
 
 #include "runtime_log.h"
@@ -441,6 +442,7 @@ struct Session {
             for (const Json& o : m["p"].Items()) {
                 Traveller t;
                 t.id = o["id"].Text(); t.caravan = o["c"].Text(); t.time = o["t"].Int();
+                if (t.time >= kThirty) { t.time -= kThirty; t.rate = 30; }
                 for (const Json& p : o["p"].Items()) { Actor a; if (t.actors.size() < 4 && ReadActor(p, a)) t.actors.push_back(std::move(a)); }
                 if (!t.id.empty() && t.id.size() <= 16 && scene.others.size() < 64) scene.others.push_back(std::move(t));
             }
@@ -902,7 +904,7 @@ void ShowMyself(const std::string& area, int64_t time, const std::vector<Actor>&
     std::lock_guard g(s.lock);
     s.here = players;
     if (!s.view.connected) return;
-    s.myself = Json().Set("op", "at").Set("a", area).Set("t", time).Set("p", people).Set("n", players).Set("s", level);
+    s.myself = Json().Set("op", "at").Set("a", area).Set("t", kGameRate == 30 ? time + kThirty : time).Set("p", people).Set("n", players).Set("s", level);
     s.myselfNew = true;
     if (s.scene.area != area && !s.scene.others.empty()) { s.scene.others.clear(); ++s.scene.serial; }
     s.wake.notify_all();

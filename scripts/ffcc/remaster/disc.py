@@ -54,6 +54,11 @@ def _texture(part, file):
                 levels=part[b"FMT "][1], raw=part[b"IMAG"][:width * height * bits // 8], file=file)
 
 
+def menus(folder):
+    """The folders of the menus below dvd: one for each language in the European version, a single one in the others."""
+    return [w for w in ("uk/menu", "fr/menu", "gr/menu", "it/menu", "sp/menu", "menu") if os.path.isdir(os.path.join(folder, "files", "dvd", w))]
+
+
 def loose(folder, where, ending):
     """Every texture in the files below dvd/<where>, whatever they are packed in."""
     out, top = [], os.path.join(folder, "files", "dvd", where)

@@ -3,6 +3,7 @@
 #include "online_skip.h"
 
 #include "../ffcc_controls.h"
+#include "../ffcc_rate.h"
 #include "memory.h"
 #include "online_draw.h"
 #include "online_people.h"
@@ -32,7 +33,7 @@ int g_yes = 0, g_all = 0;                                // with everybody's
 
 uint32_t Variable(int index) {
     uint32_t values = 0, value = 0;
-    if (!Mem::TryRead32(kScriptAt + 0xC, values) || values < 0x80000000u || !Mem::TryRead32(values + uint32_t(index) * 4, value)) return 0;
+    if (!Mem::TryRead32(kScriptAt + 0xC, values) || values < 0x80000000u || !Mem::TryRead32(values + uint32_t(ScriptNumber(index)) * 4, value)) return 0;
     return value;
 }
 bool Intro(const std::string& scene) {                   // the same variables mean other things in other scripts
@@ -71,10 +72,10 @@ void SkipPads(bool online) {
     int yes = 0, all = std::max(1, Count(players));
     const int here = all;
     for (auto it = g_others.begin(); it != g_others.end();) {      // only friends in this intro can be heard
-        if (!online || g_now - it->second.seen > 75) { it = g_others.erase(it); continue; }
+        if (!online || g_now - it->second.seen > 3 * kGameRate) { it = g_others.erase(it); continue; }
         yes += it->second.yes; all += it->second.players; ++it;
     }
-    if (online && g_now - g_since < 375) all = std::max(all, LevelPlayers());      // a friend may still be loading
+    if (online && g_now - g_since < 15 * kGameRate) all = std::max(all, LevelPlayers());      // a friend may still be loading
     const unsigned before = g_mine;
     if (all > 1) for (uint32_t i = 0; i < 5; ++i) {      // the fifth is all of them together
         const uint32_t pad = kPadsAt + i * kPadStep;
@@ -102,7 +103,7 @@ void SkipPress() {
 
 void SkipDraw(CpuContext* ctx) {
     using namespace SkipCode;
-    if (g_all < 2 || (g_yes == 0 && g_now - g_since > 200)) return;
+    if (g_all < 2 || (g_yes == 0 && g_now - g_since > 8 * kGameRate)) return;
     const std::string line = FfccControls::Hint("START: Skip the intro") + "   " + std::to_string(g_yes) + "/" + std::to_string(g_all);
     Painter p(ctx);
     p.Text(-200, -200, " ", kCream, 0.7f);

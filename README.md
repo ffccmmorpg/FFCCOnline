@@ -11,7 +11,7 @@
 An unofficial fan project that runs the GameCube game natively on Windows, made for playing it together: one to four players on
 one screen, and caravans that travel together online. It can also use the upgraded textures of the mobile version. No Game Boy Advances, no link cables, no emulator.
 
-**You need your own dumped disc of the European version.** Nothing from the game is in this repository or in the setup.
+**You need your own dumped disc, European, American or Japanese.** Nothing from the game is in this repository or in the setup.
 
 ## Multiplayer
 
@@ -68,7 +68,7 @@ none are included here.
 
 | File | Where it goes |
 | --- | --- |
-| Your **European (PAL) disc image**, `GCCP01`, as `.iso` or `.gcm` | Anywhere. You pick it in the setup, and it is only read. |
+| Your **disc image** as `.iso` or `.gcm`: European (`GCCP01`), American (`GCCE01`) or Japanese (`GCCJGC`) | Anywhere. You pick it in the setup, and it is only read. |
 | *Optional:* the **`.obb`** of your own copy of the Android remaster | Anywhere. Pick it in the setup for sharper and seasonal textures. |
 | *Optional:* a **`servers.txt`** from a friend who runs a server | In the same folder as the setup, before you start it. |
 
@@ -104,7 +104,7 @@ the controls, **F10** the settings, **Start** or **Y** opens your own menu. More
 
 **Framerate**
 - High Framerates, up to 240 Hz. It replaces WiiCompiled's experimental interpolation: the game itself draws each extra picture, with
-  characters, camera, effects and menus placed for that moment. The rules still run at the original 25 steps a second.
+  characters, camera, effects and menus placed for that moment. The rules still run at the original 25 steps a second (30 with the American and Japanese versions).
 
 **Optimisations**
 - Scenery, fur and particles are drawn in few, large batches, unchanged shapes stay on the graphics card, and work nobody sees is skipped.

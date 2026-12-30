@@ -6,7 +6,6 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import numpy as np
 from . import crop, disc, menus, unity
 
-LANGUAGES = ("uk", "fr", "gr", "it", "sp")      # each has its own copy; only subfont differs, between English and the others
 FINE = 2                                        # drawn so many times larger first, for smooth edges
 # How sharp, the remaster's typeface, and what is around the letter; sizes in pixels of the disc.
 FONTS = {"gc22": (4, "pop", ("outline", 1.95)), "gc23": (4, "pop", ("outline", 1.9)),
@@ -29,14 +28,15 @@ def bundles(archive):
 def originals(folder):
     """{file name of the first pass: texture}, with "cells": {letter: its corner on the sheet} and "cell", its size."""
     out = {}
-    for language in LANGUAGES:
-        for t in disc.loose(folder, language, (".fnt",)):
+    for where in disc.menus(folder):            # each language has its own copy; only subfont differs, between English and the others
+        for t in disc.loose(folder, where, (".fnt",)):
+            t["name"] = t["name"].lower()
             if t["name"] not in FONTS or t.get("indexed") != 8:
                 continue
             t["picture"], t["files"] = disc.menu_picture(t)
             if t["files"][0] in out:
                 continue
-            with open(os.path.join(folder, "files", "dvd", language, "menu", t["file"]), "rb") as f:
+            with open(os.path.join(folder, "files", "dvd", where, t["file"]), "rb") as f:
                 b = f.read()
             for kind, p, _ in disc._chunks(b, 16, len(b)):
                 if kind == b"INFO":
@@ -47,11 +47,20 @@ def originals(folder):
                         n = struct.unpack_from(">H", b, p)[0]
                         for at in range(p + 2, p + 2 + n * 8, 8):
                             i, high = struct.unpack_from(">HB", b, at)
-                            if not high:
-                                t["cells"][low] = i % across * w, i // across * h
+                            letter = _wide(high, low) if high else low
+                            if letter:
+                                t["cells"][letter] = i % across * w, i // across * h
                         p += 2 + n * 8
             out[t["files"][0]] = t
     return out
+
+
+def _wide(high, low):
+    """The Japanese version's letters: Shift-JIS, of which its own few signs are no letters."""
+    try:
+        return ord(bytes((high, low)).decode("cp932"))
+    except (UnicodeDecodeError, TypeError):
+        return None
 
 
 class Outlines:
@@ -298,7 +307,7 @@ def learn(archive, old, tell):
     for file, t in old.items():
         w, h = t["cell"]
         for c, (x, y) in sorted(t["cells"].items()):
-            if 32 < c < 127:
+            if 32 < c < 127 or c > 255:
                 jobs.append((file, (archive.filename, t["name"], c, _ink(t["name"], t["picture"][y:y + h, x:x + w].astype(float)))))
     places, likes = {file: {} for file in old}, {file: [] for file in old}
     with ProcessPoolExecutor(max(1, min(8, (os.cpu_count() or 2) // 2))) as pool:

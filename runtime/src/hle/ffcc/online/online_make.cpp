@@ -1,5 +1,6 @@
 #include "online_make.h"
 
+#include "../ffcc_rate.h"
 #include "../ffcc_smooth.h"
 #include "abi_bridge.h"
 #include "hle_stubs.h"
@@ -13,7 +14,10 @@
 #include <chrono>
 #include <SDL3/SDL_scancode.h>
 
+#include <algorithm>
 #include <array>
+#include <cctype>
+#include <cstring>
 
 #if defined(RECOMP_PROJECT_FFCC)
 
@@ -31,7 +35,7 @@ using Mem = ::Memory;
 // PAL addresses and structures: FFCC-Decomp, src/cmake.cpp and include/ffcc/p_menu.h.
 constexpr uint32_t kMenu = 0x802EA1C0u, kMode = kMenu + 0x740, kStateAt = kMenu + 0x82C, kWindowAt = kMenu + 0x848, kSlot = kMenu + 0x86A;
 constexpr uint32_t kStateSize = 0x48, kWindowSize = 0xC, kInfo = 0x8030BB58u, kName = kInfo;
-constexpr uint32_t kCalc = 0x80173BA4u, kDraw = 0x80173794u, kModel = 0x800EEB1Cu, kLoaded = 0x80073D64u, kDrawInit = 0x80096148u, kLoadInit = 0x800A29DCu;
+constexpr uint32_t kCalc = 0x80173BA4u, kDraw = 0x80173794u, kModel = 0x800EEB1Cu, kDrawInit = 0x80096148u, kLoadInit = 0x800A29DCu;
 constexpr uint32_t kWorks = 0x8021EEC0u + 0x13F0, kWorkSize = 0xC30;
 constexpr uint32_t kStepMode = 0x10, kStep = 0x16, kRow = 0x28, kSelect = 0x26;
 constexpr uint32_t kHandles = kMenu + 0x774 + 0x20 * 4, kObjects = kMenu + 0x814, kObjectSize = 0x50, kModels = kMenu + 0x824, kModelSize = 0x34;       // CMenuPcs::m_wm: m_handles, m_worldObjData, m_charaModelData
@@ -58,6 +62,44 @@ template <size_t N> std::array<uint8_t, N> Swap(uint32_t at, const std::array<ui
 int Short(uint32_t at) { return int16_t(uint16_t(g_state[at] << 8 | g_state[at + 1])); }
 
 // Names travel to other PCs and into files, where only plain letters are safe.
+#if FFCC_JAPAN
+// Kana as they are said, wide letters as plain ones: from Shift-JIS.
+std::string Plain(const std::string& name) {
+    static const char* const kana[86] = {
+        "a", "a", "i", "i", "u", "u", "e", "e", "o", "o", "ka", "ga", "ki", "gi", "ku", "gu", "ke", "ge", "ko", "go", "sa", "za", "shi", "ji", "su", "zu",
+        "se", "ze", "so", "zo", "ta", "da", "chi", "ji", "", "tsu", "zu", "te", "de", "to", "do", "na", "ni", "nu", "ne", "no", "ha", "ba", "pa", "hi",
+        "bi", "pi", "fu", "bu", "pu", "he", "be", "pe", "ho", "bo", "po", "ma", "mi", "mu", "me", "mo", "ya", "ya", "yu", "yu", "yo", "yo", "ra", "ri",
+        "ru", "re", "ro", "wa", "wa", "i", "e", "o", "n", "vu", "ka", "ke"};
+    std::string out;
+    bool twice = false;
+    for (size_t i = 0; i < name.size(); ++i) {
+        const uint32_t high = uint8_t(name[i]);
+        if (high < 0x80) { if (high >= 32 && high < 127) out += char(high); continue; }
+        if (++i >= name.size()) break;
+        const uint32_t code = high << 8 | uint8_t(name[i]);
+        if (code >= 0x824F && code <= 0x8258) out += char('0' + (code - 0x824F));
+        else if (code >= 0x8260 && code <= 0x8279) out += char('A' + (code - 0x8260));
+        else if (code >= 0x8281 && code <= 0x829A) out += char('a' + (code - 0x8281));
+        const int n = code >= 0x829F && code <= 0x82F1 ? int(code - 0x829F) : code >= 0x8340 && code <= 0x8396 && code != 0x837F ? int(code - 0x8340 - (code > 0x837F)) : -1;
+        if (n < 0) continue;
+        if (n == 34) { twice = true; continue; }                                  // the small tsu: the next one begins twice
+        std::string sound = kana[n];
+        const bool small = n < 10 ? n % 2 == 0 : n == 66 || n == 68 || n == 70;     // together with the one before it
+        if (small && out.size() > 1 && std::strchr("iueo", out.back())) {
+            out.pop_back();
+            if (n > 10 && (std::tolower(out.back()) == 'j' || (out.back() == 'h' && out.size() > 1 && std::strchr("sc", std::tolower(out[out.size() - 2]))))) sound.erase(0, 1);
+        }
+        if (twice && !std::strchr("aiueo", sound[0])) sound.insert(0, 1, sound[0]);
+        twice = false;
+        if (out.empty()) sound[0] = char(std::toupper(sound[0]));
+        out += sound;
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    while (!out.empty() && out.front() == ' ') out.erase(0, 1);
+    out.resize(std::min(out.size(), size_t(kLongest)));
+    return out.empty() ? std::string("Mog") : out;
+}
+#else
 std::string Plain(const std::string& name) {
     static const char* const upper = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPs", *const lower = "aaaaaaaceeeeiiiidnooooo/ouuuuypy";
     std::string out;
@@ -69,6 +111,7 @@ std::string Plain(const std::string& name) {
     while (!out.empty() && out.front() == ' ') out.erase(0, 1);
     return out;
 }
+#endif
 
 void Open(CpuContext* ctx, const MakeOrder& order) {
     g_open = true; g_slot = order.slot; g_next = 0;
@@ -99,19 +142,29 @@ void Close(CpuContext* ctx, bool stay = false) {       // stay: the character th
     for (const int place : {stay ? -1 : g_slot, g_spare}) if (place >= 0) GameCall(ctx, kModel, kMenu, uint32_t(place), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);     // ChgModel: nobody stands there
 }
 
+bool WideCut(const std::string& name) {          // whether it ends in half a wide letter
+#if FFCC_JAPAN
+    size_t i = 0;
+    while (i < name.size()) i += uint8_t(name[i]) >= 0x80 ? 2 : 1;
+    return i > name.size();
+#else
+    return false;
+#endif
+}
 void Keys(uint16_t& press) {
     const bool naming = Short(kStep) == kNaming && Short(kStepMode) == 1;
     TypeName(naming);
     if (!naming) return;
     std::string name;
-    for (uint32_t i = 0; i < uint32_t(kLongest); ++i) if (const char c = char(Mem::Read8(kName + i))) name += c; else break;
+    for (uint32_t i = 0; i < kNameBytes; ++i) if (const char c = char(Mem::Read8(kName + i))) name += c; else break;
+    const std::string before = name;
     for (const auto& [code, letter] : TakeKeys()) {
         if (code == SDL_SCANCODE_RETURN || code == SDL_SCANCODE_KP_ENTER) { press = kStart; g_next = kA; }      // to "OK", and press it
         else if (code == SDL_SCANCODE_ESCAPE) { if (name.empty()) press = kB; else name.clear(); }
-        else if (code == SDL_SCANCODE_BACKSPACE) { if (!name.empty()) name.pop_back(); }
+        else if (code == SDL_SCANCODE_BACKSPACE) { if (!name.empty()) name.pop_back(); if (WideCut(name)) name.pop_back(); }
         else if (letter >= 32 && letter < 127 && name.size() < size_t(kLongest)) name += char(letter);
     }
-    for (uint32_t i = 0; i <= uint32_t(kLongest); ++i) Mem::Write8(kName + i, i < name.size() ? uint8_t(name[i]) : 0);
+    if (name != before) for (uint32_t i = 0; i <= uint32_t(kLongest); ++i) Mem::Write8(kName + i, i < name.size() ? uint8_t(name[i]) : 0);
 }
 
 // The game shows the character once it is chosen. Here it is there while somebody looks through them. The game's window
@@ -126,10 +179,15 @@ void Bring(CpuContext* ctx, const std::array<int, 3>& who) {
     g_coming = who; g_loading = true;
     GameCall(ctx, kModel, kMenu, uint32_t(g_spare), uint32_t(who[0]), uint32_t(who[1]), uint32_t(who[2]));
 }
+// As CCharaPcs::CHandle::IsModelLoaded, which the Japanese version has no copy of.
+bool Loaded(uint32_t handle) {
+    const uint32_t step = Mem::Read32(handle + 0x188), model = Mem::Read32(handle + 0x168);
+    return (step == 0 || step == 7) && model != 0 && Mem::Read32(model + 0xB0) != 0;
+}
 void Arrive(CpuContext* ctx) {
     if (!g_loading) return;
     const uint32_t here = kHandles + uint32_t(g_slot) * 4, there = kHandles + uint32_t(g_spare) * 4;
-    if (!GameCall(ctx, kLoaded, Mem::Read32(there), 1)) return;
+    if (!Loaded(Mem::Read32(there))) return;
     const uint32_t old = Mem::Read32(here), models = Mem::Read32(kModels);
     Mem::Write32(here, Mem::Read32(there)); Mem::Write32(there, old);
     Mem::Write8(models + uint32_t(g_slot) * kModelSize + 0xC, g_coming[0] >= 0);       // m_modelChanged: it gets its movements
@@ -200,6 +258,8 @@ void MapPlaces() {
 
 } // namespace MakeCode
 
+std::string PlainName(const std::string& name) { return MakeCode::Plain(name); }
+
 void MakeFrame(CpuContext* ctx) {
     using namespace MakeCode;
     const bool between = FfccSmooth::Drawing();
@@ -244,7 +304,7 @@ void MakeFrame(CpuContext* ctx) {
     Character c;
     if (made) {
         std::string name;
-        for (uint32_t i = 0; i < uint32_t(kLongest); ++i) if (const char l = char(Mem::Read8(work + 0x3CA + i))) name += l; else break;
+        for (uint32_t i = 0; i < kNameBytes; ++i) if (const char l = char(Mem::Read8(work + 0x3CA + i))) name += l; else break;
         c.name = Plain(name); c.slot = g_slot;
         c.trade = int(Mem::Read32(work + 0x3AC)) & 7; c.tribe = Mem::Read16(work + 0x3E0) & 3; c.gender = Mem::Read16(work + 0x3E2) & 1; c.look = Mem::Read16(work + 0x3E4) & 3;
         RT_LOG(RT_TAG_OS) << "online: made " << c.name << ", tribe " << c.tribe << " gender " << c.gender << " look " << c.look << " family " << c.trade << std::endl;

@@ -93,11 +93,13 @@ extern "C" void __ARQInterruptServiceRoutine_ffcc() {}
 PPC_NATIVE_OVERRIDE(8018f888, ARInit_ffcc, uint32_t, (uint32_t a, uint32_t b), (a, b));
 PPC_NATIVE_OVERRIDE(8018f880, ARCheckInit_ffcc, uint32_t, (), ());
 PPC_NATIVE_OVERRIDE(8018f710, ARRegisterDMACallback_ffcc, uint32_t, (uint32_t cb), (cb));
+#if !FFCC_JAPAN                                             // not in that version
 PPC_NATIVE_OVERRIDE(8018f754, ARGetDMAStatus_ffcc, uint32_t, (), ());
-PPC_NATIVE_OVERRIDE_VOID(8018f790, ARStartDMA_ffcc, (uint32_t t, uint32_t m, uint32_t a, uint32_t l), (t, m, a, l));
-PPC_NATIVE_OVERRIDE_VOID(8018f94c, __ARHandler_ffcc, (uint32_t e, uint32_t c), (e, c));
 PPC_NATIVE_OVERRIDE_VOID(8018f9c4, __ARClearInterrupt_ffcc, (), ());
 PPC_NATIVE_OVERRIDE(8018f9e4, __ARGetInterruptStatus_ffcc, uint32_t, (), ());
+#endif
+PPC_NATIVE_OVERRIDE_VOID(8018f790, ARStartDMA_ffcc, (uint32_t t, uint32_t m, uint32_t a, uint32_t l), (t, m, a, l));
+PPC_NATIVE_OVERRIDE_VOID(8018f94c, __ARHandler_ffcc, (uint32_t e, uint32_t c), (e, c));
 PPC_NATIVE_OVERRIDE_VOID(8018f9f4, __ARChecksize_ffcc, (), ());
 PPC_NATIVE_OVERRIDE_VOID(801913b8, ARQInit_ffcc, (), ());
 PPC_NATIVE_OVERRIDE_VOID(80191584, ARQSetChunkSize_ffcc, (uint32_t s), (s));

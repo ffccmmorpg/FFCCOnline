@@ -1,3 +1,4 @@
+#include "../ffcc_rate.h"
 #include "online_talk.h"
 
 #include "online_draw.h"
@@ -35,8 +36,8 @@ using Mem = ::Memory;
 constexpr uint32_t kGameAt = 0x8021EEC0u, kParty = kGameAt + 0xC5B0, kChalice = kGameAt + 0xC7D0, kStoryFlags = kGameAt + 8 + 0x10CC;
 constexpr uint32_t kFlat = 0x80299F60u, kShown = kFlat + 0x12A0, kSceneTexts = kFlat + 0xCF20 + 0xD4, kSystemTexts = kGameAt + 0xE1E0;
 constexpr uint32_t kWindows = 0x802EA1C0u + 0x10C;
-constexpr uint32_t kActive = 8, kState = 0xC, kTimer = 0x10, kIndex = 0x18, kText = 0x1C, kFlags = 0x3D8C, kButtons = 0x3D90;
-constexpr uint32_t kValues = kText + 0x3CC0, kChoices = kText + 0x3D14, kChoice = kText + 0x3D18;
+constexpr uint32_t kActive = 8, kState = 0xC, kTimer = 0x10, kIndex = 0x18, kText = 0x1C, kFlags = 0x3D8C - kWindowShift, kButtons = 0x3D90 - kWindowShift;
+constexpr uint32_t kValues = kText + 0x3CC0 - kTextShift, kChoices = kText + 0x3D14 - kChoiceShift, kChoice = kText + 0x3D18 - kChoiceShift;
 constexpr int kWindowCount = 16, kValueCount = 20, kSystem = 0x10000;
 constexpr int kPatience = 500, kReadying = 3000, kAlone = 250;   // frames: for a friend after a scene, or getting ready for a level; for a friend's window to open
 
@@ -101,15 +102,25 @@ bool Preparing() {
 bool Town() { return IsTown(g_area.substr(0, g_area.find('/'))); }
 bool Here(const std::string& id) { const auto it = g_friends.find(id); return it != g_friends.end() && it->second.seen == g_now; }
 
-// Texts go by their number: every game reads them in its own language.
+// Texts go by their number: every game reads them in its own language. On the roads the Japanese version lacks number 2, the one for
+// two things at once.
+#if FFCC_JAPAN
+bool OnRoad() { return SceneName().compare(0, 4, "kai_") == 0; }
+int Common(int number) { return number >= 2 && number < kSystem && OnRoad() ? number + 1 : number; }
+int Own(int number) { return number >= 2 && number < kSystem && OnRoad() ? number - 1 : number; }
+#else
+int Common(int number) { return number; }
+int Own(int number) { return number; }
+#endif
 int TextNumber(uint32_t text) {
     for (const uint32_t table : {kSceneTexts, kSystemTexts}) {
         const uint32_t count = std::min(Mem::Read32(table - 8), 1122u);
-        for (uint32_t i = 0; i < count; ++i) if (Mem::Read32(table + i * 4) == text) return int(i) + (table == kSystemTexts ? kSystem : 0);
+        for (uint32_t i = 0; i < count; ++i) if (Mem::Read32(table + i * 4) == text) return Common(int(i) + (table == kSystemTexts ? kSystem : 0));
     }
     return -1;
 }
 uint32_t TextOf(int number) {
+    number = Own(number);
     const uint32_t table = number >= kSystem ? kSystemTexts : kSceneTexts, i = uint32_t(number % kSystem);
     const uint32_t text = number >= 0 && i < std::min(Mem::Read32(table - 8), 1122u) ? Mem::Read32(table + i * 4) : 0;
     return Valid(text) ? text : 0;
@@ -153,7 +164,7 @@ void Opened(uint32_t window, uint32_t text, int flags, int buttons, int face, in
     if (w.talk && g_diffAt == 0) for (uint32_t i = 0; i < kStorySize; ++i) g_storyBefore[i] = Mem::Read8(kStoryFlags + i);
     Json row = Json::List();
     for (const int64_t v : {int64_t(0), int64_t(index), int64_t(w.serial), int64_t(w.text), int64_t(w.talk), int64_t(flags), int64_t(face), int64_t(name)}) row.Add(v);
-    for (uint32_t i = 0; i < kValueCount; ++i) row.Add(int64_t(int32_t(Mem::Read32(window + kValues + i * 4))));
+    for (uint32_t i = 0; i < kValueCount; ++i) row.Add(i < kTextValues ? int64_t(int32_t(Mem::Read32(window + kValues + i * 4))) : int64_t(0));
     g_events.Add(std::move(row)); g_any = true;
 }
 
@@ -161,7 +172,7 @@ void Mirror(CpuContext* ctx, Record& r) {
     const uint32_t window = Mem::Read32(kWindows), text = TextOf(r.text);
     r.used = true;
     if (!Valid(window) || !text) return;
-    for (uint32_t i = 0; i < kValueCount; ++i) Mem::Write32(window + kValues + i * 4, uint32_t(r.values[i]));
+    for (uint32_t i = 0; i < kTextValues; ++i) Mem::Write32(window + kValues + i * 4, uint32_t(r.values[i]));
     g_mirroring = true;
     Call(ctx, 0x8009B5FC, {window, text, 16, 16, uint32_t(r.flags), 0, uint32_t(r.face), uint32_t(r.name)});
     g_mirroring = false;

@@ -1,3 +1,4 @@
+#include "../ffcc_rate.h"
 #include "online_share.h"
 
 #include "online_draw.h"
@@ -81,7 +82,7 @@ uint32_t Moogle() { return OnePlayer() ? Player(1) : 0; }                    // 
 int PlayerNumber(uint32_t object) { for (uint32_t i = 0; i < 4; ++i) if (object && Player(i) == object) return int(i); return -1; }
 
 // ---- the script side of an object
-uint32_t Global(int n) { return Mem::Read32(kFlat + 0xC) + uint32_t(n) * 4; }
+uint32_t Global(int n) { return Mem::Read32(kFlat + 0xC) + uint32_t(ScriptNumber(n)) * 4; }
 uint32_t Var(uint32_t object, int n) { return Mem::Read32(object + kVars) + uint32_t(n) * 4; }
 bool Alive(uint32_t object) { return int16_t(Mem::Read16(object + kClass)) >= 0 && (Mem::Read8(object + kFlags) & 0xC0) == 0 && Valid(Mem::Read32(object + kVars)); }
 template <class F> void EveryObject(F f) {
@@ -510,7 +511,7 @@ void LootFrame(const Scene& around) {
 int g_exitClass = -2, g_left = -1000;
 bool g_toldExit = false;
 // "World map or back?" comes up at the edge of an area. Whoever leads the way answers for everybody.
-constexpr uint32_t kWindowActive = 8, kWindowState = 0xC, kWindowIndex = 0x18, kWindowButtons = 0x3D90, kExitWindow = 9;
+constexpr uint32_t kWindowActive = 8, kWindowState = 0xC, kWindowIndex = 0x18, kWindowButtons = 0x3D90 - kWindowShift, kExitWindow = 9;
 std::string g_leader;               // empty: we go on our own
 bool g_answered = false;
 int g_answer = 0;

@@ -56,8 +56,8 @@ def bundles(archive):
 def originals(folder):
     """{file name of the first pass: texture} of the menu textures that have a counterpart."""
     out, seen = {}, set()
-    for language in ("uk", "fr", "gr", "it", "sp"):             # each has its own copy; few differ
-        for t in disc.loose(folder, language, (".tex", ".ptx")):
+    for where in disc.menus(folder):                            # each language has its own copy; few differ
+        for t in disc.loose(folder, where, (".tex", ".ptx")):
             if t["name"] in WHOLE.keys() | PIECES.keys() and (t["raw"], t.get("palette")) not in seen:
                 seen.add((t["raw"], t.get("palette")))
                 if "indexed" in t:

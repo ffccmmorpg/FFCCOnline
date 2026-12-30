@@ -221,15 +221,16 @@ static class Installed {
         try { return string.Equals(Target(), Path.Combine(folder, Names[1]), StringComparison.OrdinalIgnoreCase); } catch (Exception) { return false; }
     }
 
-    static string wanted;
+    static string wanted;                                       // of every version we know
     /// Whether the disc is already unpacked there, so that no image is needed. install.py checks the same.
     public static bool HasDisc(string folder) {
         try {
             string program = Path.Combine(folder, "game\\sys\\main.dol");
             if (!File.Exists(program)) return false;
-            if (wanted == null) wanted = Regex.Match(Work.KitText("src/projects/ffcc/recomp.yml"), "sha256:\\s*([0-9a-f]{64})").Groups[1].Value;
+            if (wanted == null) foreach (string r in new string[] { "", "usa/", "japan/" })
+                wanted += Regex.Match(Work.KitText(r + "src/projects/ffcc/recomp.yml"), "sha256:\\s*([0-9a-f]{64})").Groups[1].Value + " ";
             using (SHA256 h = SHA256.Create()) using (FileStream f = File.OpenRead(program))
-                return BitConverter.ToString(h.ComputeHash(f)).Replace("-", "").ToLowerInvariant() == wanted;
+                return wanted.Contains(BitConverter.ToString(h.ComputeHash(f)).Replace("-", "").ToLowerInvariant());
         } catch (Exception) { return false; }
     }
 
@@ -302,7 +303,7 @@ class Window : Form {
         string folder = to.Text.Trim().Trim('"');
         bool there = Installed.In(folder);
         go.Text = there ? "Update" : "Install";
-        disc.Text = Installed.HasDisc(folder) ? "Your disc image: not needed, the disc is already unpacked in this folder" : "Your disc image (.iso, European version GCCP01)";
+        disc.Text = Installed.HasDisc(folder) ? "Your disc image: not needed, the disc is already unpacked in this folder" : "Your disc image (.iso, European, American or Japanese version)";
         state.Text = there ? "The game is in this folder. An update keeps your saves, settings and textures." : "";
         if (!given && !servers.Modified) {                           // an installed game's own list, else the one that comes along
             string own = there ? Path.Combine(folder, "servers.txt") : "";
@@ -387,8 +388,7 @@ static class Program {
         if (head[0x1C] != 0xC2 || head[0x1D] != 0x33 || head[0x1E] != 0x9F || head[0x1F] != 0x3D)
             return "This is not a plain GameCube disc image. Compressed images (RVZ, GCZ, CISO, NKit) must be converted to ISO first, for example with Dolphin.";
         string id = Encoding.ASCII.GetString(head, 0, 6);
-        if (id == "GCCE01" || id == "GCCJGC") return "This is the " + (id == "GCCE01" ? "American" : "Japanese") + " version of the game. The port only works with the European version (GCCP01) so far.";
-        if (id != "GCCP01") return "This is the disc of another game (" + id + ").";
+        if (id != "GCCP01" && id != "GCCE01" && id != "GCCJGC") return "This is the disc of another game (" + id + ").";
         return null;
     }
 

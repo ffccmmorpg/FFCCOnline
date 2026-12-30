@@ -61,7 +61,11 @@ inline constexpr uint32_t ViNextFrameBuffer     = 0x8032F128u;  // NextBufAddr
 inline constexpr uint32_t ViNextFrameBufferHw   = 0x8030CC64u;  // HorVer.bufAddr
 inline constexpr uint32_t ViRetraceQueue        = 0x8032F0ECu;  // retraceQueue (OSThreadQueue)
 inline constexpr uint32_t EggSSystem            = 0u;           // no EGG in FFCC: post-retrace gate disabled
+#if FFCC_USA || FFCC_JAPAN
+inline constexpr uint32_t ViDefaultTvFormat     = 0u;
+#else
 inline constexpr uint32_t ViDefaultTvFormat     = 1u;           // PAL console: VIInit reads VI_PAL from the IPL setup
+#endif
 // --- GX (gx.c, GXDisplayList.c, GXFifo.c) ---
 inline constexpr uint32_t GxDataPtr             = 0x80333828u;  // gx (GXData* const, .sdata2) -> gxData 0x80327780
 inline constexpr uint32_t GxDlFifo              = 0x80327CF8u;  // DisplayListFifo (GXFifoObj)

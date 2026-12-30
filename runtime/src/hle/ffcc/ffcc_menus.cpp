@@ -1,4 +1,5 @@
 #include "ffcc_menus.h"
+#include "ffcc_rate.h"
 #include "ffcc_wide.h"
 
 #include "online/online_draw.h"
@@ -425,7 +426,7 @@ void Draw(CpuContext* ctx) {
     for (uint32_t i = 0; i < 4; ++i) {
         if (g_players[i].state != State::Open) continue;
         std::string name;
-        for (uint32_t n = 0; n < 7; ++n) { const char c = char(Mem::Read8(g_players[i].work + 0x3CA + n)); if (!c) break; name += c; }
+        for (uint32_t n = 0; n < kNameBytes; ++n) { const char c = char(Mem::Read8(g_players[i].work + 0x3CA + n)); if (!c) break; name += c; }
         const Rgb c = PlayerColor(i);
         const uint32_t rgb = uint32_t(c.r) << 16 | uint32_t(c.g) << 8 | c.b;
         const float half = 320 * FfccWide::Factor(), x = i & 1 ? 320.f : 320 - half, y = i & 2 ? 224.f : 0.f;
@@ -638,10 +639,14 @@ extern "C" void options_calc_80179328(CpuContext* ctx) {                 // the 
     if (Mem::Read8(row) == 4) Mem::Write8(row, before == 0 ? 3 : 0);
 }
 extern "C" void options_draw_8017698C(CpuContext* ctx) {
+#if FFCC_JAPAN
+    Mem::Write8(0x801DAA30u, 0);                                          // its name, which the menu copies from here
+#else
     static const uint32_t nothing = Scratch() + 0x5800;
     Mem::Write8(nothing, 0);
     const uint32_t name = 0x80215A48u + (Mem::Read8(kGame + 8 + 6) - 1u) * 80 + 6 * 4;
     Mem::Write32(name, nothing);
+#endif
     func_8017698C(ctx);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8009B168, words_set_8009B168, "words_set_8009B168");

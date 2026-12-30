@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Puts the installer's kit together: everything a player's PC needs to build the game from its owner's disc.
 
-    python installer/make_kit.py <build dir> <out dir> --toolchain <llvm-mingw> --dotnet <.NET folder>
+    python installer/make_kit.py <build dir> <out dir> --toolchain <llvm-mingw> --dotnet <.NET folder> [--region usa=<tree>,<build dir>]...
 
 <build dir> is configured with -DFFCC_KIT=ON; what is missing in it is compiled first. The kit has our own code compiled,
-the translator, the compiler and the texture tool. There is nothing from the game in it, and check_kit.py makes sure.
+the translator, the compiler and the texture tool. --region adds what is different for the disc of another region: its source
+tree (scripts/ffcc/region_tree.py) and where that is configured, also with -DFFCC_KIT=ON. There is nothing from the game in it, and check_kit.py makes sure.
 
     app/        goes beside the game as it is          lib/        our objects and libraries
     src/        what the translator reads              include/    headers for the translated code
     clang/      the compiler, for x86-64 only          dotnet/, translator/, python/, tools/
     kit.json    how to compile and link                licenses/
+    usa/, japan/   src/, include/ and lib/ again, only with the files that are different there
 """
 import argparse, importlib.metadata, json, os, pathlib, re, shlex, shutil, subprocess, sys, sysconfig
 
@@ -51,11 +53,38 @@ def flags_of(build, source):
         out.append(w)
     return out
 
+def own_flags(build):
+    """The compiler's options for the translated code, and for the generated files beside it."""
+    return flags_of(build, "cmake/kit_empty.cpp"), flags_of(build, "product/base_product.cpp")
+
+def region(name, tree, build, base, edge, out, jobs):
+    """Compiles our code for another region and keeps what came out differently; returns its lines for kit.json."""
+    subprocess.check_call(["cmake", str(build), "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"], stdout=subprocess.DEVNULL)
+    other = Edge(build)
+    if len(other.objects) != len(edge.objects): sys.exit("%s is not configured like the first build" % build)
+    print("compiling our own code for %s ..." % name, flush=True)
+    done = subprocess.run(["ninja", "-C", str(build), "-j", jobs, *other.objects], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace")
+    if done.returncode: sys.exit(done.stdout[-6000:] + "\ncompiling failed")
+    full = lambda b, p: pathlib.Path(p) if pathlib.Path(p).is_absolute() else b / p
+    differs = lambda a, b: not b.is_file() or a.read_bytes() != b.read_bytes()
+    for i, (theirs, ours) in enumerate(zip(other.objects, edge.objects)):
+        if pathlib.Path(theirs).name != pathlib.Path(ours).name: sys.exit("%s: %s in the place of %s" % (name, theirs, ours))
+        if differs(full(build, theirs), full(base, ours)): copy(full(build, theirs), out / name / edge.kept[i])
+    for f in (tree / "runtime/src").rglob("*"):
+        rel = f.relative_to(tree)
+        if f.is_file() and differs(f, out / "src" / rel): copy(f, out / name / "src" / rel)
+    for n in ("recomp.yml", "MAP.txt"): copy(tree / "projects/ffcc" / n, out / name / "src/projects/ffcc" / n)
+    for place, root in (("include/runtime", "runtime/include"), ("include/src", "runtime/src")):
+        for f in (out / place).rglob("*"):
+            if f.is_file() and differs(tree / root / f.relative_to(out / place), f): copy(tree / root / f.relative_to(out / place), out / name / place / f.relative_to(out / place))
+    translated, product = own_flags(build)
+    return {"translated": translated, "product": product}
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for n in ("build", "out"): ap.add_argument(n, type=pathlib.Path)
     for n in ("--toolchain", "--dotnet"): ap.add_argument(n, type=pathlib.Path, required=True)
-    ap.add_argument("--jobs", default=str(os.cpu_count()))
+    ap.add_argument("--jobs", default=str(os.cpu_count())); ap.add_argument("--region", action="append", default=[])
     a = ap.parse_args()
     build, out, tc = a.build.resolve(), a.out.resolve(), a.toolchain.resolve()
     if out.exists() and any(out.iterdir()): sys.exit("the output folder is not empty: %s" % out)
@@ -77,6 +106,7 @@ def main():
         copy(src, out / "lib" / name)
         link.append("lib/" + name)
     for o in edge.objects: take(o)
+    edge.kept = list(link)
     system = []
     for w in shlex.split(edge.vars["LINK_LIBRARIES"].replace("\\", "/")):
         if w.startswith("-"): link.append(w); system.append(w)
@@ -108,7 +138,7 @@ def main():
     probe.write_text("".join('#include %s\n' % h for h in ('"mkw_pch.h"', '"abi_bridge.h"', '"ppc_runtime.h"', '"memory.h"', '"recomp_mod_loader.h"',
                      "<cstdint>", "<cstddef>", "<cstring>", "<cstdlib>", "<iterator>", "<iostream>")))
     roots = {"runtime/include": "include/runtime", "runtime/src": "include/src", "aurora-main/include": "include/aurora"}
-    translated, product = flags_of(build, "cmake/kit_empty.cpp"), flags_of(build, "product/base_product.cpp")
+    translated, product = own_flags(build)
     seen = set()
     for flags in (translated, product):
         deps = run([clang, *flags, *["-I%s" % (REPO / r) for r in roots], "-M", probe]).replace("\\\n", " ").replace("\\ ", "\0")
@@ -172,9 +202,14 @@ def main():
         for f in p.iterdir():
             if f.is_file() and re.match(r"(licen[sc]e|copying|copyright|ftl)", f.name, re.I): copy(f, lic / (p.name + "-" + f.name + ("" if f.suffix else ".txt")))
 
+    regions = {}
+    for r in a.region:
+        name, places = r.split("=", 1)
+        regions[name] = region(name, *(pathlib.Path(p).resolve() for p in places.split(",")), build, edge, out, a.jobs)
+
     version = subprocess.run(["git", "-C", str(REPO), "describe", "--always", "--dirty", "--tags"], text=True, capture_output=True).stdout.strip()
     json.dump({"version": version, "translated": translated, "product": product, "link": link,
-               "link_flags": ["-O3", "-DNDEBUG", "-mwindows"], "includes": sorted(roots.values())}, open(out / "kit.json", "w"), indent=1)
+               "link_flags": ["-O3", "-DNDEBUG", "-mwindows"], "includes": sorted(roots.values()), "regions": regions}, open(out / "kit.json", "w"), indent=1)
     size = lambda p: sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) / 1e6
     print("kit %s: %.0f MB (%s)" % (version, size(out), ", ".join("%s %.0f" % (d.name, size(d)) for d in sorted(out.iterdir()) if d.is_dir())))
 

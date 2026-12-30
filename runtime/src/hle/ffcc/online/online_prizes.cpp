@@ -1,3 +1,4 @@
+#include "../ffcc_rate.h"
 #include "online_prizes.h"
 
 #include "online_draw.h"
@@ -43,7 +44,12 @@ constexpr uint32_t kTakenMask = 8, kMissingMask = 9, kItemsAt = 0xA, kPeople = 0
 constexpr uint32_t kReady = 0xB, kTurn = 0xE, kDelay = 0x1A, kPhase = 0x1C, kPointer = 0x26;               // BonusMenuState
 constexpr uint32_t kPads = 0x80244140u + 4, kPadSize = 0x54, kDown = 4, kRepeat = 0x10;
 constexpr int kNoWindow = 3, kChoosing = 4, kCheckMark = 0x23, kPrizes = 8;
-constexpr int kPatience = 40 * 25, kGoneAfter = 10 * 25, kNoSign = 75 * 25, kNoRing = 45 * 25;       // frames: a turn without a touch; a friend out of reach
+#if FFCC_JAPAN
+constexpr int kNameForms = 1, kNameForm = 0;
+#else
+constexpr int kNameForms = 5, kNameForm = 4;       // each item has five: with an article, for several and so on
+#endif
+constexpr int kPatience = 40 * kGameRate, kGoneAfter = 10 * kGameRate, kNoSign = 75 * kGameRate, kNoRing = 45 * kGameRate;       // frames: a turn without a touch; a friend out of reach
 
 struct Card { int slot = 0, total = 0, artifact = 0, food = 0; std::string name; std::vector<int> found; };
 struct Side {                                    // one PC of the caravan
@@ -90,7 +96,7 @@ std::string TextAt(uint32_t at, size_t limit) {
     for (uint32_t i = 0; Valid(at) && i < limit; ++i) { const char c = char(Mem::Read8(at + i)); if (!c) break; out += c; }
     return out;
 }
-std::string ItemName(int item) { const uint32_t names = Mem::Read32(kItemNames); return Valid(names) && item > 0 ? TextAt(Mem::Read32(names + uint32_t(item * 5 + 4) * 4), 40) : ""; }
+std::string ItemName(int item) { const uint32_t names = Mem::Read32(kItemNames); return Valid(names) && item > 0 ? TextAt(Mem::Read32(names + uint32_t(item * kNameForms + kNameForm) * 4), 40) : ""; }
 std::string Clean(const std::string& s) { std::string out; for (const char c : s) if (out.size() < 16 && uint8_t(c) >= 0x20) out += c; return out; }
 bool Friend(const Traveller& t, const Scene& around) { return t.caravan == around.caravan; }
 

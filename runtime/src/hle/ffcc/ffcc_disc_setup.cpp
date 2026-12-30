@@ -34,7 +34,13 @@ namespace fs = std::filesystem;
 namespace FfccDisc {
 namespace {
 
+#if FFCC_USA
+constexpr const char* kGameId = "GCCE01";       // the American release
+#elif FFCC_JAPAN
+constexpr const char* kGameId = "GCCJGC";       // the Japanese release
+#else
 constexpr const char* kGameId = "GCCP01";       // the PAL release; the program is translated from that one
+#endif
 constexpr const wchar_t* kTitle = L"Final Fantasy Crystal Chronicles";
 
 using Progress = std::function<bool(uint64_t done, uint64_t all)>;     // false: the player cancelled
@@ -195,14 +201,14 @@ bool Prepare() {
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     struct Com { HRESULT r; ~Com() { if (SUCCEEDED(r)) CoUninitialize(); } } end{com};
     if (iso.empty() && !quiet) {
-        Tell(L"Welcome! The game needs the files of your own disc (European version).\n\nPlease choose your disc image (.iso) next. Its files are unpacked once, into the \"game\" folder next to this program.");
+        Tell(L"Welcome! The game needs the files of your own disc, the one it was built from.\n\nPlease choose your disc image (.iso) next. Its files are unpacked once, into the \"game\" folder next to this program.");
         for (;;) {
             iso = Choose();
             if (iso.empty()) return false;
             const std::string id = IdOf(iso);
             if (id == kGameId) break;
             if (id.empty()) Tell(L"This is not a plain GameCube disc image. Compressed images (RVZ, GCZ, CISO) must be converted to ISO first, for example with Dolphin.");
-            else if (id.compare(0, 3, "GCC") == 0) Tell(L"This is Crystal Chronicles from another region. Only the European version (GCCP01) works.");
+            else if (id.compare(0, 3, "GCC") == 0) Tell(L"This is Crystal Chronicles from another region. This game was built from another one: pick that disc, or build the game again from this one.");
             else Tell(L"This is the disc of another game.");
         }
     }

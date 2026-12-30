@@ -29,7 +29,12 @@ namespace {
 using ::Memory;
 // MEM2: a GameCube game never uses it.
 constexpr uint32_t kCopy = 0x97000000u, kCopySize = 0x40000, kLists = 0x97100000u, kListsSize = 0x400000, kPlaces = 0x97500000u, kPlacesSize = 0x400000;
-constexpr uint32_t kModelSize = 0x124, kMeshSize = 0x14, kMeshDataSize = 0x64, kLayers = 8, kAfterHairLoaded = 0x800E3074u;
+constexpr uint32_t kModelSize = 0x124, kMeshSize = 0x14, kMeshDataSize = 0x64, kLayers = 8;
+#if FFCC_JAPAN
+constexpr uint32_t kAfterHairLoaded = 0x800E039Cu;
+#else
+constexpr uint32_t kAfterHairLoaded = 0x800E3074u;
+#endif
 
 struct Pair { uint16_t place, direction; };                  // a corner of the skin and the way its hair grows: numbered apart in the model
 struct Corners { uint32_t list = 0, size = 0; std::vector<Pair> pairs; std::vector<uint8_t> source; };

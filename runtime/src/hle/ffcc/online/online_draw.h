@@ -8,10 +8,15 @@ struct CpuContext;
 
 namespace FfccOnline {
 
-// Slots of CMenuPcs::m_textures while the title / world map set is loaded (wm_menu.cpp, PAL).
+// Slots of CMenuPcs::m_textures while the title / world map set is loaded (wm_menu.cpp).
 enum Art : int {
+#if FFCC_JAPAN                          // one picture less among the common ones, and one less before the faces
+    kArtHand = 0, kArtHelpBar = 30, kArtArrow = 42, kArtWindow = 43, kArtCrests = 48, kArtParty = 49,
+    kArtFaces = 53, kArtCrystal = 55, kArtFrames = 56, kArtCurl = 57, kArtGlow = 59,
+#else
     kArtHand = 0, kArtHelpBar = 31, kArtArrow = 43, kArtWindow = 44, kArtCrests = 49, kArtParty = 50,
     kArtFaces = 55, kArtCrystal = 57, kArtFrames = 58, kArtCurl = 59, kArtGlow = 61,
+#endif
 };
 enum Tint : int { kGold = 6, kCream = 7, kGrey = 8, kBright = 0x17 };
 

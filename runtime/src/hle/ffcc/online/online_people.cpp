@@ -1,3 +1,4 @@
+#include "../ffcc_rate.h"
 #include "../ffcc_smooth.h"
 #include "online_people.h"
 #include "../ffcc_menus.h"
@@ -115,7 +116,8 @@ struct Person {
     std::string id, key, caravan;
     struct Sample { int64_t time; Actor actor; };
     std::deque<Sample> samples;
-    double clock = 0;
+    double clock = 0;                  // in game frames of theirs
+    int rate = 25;
     uint64_t seen = 0;                 // the last update it was part of
 
     uint32_t body = 0, weapon = 0, shield = 0;
@@ -339,6 +341,7 @@ void Meet(const Scene& scene) {
         for (const Actor& a : t.actors) {
             std::unique_ptr<Person>& p = g_people[t.id + "/" + std::to_string(a.slot)];
             if (!p) { p = std::make_unique<Person>(); p->id = t.id; p->key = t.id + "/" + std::to_string(a.slot); p->clock = double(t.time) - kBehind; }
+            p->rate = t.rate;
             p->caravan = t.caravan;
             p->seen = scene.serial;
             if (!p->samples.empty() && t.time <= p->samples.back().time) continue;
@@ -511,7 +514,7 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
         if (p.seen != g_serial || ++count > kMostPeople) { Undress(ctx, p); it = g_people.erase(it); continue; }
         // The clock runs with ours and leans towards the newest update when the connection speeds up or slows down.
         const double want = double(p.samples.back().time) - kBehind;
-        p.clock += 1 + std::clamp((want - p.clock) * 0.08, -0.5, 0.5);
+        p.clock += double(p.rate) / kGameRate + std::clamp((want - p.clock) * 0.08, -0.5, 0.5);
         if (std::abs(want - p.clock) > 25) p.clock = want;
         Actor a = Now(p);
         MakeRoom(p, a, places);

@@ -5,6 +5,7 @@
 #include "hle_stubs.h"
 #include "memory.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 
@@ -17,8 +18,17 @@ namespace {
 // Game functions (PAL, config/GCCP01/symbols.txt).
 constexpr uint32_t kMenuPcs = 0x802EA1C0u, kMenuFonts = 0xF8u, kSound = 0x802F26D4u;
 constexpr uint32_t kDrawRect = 0x800958FCu, kSetTexture = 0x80095BD0u, kSetAttrFmt = 0x80095F58u, kDrawInit = 0x80096148u;
-constexpr uint32_t kDrawFont2 = 0x8017AC40u, kFontWidth = 0x80091F88u, kFontScale = 0x80092A54u, kFontMargin = 0x80092A60u;
-constexpr uint32_t kMatColor = 0x801A3974u, kBlendMode = 0x8017277Cu, kZMode = 0x801A5D84u, kFog = 0x801A59BCu, kPlaySe = 0x800C63B8u;
+#if FFCC_JAPAN
+// CFont's functions one by one: there is no DrawFont2, and the letters are too wide for our pages. They are as high as the
+// European ones, but lie higher.
+constexpr uint32_t kFontShadow = 0x80091F4Cu, kFontScaleX = 0x80091F68u, kFontScaleY = 0x80091F60u, kFontInit = 0x80091B28u;
+constexpr uint32_t kFontTlut = 0x80091EB4u, kFontColor = 0x80091EFCu, kFontX = 0x80091FB8u, kFontY = 0x80091FB0u, kFontDraw = 0x80091A58u;
+constexpr float kLatinWidth = 0.72f, kLower = 6;
+#else
+constexpr uint32_t kDrawFont2 = 0x8017AC40u, kFontScale = 0x80092A54u;
+#endif
+constexpr uint32_t kFontWidth = 0x80091F88u, kFontMargin = 0x80092A60u;
+constexpr uint32_t kMatColor = 0x801A3974u, kBlendMode = 0x801A5CD8u, kZMode = 0x801A5D84u, kFog = 0x801A59BCu, kPlaySe = 0x800C63B8u;
 constexpr uint32_t kColorAt = 0x4000u, kTextAt = 0x4100u;
 constexpr float kFontMarginWidth = 0.0f;
 
@@ -42,6 +52,18 @@ uint32_t GameCall(CpuContext* ctx, uint32_t target, uint32_t a, uint32_t b, uint
 }
 
 void PlaySound(CpuContext* ctx, int id) { GameCall(ctx, kPlaySe, kSound, uint32_t(id), 0x40, 0x7F, 0); }
+
+#if FFCC_JAPAN
+namespace {
+void FontSet(CpuContext* ctx, uint32_t what, float value) { ctx->fpr[1].d = double(value); GameCall(ctx, what, Font()); }
+void FontSize(CpuContext* ctx, const std::string& text, float scale) {
+    const bool latin = std::all_of(text.begin(), text.end(), [](char c) { return uint8_t(c) < 0x80; });
+    FontSet(ctx, kFontMargin, kFontMarginWidth);
+    GameCall(ctx, kFontShadow, Font(), 1);
+    FontSet(ctx, kFontScaleX, latin ? scale * kLatinWidth : scale); FontSet(ctx, kFontScaleY, scale);
+}
+} // namespace
+#endif
 
 Painter::Painter(CpuContext* ctx) : m_ctx(ctx) {
     PutColor(0, 0);
@@ -77,17 +99,30 @@ void Painter::Text(float x, float y, const std::string& text, int tint, float sc
     m_afterText = true;
     PutColor(0xFFFFFF, alpha);
     PutString(Scratch() + kTextAt, text, 160);
+#if FFCC_JAPAN
+    FontSize(m_ctx, text, scale);
+    GameCall(m_ctx, kFontInit, Font());
+    GameCall(m_ctx, kFontTlut, Font(), uint32_t(tint));
+    GameCall(m_ctx, kFontColor, Font(), Scratch() + kColorAt);
+    FontSet(m_ctx, kFontX, std::trunc(x)); FontSet(m_ctx, kFontY, std::trunc(y + kLower * scale));
+    GameCall(m_ctx, kFontDraw, Font(), Scratch() + kTextAt);
+#else
     m_ctx->fpr[1].d = m_ctx->fpr[2].d = double(scale);
     m_ctx->fpr[3].d = kFontMarginWidth;
     m_ctx->gpr[8] = Scratch() + kTextAt;
     GameCall(m_ctx, kDrawFont2, kMenuPcs, uint32_t(int32_t(x)), uint32_t(int32_t(y)), Scratch() + kColorAt, uint32_t(tint));
+#endif
 }
 
 float Painter::Width(const std::string& text, float scale) {
+#if FFCC_JAPAN
+    FontSize(m_ctx, text, scale);
+#else
     m_ctx->fpr[1].d = double(scale);
     GameCall(m_ctx, kFontScale, Font());
     m_ctx->fpr[1].d = kFontMarginWidth;
     GameCall(m_ctx, kFontMargin, Font());
+#endif
     PutString(Scratch() + kTextAt, text, 160);
     GameCall(m_ctx, kFontWidth, Font(), Scratch() + kTextAt);
     return float(m_ctx->fpr[1].d);
