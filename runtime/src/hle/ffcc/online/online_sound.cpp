@@ -1,6 +1,7 @@
 #include "online_sound.h"
 
 #include "online_draw.h"
+#include "online_people.h"
 #include "online_share.h"
 
 #include "abi_bridge.h"
@@ -44,6 +45,8 @@ void Now(int music) {
     if (log && music != g_music) RT_LOG(RT_TAG_OS) << "sound: music " << music << std::endl;
     g_music = music;
 }
+// The map starts a place's music only when its script does not hold it for playing already: it has to know of the silence.
+void Silence() { Now(0); g_ready.clear(); if (SceneName() == "world") Mem::Write32(ScriptGlobal(kMusicNow), 0); }
 void Ready(int music) { if (std::find(g_ready.begin(), g_ready.end(), music) == g_ready.end()) g_ready.push_back(music); if (g_ready.size() > 4) g_ready.erase(g_ready.begin()); }
 
 struct State { int music = 0, wave = 0, now = 0, waveNow = 0; std::vector<int> ready, kept; };
@@ -68,7 +71,7 @@ void Play(CpuContext* ctx, const State& s) {
         if (s.music != g_music) GameCall(ctx, 0x800C6DCC, kSound, uint32_t(s.music));
     }
     *ctx = saved;
-    Mem::Write32(ScriptGlobal(kMusicNow), uint32_t(s.now)); Mem::Write32(ScriptGlobal(kWaveNow), uint32_t(s.waveNow));
+    Mem::Write32(ScriptGlobal(kMusicNow), uint32_t(s.music ? s.now : 0)); Mem::Write32(ScriptGlobal(kWaveNow), uint32_t(s.waveNow));
     RT_LOG(RT_TAG_OS) << "online: the caravan's music " << s.music << ", instruments " << s.wave << std::endl;
 }
 } // namespace SoundCode
@@ -115,9 +118,9 @@ void SoundJoin(CpuContext* ctx, const Json& state) {
 using namespace FfccOnline;
 using namespace FfccOnline::SoundCode;
 
-extern "C" void online_musicfade_800c6c90(CpuContext* ctx) { Now(0); g_ready.clear(); func_800C6C90(ctx); }
+extern "C" void online_musicfade_800c6c90(CpuContext* ctx) { Silence(); func_800C6C90(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800C6C90, online_musicfade_800c6c90, "online_musicfade_800c6c90");
-extern "C" void online_musicstop_800c6cbc(CpuContext* ctx) { Now(0); g_ready.clear(); func_800C6CBC(ctx); }
+extern "C" void online_musicstop_800c6cbc(CpuContext* ctx) { Silence(); func_800C6CBC(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800C6CBC, online_musicstop_800c6cbc, "online_musicstop_800c6cbc");
 extern "C" void online_musicnext_800c6ce4(CpuContext* ctx) { Now(int(ctx->gpr[4])); func_800C6CE4(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x800C6CE4, online_musicnext_800c6ce4, "online_musicnext_800c6ce4");

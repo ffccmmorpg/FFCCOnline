@@ -952,6 +952,17 @@ void ShareLetGo(CpuContext* ctx, uint32_t stand) {
 
 float ShareFade() { using namespace ShareCode; return std::clamp(float(g_now - g_left) / 45.0f, 0.0f, 1.0f) * (g_left > 0 ? 1.0f : 0.0f); }
 
+void ShareDark(CpuContext* ctx, bool below) {
+    static bool done = false;
+    const float dark = ShareFade();
+    if (dark <= 0) { done = false; return; }
+    if (std::exchange(done, below)) return;
+    const auto registers = std::make_unique<CpuContext>(*ctx);      // the game's own drawing goes on after this
+    ctx->gpr[1] -= 0x100;
+    Painter(ctx).Shade(0, 0, 640, 448, dark);
+    *ctx = *registers;
+}
+
 void ShareHear(CpuContext* ctx, const Told& told, const Scene& around) {
     using namespace ShareCode;
     const Json& m = *told.what;

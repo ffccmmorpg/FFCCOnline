@@ -622,7 +622,8 @@ void DrawNotice(CpuContext* ctx) {
     waiting = stuck;
     stored = v.stored;
     if (!v.trouble.empty() && v.trouble != g_lastNotice) { g_lastNotice = v.trouble; Notice(v.trouble, 10); }
-    const float dark = g_detour != Detour::None ? 1.0f : std::max(ShareFade(), MapFade());
+    const float dark = g_detour != Detour::None ? 1.0f : MapFade();
+    ShareDark(ctx);
     const std::string line = LineTrouble(v);
     if (g_frame > g_noticeUntil && dark <= 0 && line.empty()) return;
     Painter p(ctx);

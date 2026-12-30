@@ -23,5 +23,6 @@ void ScriptCall(CpuContext* ctx, uint32_t object, const char* name, std::initial
 uint32_t ScriptObject(const char* className, int number);     // the object its script counts as `number`; 0: none
 void ShareLetGo(CpuContext* ctx, uint32_t stand);        // a friend's model is about to go: nothing may hang on it
 float ShareFade();                                      // 0..1: how dark the picture is while leaving with a friend
+void ShareDark(CpuContext* ctx, bool below = false);    // draws that; below: under a message that the game has open
 
 } // namespace FfccOnline
