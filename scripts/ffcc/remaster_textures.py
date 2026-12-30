@@ -9,7 +9,8 @@ area or to the search, make the table again with --learn; that takes minutes.
 The .obb is the large data file of the Android version of FINAL FANTASY CRYSTAL CHRONICLES Remastered Edition; the
 disc folder is the extracted GameCube disc the port already uses (it has a "files" folder inside); the user folder is
 the one with the port's Config.toml. The pack goes to <user folder>/texture_replacements/<area>, and a level's
-look on return visits, in a later year, to texture_replacements/variants/<area>; delete the folders to be rid of them. Textures without a sharper version in the remaster are left out, and the game uses its own for them.
+look on return visits, in a later year, to texture_replacements/variants/<area>; delete the folders to be rid of them. The characters that only the remaster has go to
+<user folder>/looks. Textures without a sharper version in the remaster are left out, and the game uses its own for them.
 
 Needs Python 3.9 or later with numpy. Nothing is downloaded, and none of the input files are changed."""
 import argparse, hashlib, inspect, json, os, re, sys, zipfile
@@ -20,7 +21,7 @@ try:
     import numpy as np
 except ImportError:
     sys.exit("This needs numpy. Install it with:  python -m pip install numpy")
-from remaster import astc, crop, disc, figures, fonts, match, menus, unity
+from remaster import astc, crop, disc, figures, fonts, looks, match, menus, unity
 
 _LEAVES, _GROUND, _PLANTS = ("tex_stg023map001_plant001_alpha", "tex_stg023map001_ground000", "tex_stg023map000_plant002_alpha")
 _THIRD = 1024 / 6
@@ -113,6 +114,8 @@ AREAS["cathuriges"]["skip"] += ("h_bom1",)
 AREAS["characters"] = {"title": "Characters, monsters and weapons", "own": figures, "season": "recoloured monsters"}
 AREAS["menus"] = {"title": "Menus", "own": menus, "season": None}
 AREAS["fonts"] = {"title": "Letters", "own": fonts, "season": None}
+# Not textures of the disc: whole characters that only the remaster has. Nothing is searched for, so there is no table.
+AREAS["looks"] = {"title": "New looks for the players", "models": looks, "season": None}
 LIKE, DETAIL = 0.78, 0.5        # least likeness of the whole picture, and of its fine detail, to count as the same one
 SEASONAL = (LIKE, DETAIL), (0.7, 0.39), (0.9, 0.3)      # the same, for a sheet that the season repainted
 LARGER = 1.3                    # least gain in area that is worth a replacement
@@ -208,6 +211,8 @@ def stale():
     """The areas whose table has to be made again."""
     out = []
     for name, area in AREAS.items():
+        if "models" in area:
+            continue
         try:
             with open(os.path.join(KNOWN, name + ".json"), encoding="utf8") as f:
                 if json.load(f)["rules"] == rules(area):
@@ -369,10 +374,16 @@ def main():
             names = a.area or sorted(AREAS)
             for at, name in enumerate(names):
                 area = AREAS[name]
-                if "own" in area:
+                if "own" in area or "models" in area:
                     def tell(share):
                         if a.progress:
                             print("@part %.4f" % ((at + share) / len(names)), flush=True)
+                if "models" in area:
+                    if not a.learn:
+                        print("%s..." % area["title"], flush=True)
+                        print("%s: %d characters made." % (area["title"], area["models"].make(a.obb, a.disc, a.user, a.threads, tell)))
+                    continue
+                if "own" in area:
                     make_own(archive, name, area, a, tell)
                     continue
                 if not all("assets/Android/" + b in inside for b in area["bundles"]):

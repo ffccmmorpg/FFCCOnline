@@ -3,6 +3,7 @@
 
 #include "online_draw.h"
 #include "online_json.h"
+#include "online_looks.h"
 #include "online_menu.h"
 #include "online_people.h"
 
@@ -453,6 +454,7 @@ REGISTER_NATIVE_FUNCTION_AS(0x8001440C, online_bossartifact_8001440c, "online_bo
 extern "C" void online_createbonus_8013d59c(CpuContext* ctx) {
     using namespace PrizeCode;
     func_8013D59C(ctx);
+    LooksLoot();
     if (!g_ring) return;
     g_mine.ring = true;
     Tell(Json().Set("a", g_area).Set("L", "done"));                // for the server's log, also from somebody who travels alone

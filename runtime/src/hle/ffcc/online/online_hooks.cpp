@@ -12,6 +12,7 @@
 #include "online_link.h"
 #include "../ffcc_controls.h"
 #include "../ffcc_menus.h"
+#include "online_looks.h"
 #include "online_map.h"
 #include "online_make.h"
 #include "online_menu.h"
@@ -697,7 +698,8 @@ extern "C" void online_draw_8009631c(CpuContext* ctx) {
     SkipDraw(ctx);
     DrawVersion(ctx);
     DrawUpdate(ctx);
-    OptionsDraw(ctx, OptionsHere());
+    OptionsDraw(ctx, OptionsHere() && !LooksOpen());
+    LooksDraw(ctx, OptionsHere());
     FfccControls::Draw(ctx, ModeScreen() && !MenuOpen());
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8009631C, online_draw_8009631c, "online_draw_8009631c");
@@ -715,7 +717,9 @@ extern "C" void online_pad_80020494(CpuContext* ctx) {
     }
     SkipPads(FfccOnlineOut());
     OptionsFrame();
-    OptionsPads(OptionsHere());
+    const bool options = OptionsHere() && !LooksOpen();
+    OptionsPads(ctx, options);
+    LooksPads(ctx, OnMap(), options);
     FfccMenus::Frame(ctx, menus, alone);
     if (FfccMenus::Paused() && g_travelling && g_loaded) PeopleWaiting();
     PadFrame();

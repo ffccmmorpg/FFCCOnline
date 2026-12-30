@@ -10,6 +10,7 @@
 #include "ffcc_wide.h"
 #include "ffcc_menus.h"
 #include "ffcc_stats.h"
+#include "online/online_looks.h"
 #include "online/online_people.h"
 #include "hle_stubs.h"
 #include "abi_bridge.h"
@@ -513,7 +514,7 @@ extern "C" void smooth_fades_80045178(CpuContext* ctx) {
 }
 REGISTER_NATIVE_FUNCTION_AS(0x80045178, smooth_fades_80045178, "smooth_fades_80045178");
 
-extern "C" void smooth_pose_80071b64(CpuContext* ctx) { if (!SmoothImpl::g_drawing) SmoothImpl::NotePose(ctx->gpr[3]); func_80071B64(ctx); }
+extern "C" void smooth_pose_80071b64(CpuContext* ctx) { if (!SmoothImpl::g_drawing) SmoothImpl::NotePose(ctx->gpr[3]); SmoothImpl::Pose(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x80071B64, smooth_pose_80071b64, "smooth_pose_80071b64");
 extern "C" void smooth_swing_80071078(CpuContext* ctx) { if (!SmoothImpl::Swing(ctx)) func_80071078(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x80071078, smooth_swing_80071078, "smooth_swing_80071078");

@@ -1247,6 +1247,8 @@ void ShareTest(CpuContext* ctx) {
         }
         if (what == "prizes") Call(ctx, 0x80096800, {0x802EA1C0u, 2});                    // straight to the choice at the end
         if (what == "treasure" && in >> n && n >= 0 && n < 64) if (const uint32_t o = Mem::Read32(kMonsters + uint32_t(n) * 4); Valid(o) && Alive(o)) for (uint32_t i = 0; i < 4; ++i) Mem::Write16(o + kDrops + i * 2, uint16_t(i ? 0 : 0xA0));       // an artifact
+        if (what == "stamp" && in >> n && n >= 0 && n < 512) { const uint32_t at = kGameAt + 8 + 0x10CC + uint32_t(n / 8); Mem::Write8(at, uint8_t(Mem::Read8(at) | 1 << (n % 8))); }     // one flag of the story
+        if (what == "cycle" && in >> n) { int level = 0; if (in >> level && level >= 0 && level < 15) Mem::Write32(kGameAt + 8 + 0x28 + uint32_t(level) * 4, uint32_t(n)); }
         if (what == "flag" && in >> n) { const uint32_t at = kGameAt + 8 + 0x10CC + uint32_t(n); Mem::Write8(at, Mem::Read8(at) ^ 1); }     // one byte of the story
         if (what == "shop" && in >> n >> x && n >= 0 && n < 4) if (const uint32_t work = Mem::Read32(0x8021EEC0u + 0xC5C0u + uint32_t(n) * 4); Valid(work)) {       // player n: 4 a shop, 5 the smith
             Call(ctx, 0x800A0628, {work, 3, 100, 0, 0, 0, 0, 0}); Call(ctx, 0x800A0628, {work, 0, 0, 0, 0, 0, 0, 0});

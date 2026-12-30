@@ -148,6 +148,12 @@ std::vector<RuntimeRiivolution::Overlay> RiivoDiscoverRoots() {
         RiivoAddRoot(overlays, root, "recomp mod manifest");
     }
 
+    // The looks made from the player's own copy of the remaster (scripts/ffcc/remaster/looks.py).
+    std::error_code ec;
+    if (const fs::path looks = RuntimeConfigFile::ApplicationDataDirectory() / "looks"; fs::is_directory(looks / "dvd", ec)) {
+        RiivoAddRoot(overlays, looks, "looks from the remaster");
+    }
+
     return overlays;
 }
 

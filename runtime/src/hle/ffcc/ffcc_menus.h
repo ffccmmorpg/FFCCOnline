@@ -20,6 +20,7 @@ void Draw(CpuContext* ctx);                                    // after the game
 void CloseAll(CpuContext* ctx);                                // the scene goes away
 bool Open(uint32_t player);
 bool AnyOpen();
+void Close(uint32_t player);
 bool Paused();                                                 // the game stands still because of the menus
 
 // For the pictures between game frames (ffcc_smooth.cpp).

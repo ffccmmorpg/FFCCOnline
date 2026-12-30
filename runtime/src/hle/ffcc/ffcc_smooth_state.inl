@@ -5,6 +5,8 @@ constexpr uint32_t kObjectRoot = 0x8CC, kMap = 0x80245764u, kLights = 0x80268F88
 
 float g_part = 1;                                     // 0: the game frame before, 1: this one
 
+void Pose(CpuContext* ctx) { const uint32_t model = ctx->gpr[3]; func_80071B64(ctx); FfccOnline::LooksFit(model); }
+
 uint32_t Big32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
 float AsFloat(uint32_t v) { float f; std::memcpy(&f, &v, 4); return f; }
 bool In(uint32_t a, uint32_t size = 4) { return (a & 3) == 0 && ((a >= kRam + 0x3000 && a < kRam + kRamSize - size) || (a >= kHigh && InHigh(a, size))); }
@@ -208,7 +210,7 @@ bool PoseModel(CpuContext* ctx, uint32_t at) {
             ::Memory::Write16(at + 0xDA, uint16_t(all * 256));
         }
         ctx->gpr[3] = g_posing = at;
-        func_80071B64(ctx);
+        Pose(ctx);
         g_posing = 0;
     } else for (uint32_t i = 0; i < m.count; ++i) MixMatrix(m.nodes + i * 0xC0 + 0x6C);
     return true;
@@ -276,7 +278,7 @@ void MoveCharacters(CpuContext* ctx) {
     const auto has = [&](uint32_t m) { return std::find(moved.begin(), moved.end(), m) != moved.end(); };
     for (const Held& h : held) if (has(h.part) && has(h.whole)) {
         KeepOn(h.part, h.whole, h.node);
-        if (Now(h.part + 0xEC) == 0) { ctx->gpr[3] = g_posing = h.part; func_80071B64(ctx); g_posing = 0; }
+        if (Now(h.part + 0xEC) == 0) { ctx->gpr[3] = g_posing = h.part; Pose(ctx); g_posing = 0; }
     }
     const uint32_t cursor[2] = {R32(kChara + 0x2064), R32(kChara + 0x206C)};
     for (const uint32_t model : moved) { Model m; if ((Now8(model + 0xA0) & 0x20) && Known(model, m)) Skin(ctx, m); }

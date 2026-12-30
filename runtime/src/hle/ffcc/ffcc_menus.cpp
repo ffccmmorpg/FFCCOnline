@@ -2,6 +2,7 @@
 #include "ffcc_rate.h"
 #include "ffcc_wide.h"
 
+#include "online/online_looks.h"
 #include "online/online_draw.h"
 #include "online/online_people.h"
 
@@ -374,6 +375,7 @@ Rgb PlayerColor(uint32_t player) {
 
 bool Open(uint32_t player) { return player < 4 && g_players[player].state != State::Closed; }
 bool AnyOpen() { return Open(0) || Open(1) || Open(2) || Open(3); }
+void Close(uint32_t player) { Unwant(player); }
 bool Paused() { return g_paused; }
 
 void RestorePads() {
@@ -414,7 +416,7 @@ void Frame(CpuContext* ctx, bool friendsInMenus, bool alone) {
         if (p.state == State::Leaving) Leave(ctx, i);
         if (p.state == State::Open) Calc(ctx, i);
     }
-    Pause(ctx, AnyOpen() && (alone || friendsInMenus));
+    Pause(ctx, (AnyOpen() || FfccOnline::LooksHold()) && (alone || friendsInMenus));
 }
 
 void Draw(CpuContext* ctx) {

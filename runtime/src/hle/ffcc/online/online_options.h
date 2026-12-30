@@ -19,7 +19,7 @@ void TakeOptions(Caravan& to, const Caravan& from);
 
 const Caravan& OptionsNow();                            // what counts on this journey; without one, as in the original
 void OptionsFrame();                                    // the host may have changed them
-void OptionsPads(bool may);                             // after the controllers were read; may: Z opens the page
+void OptionsPads(CpuContext* ctx, bool may);                             // after the controllers were read; may: Z opens the page
 void OptionsDraw(CpuContext* ctx, bool invite);         // invite: say that there is one
 
 } // namespace FfccOnline

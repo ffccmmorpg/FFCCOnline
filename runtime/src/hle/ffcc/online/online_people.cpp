@@ -5,6 +5,7 @@
 #include "../ffcc_wide.h"
 #include "../ffcc_menus.h"
 #include "online_ghosts.h"
+#include "online_looks.h"
 #include "online_map.h"
 #include "online_talk.h"
 
@@ -167,10 +168,13 @@ int Node(CpuContext* ctx, uint32_t handle, const char* name) { return int32_t(Ca
 // Returns true when something was read from disc; one such step per frame keeps the game smooth.
 bool Dress(CpuContext* ctx, Person& p, const Actor& a) {
     if (p.broken) return false;
-    if (p.model != a.model || p.variant != a.variant) {
+    const int shown = LookThere(a.worn) ? a.worn : a.model;
+    if (p.model != shown || p.variant != a.variant) {
         Undress(ctx, p);
-        p.body = Load(ctx, 0, a.model, a.variant, 0, false);
-        p.model = a.model; p.variant = a.variant;
+        p.body = Load(ctx, 0, shown, shown == a.model ? a.variant : 0, 0, false);
+        if (p.body && shown != a.model) LookMoves(p.body, a.model);
+        if (!p.body && shown != a.model) p.body = Load(ctx, 0, a.model, a.variant, 0, false);      // a damaged file: the character's own look
+        p.model = shown; p.variant = a.variant;
         if (!p.body) { p.broken = true; return true; }
         p.weaponNode = Node(ctx, p.body, "r_item");
         p.shieldNode = Node(ctx, p.body, "l_item2");
@@ -314,7 +318,7 @@ std::vector<Actor> MyParty() {
         if (!object) continue;
         const uint32_t handle = Mem::Read32(object + 0xF8), model = Model(handle);
         Actor a;
-        a.slot = int(i); a.model = int(Mem::Read32(handle + 4)); a.variant = int(Mem::Read32(handle + 0x164));
+        a.slot = int(i); a.model = int(Mem::Read32(handle + 4)); a.variant = int(Mem::Read32(handle + 0x164)); a.worn = LookOn(handle);
         a.x = ReadFloat(object + 0x15C) + ReadFloat(object + 0x138);
         a.y = ReadFloat(object + 0x160) + ReadFloat(object + 0x13C);
         a.z = ReadFloat(object + 0x164) + ReadFloat(object + 0x140);
@@ -334,7 +338,7 @@ std::vector<Actor> MyParty() {
             a.maxHp = Mem::Read16(work + 0x1A); a.hp = Mem::Read16(work + 0x1C);
             a.name = ReadText(work + 0x3CA, 7);
         }
-        a.menu = FfccMenus::Open(i);
+        a.menu = FfccMenus::Open(i) || LooksOpen(i);
         const bool shown = (Mem::Read32(object + 0x60) & 1) != 0 && std::isfinite(a.x + a.y + a.z + a.frame);
         if (shown) out.push_back(std::move(a));
     }

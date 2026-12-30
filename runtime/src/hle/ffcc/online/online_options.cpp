@@ -1,5 +1,6 @@
 #include "online_options.h"
 #include "online_draw.h"
+#include "online_looks.h"
 #include "online_menu.h"
 #include "online_people.h"
 #include "../ffcc_smooth.h"
@@ -28,6 +29,7 @@ struct {
     int cursor = 0, heldFor = 0;
     uint16_t before = 0;
     int sound = 0;
+    bool toLooks = false;                   // that page comes next
     Caravan draft;
     Pending pending;
     std::string trouble;
@@ -45,6 +47,7 @@ uint16_t PadNow() {
     return uint16_t(::Memory::Read16(kFirstPad) | (x < -40 ? kLeft : x > 40 ? kRight : 0) | (y < -40 ? kDown : y > 40 ? kUp : 0));
 }
 void ClosePage() { g_page.open = false; g_page.letGo = true; g_page.sound = 3; }
+int Rows() { return kOptions + (LooksThere() ? 1 : 0); }      // the last one leads to the looks, which are not the caravan's
 
 void PageInput(uint16_t p) {
     if (g_page.pending) {
@@ -52,6 +55,7 @@ void PageInput(uint16_t p) {
         if (r.state == Result::Waiting) return;
         g_page.pending.reset();
         if (r.state == Result::Done) { ClosePage(); return; }
+        g_page.toLooks = false;
         g_page.trouble = r.error; g_page.sound = 4;
         TakeOptions(g_page.draft, OptionsNow());
         return;
@@ -60,9 +64,11 @@ void PageInput(uint16_t p) {
     g_page.mine = v.connected && v.joined && IsHost(v);
     if (!g_page.mine) TakeOptions(g_page.draft, OptionsNow());
     if (p) g_page.trouble.clear();
-    if (p & (kUp | kDown)) { g_page.cursor = (g_page.cursor + (p & kDown ? 1 : kOptions - 1)) % kOptions; g_page.sound = 1; }
-    else if (p & (kLeft | kRight | kA)) g_page.sound = g_page.mine && OptionStep(g_page.draft, g_page.cursor, p & kLeft ? -1 : 1) ? 1 : 4;
-    else if (p & (kB | kStart | kZ)) {
+    if (p & (kUp | kDown)) { g_page.cursor = (g_page.cursor + (p & kDown ? 1 : Rows() - 1)) % Rows(); g_page.sound = 1; }
+    else if (g_page.cursor == kOptions && (p & (kLeft | kRight))) return;
+    else if (g_page.cursor != kOptions && (p & (kLeft | kRight | kA))) g_page.sound = g_page.mine && OptionStep(g_page.draft, g_page.cursor, p & kLeft ? -1 : 1) ? 1 : 4;
+    else if (p & (kA | kB | kStart | kZ)) {
+        g_page.toLooks = (p & kA) != 0;
         if (g_page.mine && !SameOptions(g_page.draft, OptionsNow())) g_page.pending = ChangeOptions(g_page.draft); else ClosePage();
     }
 }
@@ -137,15 +143,20 @@ void OptionsFrame() {
     ShowNotice(news, 5);
 }
 
-void OptionsPads(bool may) {
+void OptionsPads(CpuContext* ctx, bool may) {
     using namespace OptionsCode;
     const uint16_t held = PadNow(), down = uint16_t(held & ~g_page.before);
     g_page.heldFor = held && held == g_page.before ? g_page.heldFor + 1 : 0;
     g_page.before = held;
-    if (g_page.letGo) { if (held) PadOff(); else g_page.letGo = false; return; }
+    if (g_page.letGo) {
+        if (held) { PadOff(); return; }
+        g_page.letGo = false;
+        if (std::exchange(g_page.toLooks, false)) LooksOpen(ctx, 0);
+        return;
+    }
     if (!g_page.open) {
         if (!may || !(down & kZ)) return;
-        g_page.open = true; g_page.cursor = 0; g_page.sound = 2; g_page.trouble.clear();
+        g_page.open = true; g_page.cursor = 0; g_page.sound = 2; g_page.trouble.clear(); g_page.toLooks = false;
         g_page.draft = OptionsNow();
         g_page.mine = false;
     } else PageInput(uint16_t(down | (g_page.heldFor > 8 && g_page.heldFor % 3 == 0 ? held & (kUp | kDown) : 0)));
@@ -166,19 +177,26 @@ void OptionsDraw(CpuContext* ctx, bool invite) {
         return;
     }
     // Only our own shapes: the menus' artwork is not loaded in a level.
-    p.Shade(70, 84, 500, 280, 0.88f);
+    const float more = float(Rows() - kOptions) * 28;
+    p.Shade(70, 84, 500, 280 + more, 0.88f);
     p.Line(320, 108, "Caravan Options", kGold, 1, 0.5f);
-    for (int i = 0; i < kOptions; ++i) {
+    for (int i = 0; i < Rows(); ++i) {
         const float y = 144 + float(i) * 28;
         const bool here = i == g_page.cursor;
         if (here) p.Shade(84, y - 13, 472, 26, 0.6f);
-        p.Line(100, y, OptionName(i), here ? kGold : kCream, 0.8f);
+        p.Line(100, y, i < kOptions ? OptionName(i) : "Your looks", here ? kGold : kCream, 0.8f);
+        if (i == kOptions) { p.Line(420, y, "Choose", kCream, 0.8f, 0.5f); continue; }
         const std::string value = OptionValue(g_page.draft, i);
         p.Line(420, y, here && g_page.mine ? "< " + value + " >" : value, g_page.mine ? kCream : kGrey, 0.8f, 0.5f);
     }
     const auto fit = [&](float y, const std::string& s, int tint) { p.Line(320, y, s, tint, std::min(0.65f, 0.65f * 476 / std::max(1.0f, p.Width(s, 0.65f))), 0.5f); };
-    fit(314, g_page.trouble.empty() ? OptionHelp(g_page.draft, g_page.cursor) : g_page.trouble, g_page.trouble.empty() ? kCream : kGold);
-    fit(342, g_page.pending ? "One moment..." : g_page.mine ? FfccControls::Hint("LEFT, RIGHT: Change   B: Done", 0) : FfccControls::Hint("Only the caravan's host can change these.   B: Back", 0), kGold);
+    if (g_page.cursor == kOptions) {
+        fit(314 + more, "Another look for your character, or somebody else's.", kCream);
+        fit(342 + more, FfccControls::Hint("A: Choose   B: Back", 0), kGold);
+        return;
+    }
+    fit(314 + more, g_page.trouble.empty() ? OptionHelp(g_page.draft, g_page.cursor) : g_page.trouble, g_page.trouble.empty() ? kCream : kGold);
+    fit(342 + more, g_page.pending ? "One moment..." : g_page.mine ? FfccControls::Hint("LEFT, RIGHT: Change   B: Done", 0) : FfccControls::Hint("Only the caravan's host can change these.   B: Back", 0), kGold);
 }
 
 } // namespace FfccOnline

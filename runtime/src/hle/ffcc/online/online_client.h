@@ -121,6 +121,7 @@ struct Actor {                      // one character, as its own PC shows it rig
     std::string motion;             // the animation's name; its owner's model number and flags
     int motionOf = 0, motionFlags = 1;
     float frame = 0;
+    int worn = 0;                   // the model it shows instead, for PCs that have it (online_looks.h)
     int weapon = 0, weaponVariant = 0, shield = 0;
     uint32_t parts = 0xFFFFFFFFu;   // visible mesh parts
     int hp = 0, maxHp = 0;
