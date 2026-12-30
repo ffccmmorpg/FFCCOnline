@@ -33,6 +33,22 @@ It is run privately and for free, with no promise that it stays up. Your caravan
 lost if it goes: [run your own server](server/README.md), or join a friend's, and carry on there. Like any server, it sees the
 IP addresses of its players and keeps a log.
 
+### Join from the web page
+
+**[ffcconline.duckdns.org](https://ffcconline.duckdns.org)** shows the caravans that are open on Moonbase right now, and how many players
+are online. Press **Join** beside one, and the game starts and takes you to it.
+
+- **You need the game first**, installed with the setup of v0.3.0 or newer: that is what teaches Windows to open these links.
+  Your browser asks before it opens the game.
+- **Locked caravans** ask for their password on the page.
+- **Already in the game?** At the title or in the menus it takes the link over. If you are playing, it asks you to go back to the title first.
+- You choose your character in the game, so no place is taken until then.
+
+The page has no login and shows no addresses. If you run your own server, it can have
+[the same page](server/README.md#the-page-for-everybody).
+
+A server only lets in games of its own version. If the server list says **Outdated client**, get the newest setup from **Releases**.
+
 ## Upgraded textures from the mobile version
 
 If you own the Android remaster, give the setup its `.obb` file and the game uses the remaster's scenery textures:
