@@ -18,7 +18,7 @@ bool FfccOnlineTravelling();
 namespace FfccOnline {
 namespace OptionsCode {
 
-enum Row { kLimit, kPrizes, kLootRow, kMoogleRow, kCircle, kPace };
+enum Row { kLimit, kPrizes, kLootRow, kMoogleRow, kCircle };
 constexpr std::array<int, 4> kPercent = {100, 125, 150, 200};
 std::string Percent(int v) { return v == 100 ? "Original" : std::to_string(v) + "%"; }
 
@@ -69,7 +69,7 @@ void PageInput(uint16_t p) {
 } // namespace OptionsCode
 
 const char* OptionName(int row) {
-    static constexpr const char* names[kOptions] = {"Players", "Prizes", "Loot", "Moogle", "Chalice's circle", "Moogle's speed"};
+    static constexpr const char* names[kOptions] = {"Players", "Prizes", "Loot", "Moogle", "Chalice's circle"};
     return names[row];
 }
 std::string OptionValue(const Caravan& c, int row) {
@@ -78,9 +78,8 @@ std::string OptionValue(const Caravan& c, int row) {
     case kLimit: return c.limit == 2 ? "2" : "Up to " + std::to_string(c.limit);
     case kPrizes: return c.prizes == kShared ? "Shared" : "One each";
     case kLootRow: return c.loot ? "One each" : "Shared";
-    case kMoogleRow: return c.moogle ? "Shown" : "Hidden";
-    case kCircle: return Percent(c.circle);
-    default: return Percent(c.pace);
+    case kMoogleRow: return !c.moogle ? "Off" : FastMoogle(c) ? "Fast" : "Standard";
+    default: return Percent(c.circle);
     }
 }
 std::string OptionHelp(const Caravan& c, int row) {
@@ -89,9 +88,8 @@ std::string OptionHelp(const Caravan& c, int row) {
     case kLimit: return "How many may play together, those on one PC included.";
     case kPrizes: return c.prizes == kShared ? "After a level, several players may choose the same prize." : "After a level you choose in turn. Each prize goes to one player.";
     case kLootRow: return c.loot ? "Every PC gets its own of all that monsters and chests drop." : "What monsters and chests drop goes to whoever is first.";
-    case kMoogleRow: return c.moogle ? "He carries the chalice and keeps to the middle of your group." : "He stays away. One of you has to carry the chalice.";
-    case kCircle: return "How far the chalice keeps the miasma away.";
-    default: return c.moogle ? "How fast the moogle walks." : "How fast the moogle walks. He is hidden now.";
+    case kMoogleRow: return !c.moogle ? "He stays away. One of you has to carry the chalice." : FastMoogle(c) ? "He carries the chalice, keeps up with your group and stops right in its middle." : "He carries the chalice and follows the host, as in the original game.";
+    default: return "How far the chalice keeps the miasma away.";
     }
 }
 bool OptionStep(Caravan& c, int row, int by) {
@@ -104,9 +102,12 @@ bool OptionStep(Caravan& c, int row, int by) {
     case kLimit: c.limit = 2 + (c.limit - 2 + by + 3) % 3; break;
     case kPrizes: c.prizes ^= 1; break;
     case kLootRow: c.loot ^= 1; break;
-    case kMoogleRow: c.moogle = !c.moogle; break;
-    case kCircle: percent(c.circle); break;
-    default: percent(c.pace); break;
+    case kMoogleRow: {
+        const int now = !c.moogle ? 0 : FastMoogle(c) ? 2 : 1, next = (now + by + 3) % 3;
+        c.moogle = next != 0; c.pace = next == 2 ? 200 : 100;
+        break;
+    }
+    default: percent(c.circle); break;
     }
     return true;
 }

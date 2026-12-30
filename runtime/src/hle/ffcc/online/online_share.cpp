@@ -58,7 +58,7 @@ constexpr uint32_t kLinks = 0x6A8, kLink = 0x6AC, kCarries = 0x6F0, kPlayerSize 
 constexpr uint32_t kItemTable = 0xC5A8, kRow = 0x48;            // spells and weapons
 constexpr uint32_t kSeen = 0x60, kFarOff = 0x5D0, kWayTo = 0x5E0;       // m_displayFlags; how far and where player 1 is, as this frame began
 constexpr uint32_t kCircle = kGameAt + 0xCA10, kStage = kGameAt + 8 + 0x13CC;
-constexpr uint32_t kSpeedNow = kMoogle + 0x34, kDirection = kMoogle + 0xC, kTired = kMoogle + 0x38, kTrail = kMoogle + 0x48, kAura = kMoogle + 0x8C;      // CGPartyObj::m_ghostWork
+constexpr uint32_t kSpeedNow = kMoogle + 0x34, kPushes = kMoogle + 8, kTired = kMoogle + 0x38, kTrail = kMoogle + 0x48, kAura = kMoogle + 0x8C;      // CGPartyObj::m_ghostWork
 constexpr uint32_t kPlayerCarry = 0x8011DA84, kSystemCall = 0x800680B4, kMoveVec = 0x8007DE04;
 enum { kChaliceKind = 10, kKeyKind = 12, kPotKind = 13, kBigPotKind = 14, kLockKind = 26, kChestKind = 0xCC };
 
@@ -155,7 +155,9 @@ struct Heavy {
 std::map<int, Heavy> g_heavy;
 bool g_moogleTold = false;
 std::vector<std::array<float, 3>> g_friendsAt;      // those on their feet
+std::vector<std::array<float, 3>> g_hostAt;         // the host, when that is a friend
 uint32_t g_away = 0;                // our moogle, while the caravan does without him
+struct { bool walks = false; size_t count = 0; float x = 0, z = 0, vx = 0, vz = 0, stuckX = 1e9f, stuckZ = 1e9f; } g_fast;      // the fast moogle: the middle, how it moves, and where he gave up
 int g_halted = 0, g_toOne = 0;      // frames: he wants to go on and cannot; he goes to somebody instead of the middle
 float g_moogle[4];
 bool g_moogleOrder = false;         // what the moogle was told to do, as this PC last set it
@@ -1035,7 +1037,8 @@ void ShareFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     g_me = around.me; g_host = around.host; g_where = area;
     if (!g_shared) { g_shared = true; g_entered = g_now; }
     if (!g_leader.empty() && !g_answered && std::none_of(around.others.begin(), around.others.end(), [](const Traveller& t) { return t.id == g_leader; })) { g_leader.clear(); g_left = -1000; }
-    g_friendsAt.clear();
+    g_friendsAt.clear(); g_hostAt.clear();
+    for (const Traveller& t : around.others) if (t.id == g_host && !t.actors.empty()) g_hostAt.push_back({t.actors[0].x, t.actors[0].y, t.actors[0].z});
     for (const Traveller& t : around.others) if (t.caravan == around.caravan) for (const Actor& a : t.actors) if (a.hp > 0) g_friendsAt.push_back({a.x, a.y, a.z});
     HeavyFrame(ctx, around);
     CageFrame(ctx, around);
@@ -1264,7 +1267,7 @@ void ShareTest(CpuContext* ctx) {
         if (what == "hp" && in >> n) Call(ctx, 0x8010F5BC, {p, uint32_t(n), 0});
         if (what == "moogle") if (const uint32_t o = Moogle())
             RT_LOG(RT_TAG_OS) << "test:   moogle at " << GetF(o + kAt) << " " << GetF(o + kAt + 8) << " seen " << (Mem::Read32(o + kSeen) & 3) << " carries " << (Mem::Read32(o + kCarries) != 0) << " leads " << !ChaliceFollows()
-                              << " circle " << GetF(kCircle) << " speed " << GetF(kSpeedNow) << " tired " << int32_t(Mem::Read32(kTired)) << " to one " << g_toOne << " friends " << g_friendsAt.size() << std::endl;
+                              << " circle " << GetF(kCircle) << " speed " << GetF(kSpeedNow) << " tired " << int32_t(Mem::Read32(kTired)) << " to one " << g_toOne << " friends " << g_friendsAt.size() << " at" << [&] { std::string all; for (const auto& f : g_friendsAt) all += " " + std::to_string(f[0]) + " " + std::to_string(f[2]); return all; }() << " player " << GetF(p + kAt) << " " << GetF(p + kAt + 8) << std::endl;
         if (what == "fetch") { for (const uint32_t o : {p, Moogle()}) if (o && Mem::Read32(o + kCarries)) Drop(ctx, o); Mem::Write8(kMoogle, uint8_t(Mem::Read8(kMoogle) & 0x7F)); }      // the moogle is to carry it
         if (what == "lift") if (const uint32_t o = Moogle(); o && Mem::Read32(o + kCarries)) Drop(ctx, o);
         if (what == "lift") Call(ctx, kPlayerCarry, {p, 0, Mem::Read32(kChalice), 1});
@@ -1312,7 +1315,7 @@ void ShareTest(CpuContext* ctx) {
 
 void ShareAlone(CpuContext* ctx) {
     using namespace ShareCode;
-    g_friendsAt.clear();
+    g_friendsAt.clear(); g_hostAt.clear();
     if (!g_shared) { ++g_now; LootTidy(); }         // what is picked up alone is gone for those who come later, too
     if (!g_leader.empty() && !g_answered) { g_leader.clear(); g_left = -1000; }        // left without a leader: our player answers
     if (!std::exchange(g_shared, false)) return;
@@ -1326,7 +1329,7 @@ void ShareAlone(CpuContext* ctx) {
 
 void ShareGone() {
     using namespace ShareCode;
-    g_friendsAt.clear(); g_away = 0; g_halted = g_toOne = 0;
+    g_friendsAt.clear(); g_hostAt.clear(); g_away = 0; g_halted = g_toOne = 0; g_fast = {};
     if (g_shared && g_any) { g_out.Set("a", g_where); Tell(g_out); }
     g_shared = false;
     g_heavy.clear(); g_loot.clear(); g_takenEarly.clear(); g_winners.clear(); g_grabs.clear(); g_gone.clear(); g_missing.clear(); g_lootTo = 0; g_aims.clear(); g_shown.clear();
@@ -1382,23 +1385,52 @@ void BackAgain(uint32_t moogle) {
     RT_LOG(RT_TAG_OS) << "online: the moogle is back" << std::endl;
 }
 
-// Where he wants to be: in the middle of everybody on their feet. Whoever is too far off for the circle to reach them from
+// Where the fast one wants to be: in the middle of everybody on their feet. Whoever is too far off for the circle to reach them from
 // there does not count.
-struct Goal { std::array<float, 3> at; float spread; };
+struct Goal { std::array<float, 3> at; float spread, nearest; size_t count; };
+// The point from which the farthest of them is as near as can be: the middle of the smallest circle around all.
+std::array<float, 3> Center(const std::vector<std::array<float, 3>>& all) {
+    std::array<float, 3> best = all[0];
+    float least = 1e9f;
+    const auto attempt = [&](float x, float z) {
+        float most = 0;
+        for (const auto& p : all) most = std::max(most, std::hypot(p[0] - x, p[2] - z));
+        if (most < least - 0.001f) { least = most; best[0] = x; best[2] = z; }
+    };
+    if (all.size() == 1) return best;
+    for (size_t i = 0; i < all.size(); ++i) for (size_t j = 0; j < i; ++j) {
+        const auto &a = all[i], &b = all[j];
+        attempt((a[0] + b[0]) / 2, (a[2] + b[2]) / 2);
+        for (size_t k = 0; k < j; ++k) {
+            const float bx = b[0] - a[0], bz = b[2] - a[2], cx = all[k][0] - a[0], cz = all[k][2] - a[2], d = 2 * (bx * cz - bz * cx);
+            if (std::abs(d) < 0.01f) continue;
+            const float bb = bx * bx + bz * bz, cc = cx * cx + cz * cz;
+            attempt(a[0] + (cz * bb - bz * cc) / d, a[2] + (bx * cc - cx * bb) / d);
+        }
+    }
+    best[1] = 0;
+    for (const auto& p : all) best[1] += p[1] / float(all.size());
+    return best;
+}
 Goal MoogleGoal(uint32_t moogle, uint32_t leader, float circle) {
+    static bool left = false;          // somebody is left out; they have to come a bit nearer to count again
     const auto flat = [](const std::array<float, 3>& a, const std::array<float, 3>& b) { return std::hypot(a[0] - b[0], a[2] - b[2]); };
     const std::array<float, 3> his = {GetF(moogle + kAt), GetF(moogle + kAt + 4), GetF(moogle + kAt + 8)}, ours = {GetF(leader + kAt), GetF(leader + kAt + 4), GetF(leader + kAt + 8)};
     std::vector<std::array<float, 3>> all = g_friendsAt;
     if (Mem::Read16(Mem::Read32(leader + kWorkOf) + 0x1C) != 0 || all.empty()) all.push_back(ours);
     const auto spread = [&](const std::array<float, 3>& at) { float most = 0; for (const auto& p : all) most = std::max(most, flat(at, p)); return most; };
     Goal goal{};
+    const float reach = (left ? 0.85f : 0.95f) * circle;
+    left = false;
     for (;;) {
-        goal.at = {};
-        for (const auto& p : all) for (size_t k = 0; k < 3; ++k) goal.at[k] += p[k] / float(all.size());
+        std::array<float, 3> average{};
+        for (const auto& p : all) for (size_t k = 0; k < 3; ++k) average[k] += p[k] / float(all.size());
+        goal.at = Center(all);
         goal.spread = spread(goal.at);
-        if (all.size() == 1 || goal.spread < 0.95f * circle) break;
+        if (all.size() == 1 || goal.spread < reach) break;
+        left = true;
         all.erase(std::max_element(all.begin(), all.end(), [&](const auto& a, const auto& b) {
-            const float x = flat(goal.at, a), y = flat(goal.at, b);
+            const float x = flat(average, a), y = flat(average, b);
             return std::abs(x - y) > 1 ? x < y : flat(his, a) < flat(his, b);
         }));
     }
@@ -1407,32 +1439,62 @@ Goal MoogleGoal(uint32_t moogle, uint32_t leader, float circle) {
         goal.at = *std::min_element(all.begin(), all.end(), [&](const auto& a, const auto& b) { return flat(his, a) < flat(his, b); });
         goal.spread = spread(goal.at);
     }
+    goal.nearest = 1e9f;
+    for (const auto& p : all) goal.nearest = std::min(goal.nearest, flat(goal.at, p));
+    goal.count = all.size();
     return goal;
 }
-void LeadMoogle(CpuContext* ctx, uint32_t moogle, uint32_t leader) {
-    static float x = 0, z = 0;
-    const float circle = GetF(kCircle), wider = ChaliceCircle();
-    const float hx = GetF(moogle + kAt), hy = GetF(moogle + kAt + 4), hz = GetF(moogle + kAt + 8);
-    if (g_toOne > 0) --g_toOne;
-    const Goal goal = MoogleGoal(moogle, leader, circle);
-    // He rests within half of what the game takes for the circle. With friends far apart that has to be closer to the middle.
-    const float rest = std::clamp(2 * (0.85f * circle - goal.spread), 0.2f * circle / wider, circle / wider);
-    const float dx = goal.at[0] - hx, dy = goal.at[1] - hy, dz = goal.at[2] - hz, gap = std::hypot(dx, dz);
-    const float slides = GetF(kSpeedNow) / 0.05f * float(OptionsNow().pace) / 100;       // so far without another push, or he would run past it
-    const bool walks = Mem::Read32(moogle + kCarries) && Mem::Read32(moogle + kStateNow) == 0 && gap > rest * 0.5f;
-    g_halted = walks && std::hypot(hx - x, hz - z) < 0.2f ? g_halted + 1 : 0;
-    x = hx; z = hz;
-    if (g_halted > 25 && !g_friendsAt.empty()) { g_halted = 0; g_toOne = g_toOne > 0 ? 0 : 100; Mem::Write32(kTrail, 0); Mem::Write32(kTrail + 4, 0); }
-
+// His frame, with player 1 standing where he is to go and the circle as wide as it takes to stop him in time.
+void MoogleFrame(CpuContext* ctx, uint32_t moogle, uint32_t leader, const std::array<float, 3>& at, float circle) {
+    const float dx = at[0] - GetF(moogle + kAt), dy = at[1] - GetF(moogle + kAt + 4), dz = at[2] - GetF(moogle + kAt + 8);
     std::array<uint32_t, 3> stands{}, way{};
     for (uint32_t i = 0; i < 3; ++i) { stands[i] = Mem::Read32(leader + kAt + i * 4); way[i] = Mem::Read32(moogle + kWayTo + i * 4); }
     const uint32_t off = Mem::Read32(moogle + kFarOff), reach = Mem::Read32(kCircle);
-    for (uint32_t i = 0; i < 3; ++i) PutF(leader + kAt + i * 4, goal.at[i]);
+    for (uint32_t i = 0; i < 3; ++i) PutF(leader + kAt + i * 4, at[i]);
     PutF(moogle + kWayTo, dx); PutF(moogle + kWayTo + 4, dy); PutF(moogle + kWayTo + 8, dz); PutF(moogle + kFarOff, std::hypot(dx, dy, dz));
-    PutF(kCircle, std::max(rest, 2 * slides));
+    PutF(kCircle, circle);
     func_8011B268(ctx);
     for (uint32_t i = 0; i < 3; ++i) { Mem::Write32(leader + kAt + i * 4, stands[i]); Mem::Write32(moogle + kWayTo + i * 4, way[i]); }
     Mem::Write32(moogle + kFarOff, off); Mem::Write32(kCircle, reach);
+}
+// The caravan's option "Fast": he goes as fast as the group does, faster when he is behind, and stops in its middle.
+constexpr float kRun = 2.0f, kSprint = 1.3f * kRun;                   // a frame; a player runs at the first
+constexpr float kAhead = 0.4f * kGameRate, kStart = kSprint * 3 / kGameRate;      // frames he looks ahead; what he gains a frame
+void HurryMoogle(CpuContext* ctx, uint32_t moogle, uint32_t leader) {
+    static float x = 0, z = 0;
+    const float circle = GetF(kCircle), hx = GetF(moogle + kAt), hz = GetF(moogle + kAt + 8), was = GetF(kSpeedNow);
+    const bool stays = (Mem::Read8(kMoogle) & 0x80) != 0, carries = Mem::Read32(moogle + kCarries) != 0;
+    if (g_toOne > 0) --g_toOne;
+    const Goal goal = MoogleGoal(moogle, leader, circle);
+
+    const float mx = goal.at[0] - g_fast.x, mz = goal.at[2] - g_fast.z;
+    if (goal.count != g_fast.count || std::hypot(mx, mz) > 30) g_fast.vx = g_fast.vz = 0;       // another middle, not one that moved
+    else { g_fast.vx += (mx - g_fast.vx) / 8; g_fast.vz += (mz - g_fast.vz) / 8; }
+    g_fast.count = goal.count; g_fast.x = goal.at[0]; g_fast.z = goal.at[2];
+    std::array<float, 3> aim = goal.at;
+    const float ahead = std::hypot(g_fast.vx, g_fast.vz) * kAhead, may = std::max(0.0f, 0.9f * circle - goal.spread);      // nobody may drop out of the circle for it
+    if (ahead > 0.01f) { const float part = kAhead * std::min(1.0f, may / ahead); aim[0] += g_fast.vx * part; aim[2] += g_fast.vz * part; }
+
+    const float gap = std::hypot(aim[0] - hx, aim[2] - hz), rest = goal.nearest < 16 ? 16.0f : 4.0f;       // not into somebody who stands there
+    if (g_fast.walks) g_fast.walks = gap > rest;
+    else g_fast.walks = gap > rest + 8 && std::hypot(goal.at[0] - g_fast.stuckX, goal.at[2] - g_fast.stuckZ) > 8;
+    g_halted = carries && !stays && g_fast.walks && Mem::Read32(moogle + kStateNow) == 0 && std::hypot(hx - x, hz - z) < 0.2f ? g_halted + 1 : 0;
+    x = hx; z = hz;
+    if (g_halted > kGameRate) {
+        g_halted = 0;
+        if (gap < 30) { g_fast.walks = false; g_fast.stuckX = goal.at[0]; g_fast.stuckZ = goal.at[2]; }       // near enough
+        else if (!g_friendsAt.empty()) { g_toOne = g_toOne > 0 ? 0 : 4 * kGameRate; Mem::Write32(kTrail, 0); Mem::Write32(kTrail + 4, 0); }
+    }
+    const uint32_t pushes = Mem::Read32(kPushes);
+    MoogleFrame(ctx, moogle, leader, aim, !carries ? circle : g_fast.walks ? 0.01f : 1e6f);
+    if (stays || carries != (Mem::Read32(moogle + kCarries) != 0)) return;
+    if (carries && !g_fast.walks) PutF(kSpeedNow, 0);
+    else if (pushes != Mem::Read32(kPushes)) PutF(kSpeedNow, std::min(was + kStart, carries ? std::min(gap / kAhead, kSprint) : kSprint));      // without the chalice he is on his way to it
+}
+// "Standard": he follows the host the way the original's follows player 1, with the circle's original size to stop by.
+void LeadMoogle(CpuContext* ctx, uint32_t moogle, uint32_t leader) {
+    const std::array<float, 3> ours = {GetF(leader + kAt), GetF(leader + kAt + 4), GetF(leader + kAt + 8)};
+    MoogleFrame(ctx, moogle, leader, g_hostAt.empty() ? ours : g_hostAt[0], GetF(kCircle) / ChaliceCircle());
 }
 } // namespace ShareCode
 
@@ -1445,7 +1507,7 @@ extern "C" void online_moogle_8011b268(CpuContext* ctx) {
     if (!leader || moogle != Moogle()) { func_8011B268(ctx); return; }
     if (MoogleAway()) { KeepAway(ctx, moogle, leader); return; }
     if (g_away == moogle) BackAgain(moogle);
-    if (!FfccOnlineTravelling() || ChaliceFollows()) func_8011B268(ctx); else LeadMoogle(ctx, moogle, leader);
+    if (!FfccOnlineTravelling() || ChaliceFollows()) func_8011B268(ctx); else if (FastMoogle(OptionsNow())) HurryMoogle(ctx, moogle, leader); else LeadMoogle(ctx, moogle, leader);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8011B268, online_moogle_8011b268, "online_moogle_8011b268");
 
@@ -1454,14 +1516,7 @@ extern "C" void online_moogle_8011a94c(CpuContext* ctx) {
     using namespace ShareCode;
     const uint32_t moogle = ctx->gpr[3];
     if (!ChaliceFollows() || !g_moogleTold) {
-        const float speed = GetF(kSpeedNow), x = GetF(kDirection), y = GetF(kDirection + 4), z = GetF(kDirection + 8), length = std::hypot(x, y, z);
         func_8011A94C(ctx);
-        if (OptionsNow().pace == 100 || speed <= 0.1f || length < 0.001f || GetF(kSpeedNow) <= 0) return;      // stands, or has just stopped
-        const auto registers = std::make_unique<CpuContext>(*ctx);
-        ctx->gpr[1] -= 0x100;
-        ctx->fpr[1].d = speed * float(OptionsNow().pace) / 100;
-        Call(ctx, kMoveVec, {moogle, Place(x / length, y / length, z / length), 1, 1, 0, 1});         // the same step again, but longer
-        *ctx = *registers;
         return;
     }
     const auto registers = std::make_unique<CpuContext>(*ctx);

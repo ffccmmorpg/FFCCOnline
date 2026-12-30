@@ -59,7 +59,7 @@ struct Caravan {
     int choosing = 0;               // of those: not in the camp yet
     int loot = 0;                   // in the levels. 0: whoever is first, 1: everybody gets their own (as prizes: kShared is something else)
     bool moogle = true;             // he comes along where one plays alone on a PC
-    int circle = 100, pace = 100;   // the chalice's circle and the moogle's speed, in percent of the original
+    int circle = 100, pace = 100;   // the chalice's circle, in percent of the original; the moogle's speed: 100 is standard, more is fast
     int64_t played = 0;
     bool locked = false;
     bool unsaved = false;           // this PC's copy has no progress in it yet
