@@ -20,7 +20,7 @@ try:
     import numpy as np
 except ImportError:
     sys.exit("This needs numpy. Install it with:  python -m pip install numpy")
-from remaster import astc, crop, disc, figures, match, menus, unity
+from remaster import astc, crop, disc, figures, fonts, match, menus, unity
 
 _LEAVES, _GROUND, _PLANTS = ("tex_stg023map001_plant001_alpha", "tex_stg023map001_ground000", "tex_stg023map000_plant002_alpha")
 _THIRD = 1024 / 6
@@ -112,6 +112,7 @@ AREAS["cathuriges"]["skip"] += ("h_bom1",)
 # Not places: made by their own module, which has learn(), make() and what they are made from.
 AREAS["characters"] = {"title": "Characters, monsters and weapons", "own": figures, "season": "recoloured monsters"}
 AREAS["menus"] = {"title": "Menus", "own": menus, "season": None}
+AREAS["fonts"] = {"title": "Letters", "own": fonts, "season": None}
 LIKE, DETAIL = 0.78, 0.5        # least likeness of the whole picture, and of its fine detail, to count as the same one
 SEASONAL = (LIKE, DETAIL), (0.7, 0.39), (0.9, 0.3)      # the same, for a sheet that the season repainted
 LARGER = 1.3                    # least gain in area that is worth a replacement

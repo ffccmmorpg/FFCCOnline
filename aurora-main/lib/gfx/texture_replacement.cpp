@@ -67,6 +67,8 @@ struct CachedReplacement {
 
 struct ReplacementIndexEntry {
   std::filesystem::path path;
+  // The picture holds places on the palette instead of colours, see apply_palette.
+  bool ramp = false;
 };
 
 using ReplacementIndex = absl::flat_hash_map<RuntimeTextureKey, ReplacementIndexEntry>;
@@ -90,6 +92,7 @@ uint64_t s_replacementCacheBytes = 0;
 constexpr uint64_t kReplacementCacheBudgetBytes = 4294967296; // 4GB, reasonable for modern hardware?
 constexpr uint64_t kReplacementWildcardTextureHash = 0xFFFFFFFFFFFFFFFFull;
 constexpr uint64_t kReplacementWildcardTlutHash = 0xFFFFFFFFFFFFFFFEull;
+constexpr uint64_t kReplacementRampTlutHash = 0xFFFFFFFFFFFFFFFDull;
 
 bool iequals_ascii(std::string_view lhs, std::string_view rhs) noexcept {
   if (lhs.size() != rhs.size()) {
@@ -191,22 +194,32 @@ uint32_t texture_base_level_size(const GXTexObj_& obj) noexcept {
   }
 }
 
+struct Palette {
+  const uint8_t* data = nullptr;
+  size_t size = 0;
+  uint32_t format = 0;
+};
+
+// The palette the texture is drawn with, if the caller knows it. The mirror loses one that is loaded again
+// after others took its slots.
+Palette referenced_palette(const GXTexObj_& obj, const GXTlutObj_* own) noexcept {
+  if (own != nullptr && own->data != nullptr) {
+    return {static_cast<const uint8_t*>(own->data), static_cast<size_t>(own->numEntries) * 2,
+            static_cast<uint32_t>(own->format)};
+  }
+  if (obj.tlut < s_loadedTluts.size() && s_loadedTluts[obj.tlut].valid) {
+    const auto& tlut = s_loadedTluts[obj.tlut];
+    return {tlut.data.data(), tlut.data.size(), tlut.format};
+  }
+  return {};
+}
+
 std::optional<uint64_t> compute_referenced_tlut_hash(const GXTexObj_& obj, const GXTlutObj_* own) noexcept {
   if (!is_palette_format(obj.format())) {
     return std::nullopt;
   }
 
-  // The palette the texture is drawn with, if the caller knows it. The mirror loses one that is loaded again
-  // after others took its slots.
-  const uint8_t* palette = nullptr;
-  size_t paletteSize = 0;
-  if (own != nullptr && own->data != nullptr) {
-    palette = static_cast<const uint8_t*>(own->data);
-    paletteSize = static_cast<size_t>(own->numEntries) * 2;
-  } else if (obj.tlut < s_loadedTluts.size() && s_loadedTluts[obj.tlut].valid) {
-    palette = s_loadedTluts[obj.tlut].data.data();
-    paletteSize = s_loadedTluts[obj.tlut].data.size();
-  }
+  const auto [palette, paletteSize, paletteFormat] = referenced_palette(obj, own);
   const uint32_t textureSize = texture_base_level_size(obj);
   const auto* textureData = static_cast<const uint8_t*>(obj.data);
   if (palette == nullptr || textureData == nullptr || textureSize == 0) {
@@ -368,6 +381,8 @@ std::optional<RuntimeTextureKey> parse_replacement_filename(std::string_view fil
     const std::string_view tlutPart = parts[index + 1];
     if (tlutPart == "$") {
       tlutHash = kReplacementWildcardTlutHash;
+    } else if (tlutPart == "ramp") {
+      tlutHash = kReplacementRampTlutHash;
     } else {
       const auto parsedTlutHash = parse_hex(tlutPart);
       if (!parsedTlutHash.has_value()) {
@@ -577,12 +592,13 @@ void build_index() noexcept {
       continue;
     }
 
+    const ReplacementIndexEntry entry{path, parsed->hasTlut && parsed->tlutHash == kReplacementRampTlutHash};
     const auto relative = path.lexically_relative(s_replacementRoot);
     auto part = relative.begin();
     if (std::distance(relative.begin(), relative.end()) > 2 && iequals_ascii(fs_path_to_string(*part), kVariantsFolder)) {
-      s_variants[fs_path_to_string(*++part)].try_emplace(*parsed, path);
+      s_variants[fs_path_to_string(*++part)].try_emplace(*parsed, entry);
     } else {
-      s_replacementIndex.try_emplace(*parsed, path);
+      s_replacementIndex.try_emplace(*parsed, entry);
     }
   }
 
@@ -605,6 +621,10 @@ const ReplacementIndexEntry* find_in(const ReplacementIndex& index, const Runtim
   if (key.hasTlut) {
     RuntimeTextureKey tlutWildcardKey = key;
     tlutWildcardKey.tlutHash = kReplacementWildcardTlutHash;
+    if (const auto it = index.find(tlutWildcardKey); it != index.end()) {
+      return &it->second;
+    }
+    tlutWildcardKey.tlutHash = kReplacementRampTlutHash;
     if (const auto it = index.find(tlutWildcardKey); it != index.end()) {
       return &it->second;
     }
@@ -638,8 +658,41 @@ const gfx::TextureHandle* find_cached_replacement(const RuntimeTextureKey& key) 
   return &cached->second.handle;
 }
 
-gfx::TextureHandle load_replacement_texture(const RuntimeTextureKey& key, const ReplacementIndexEntry& entry) noexcept {
-  const auto replacement = load_replacement(entry);
+// Letters are drawn in many colours, all of them palettes that go evenly from clear over the outline to the ink. Their
+// replacement has one picture for all: its red is the place on the palette, 0 the first colour and 255 the last.
+bool apply_palette(ConvertedTexture& picture, const GXTexObj_& obj, const Palette& palette) noexcept {
+  const size_t count = obj.format() == GX_TF_C4 ? 16 : 256;
+  if (picture.format != wgpu::TextureFormat::RGBA8Unorm || !is_palette_format(obj.format()) ||
+      obj.format() == GX_TF_C14X2 || palette.format != GX_TL_IA8 || palette.data == nullptr || palette.size < count * 2) {
+    return false;
+  }
+  std::array<std::array<uint8_t, 4>, 256> colours{};
+  for (size_t i = 0; i < colours.size(); ++i) {
+    const size_t place = i * (count - 1);
+    const size_t at = place / 255;
+    const size_t next = std::min(at + 1, count - 1);
+    const size_t share = place % 255;
+    const auto mix = [&](size_t byte) {
+      return static_cast<uint8_t>(
+          (palette.data[at * 2 + byte] * (255 - share) + palette.data[next * 2 + byte] * share + 127) / 255);
+    };
+    const uint8_t intensity = mix(1);
+    colours[i] = {intensity, intensity, intensity, mix(0)};
+  }
+  uint8_t* data = picture.data.data();
+  for (size_t i = 0; i + 4 <= picture.data.size(); i += 4) {
+    std::memcpy(data + i, colours[data[i]].data(), 4);
+  }
+  return true;
+}
+
+gfx::TextureHandle load_replacement_texture(const RuntimeTextureKey& key, const ReplacementIndexEntry& entry,
+                                            const GXTexObj_& obj, const GXTlutObj_* tlut) noexcept {
+  auto replacement = load_replacement(entry);
+  if (replacement.has_value() && entry.ramp && !apply_palette(*replacement, obj, referenced_palette(obj, tlut))) {
+    Log.warn("texture_replacement: {} does not fit the palette", fs_path_to_string(entry.path));
+    replacement.reset();
+  }
   if (!replacement.has_value()) {
     s_failedKeys.insert(key);
     return {};
@@ -833,7 +886,7 @@ std::optional<TextureHandle> find_replacement(const GXTexObj_& obj, const GXTlut
     return std::nullopt;
   }
 
-  auto handle = load_replacement_texture(key, *path);
+  auto handle = load_replacement_texture(key, *path, obj, tlut);
   if (!handle) {
     return std::nullopt;
   }

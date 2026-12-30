@@ -152,7 +152,7 @@ finished picture. F10 > Graphics > "VSync" (`vsync` under `[video]`) turns it of
 ### Sharper textures (optional)
 
 Owners of the Android version of the remaster can have its textures in the port: scenery of levels and towns, characters, monsters and
-weapons, and the pictures of the menus. River Belle Path and the characters gain the most; for much other scenery the remaster
+weapons, the pictures of the menus, and the letters of all text. River Belle Path and the characters gain the most; for much other scenery the remaster
 kept the original size, and those textures are left alone. A pack is made on your own PC from your own files (Python with
 numpy):
 
@@ -160,12 +160,15 @@ numpy):
 python scripts/ffcc/remaster_textures.py <the remaster's .obb> <disc folder> <folder with Config.toml>
 ```
 
-The whole pack takes about 1.2 GB. `--area river-belle` (repeatable) limits it to some parts; `characters` and `menus` are parts too.
+The whole pack takes about 1.2 GB. `--area river-belle` (repeatable) limits it to some parts; `characters`, `menus` and `fonts` are parts too.
 
 Where each texture is in the remaster is known already: `scripts/ffcc/remaster/known` lists names and positions, nothing of the
 pictures. It fits one version of the remaster and of the disc; with another one the tool stops and says what differs, so that
 it can be reported. After a change to the areas or the search, `--learn` makes the lists again (several minutes for all
 levels); the setup cannot be built with outdated ones.
+
+The letters are drawn afresh from the remaster's two typefaces, at the size and place of the disc's, and keep the colours the
+game gives them. Accented letters and a few signs are not in those typefaces; they stay the disc's own.
 
 Eight levels also get the remaster's repainted look, such as an autumn River Belle Path or a snowed-in Veo Lu Sluice, for
 when the caravan returns in a later year. The game chooses by itself: a level looks normal until its myrrh has grown back
