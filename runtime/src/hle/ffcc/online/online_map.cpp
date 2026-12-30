@@ -4,6 +4,7 @@
 
 #include "../ffcc_rate.h"
 #include "online_draw.h"
+#include "online_ghosts.h"
 #include "online_json.h"
 #include "online_people.h"
 #include "online_prizes.h"
@@ -34,7 +35,7 @@ namespace MapCode {
 using Mem = ::Memory;
 
 // PAL addresses: FFCC-Decomp, config/GCCP01/symbols.txt; CGame::CGameWork in include/ffcc/game.h.
-constexpr uint32_t kWork = 0x8021EEC0u + 8, kShown = 0x80299F60u + 0x12A0, kAt = 0x15C;
+constexpr uint32_t kWork = 0x8021EEC0u + 8, kShown = 0x80299F60u + 0x12A0, kAt = 0x15C, kTurn = 0x1A8;
 // What a caravan shares: the year, the stages' states, the chalice's element, story flags and numbers.
 struct Part { uint32_t at, size; };
 constexpr Part kStory[] = {{0x08, 4}, {0x28, 0x78}, {0x10B4, 4}, {0x10B8, 0x314}};
@@ -61,6 +62,9 @@ int g_heldAt = 0;                                       // since then our own sc
 std::string g_held;                                     // for this scene
 bool g_asked = false;                                   // the hooks have asked for the next scene
 float g_x = 0, g_z = 0;
+std::optional<Cart> g_cart;                           // ours, for the others
+uint32_t g_cartObject = 0;
+bool g_open = false;                                  // the map without a menu over it
 std::deque<Hop> g_hops;
 Driver g_driver;
 std::vector<int64_t> g_carried;
@@ -157,6 +161,7 @@ void World(const Scene& around) {
     const bool ship = Mem::Read32(ScriptGlobal(kShip)) != 0;
     const uint32_t cart = ScriptObject("Basha", ship ? 1 : 0);
     g_ride = false;
+    g_cartObject = cart;
     if (!cart) return;
     const bool map = Mem::Read32(ScriptVar(cart, 38)) != 0;
     const float x = GetF(cart + kAt), z = GetF(cart + kAt + 8);
@@ -167,7 +172,10 @@ void World(const Scene& around) {
     const uint32_t rounds = Mem::Read32(ScriptVar(cart, 6));
     if (std::exchange(g_rounds, rounds) != rounds) g_roundAt = g_now;
     const bool idle = map && !moves && g_still > 3 && Mem::Read32(ScriptVar(cart, 36)) == 0 && g_now - g_roundAt < 3;
+    g_open = map && Mem::Read32(ScriptVar(cart, 36)) == 0;
     const int node = int(Mem::Read32(ScriptGlobal(kNode))), before = int(Mem::Read32(ScriptGlobal(kBefore)));
+
+    if (map) g_cart = Cart{x, GetF(cart + kAt + 4), z, std::remainder(GetF(cart + kTurn), 6.2831853f), ship, idle ? node : g_cart && !moves && g_cart->stop == node ? node : -1};
 
     if (!Riding()) {
         g_hops.clear(); g_driver = Driver(); g_lost = 0;
@@ -256,6 +264,7 @@ void MapFrame(CpuContext* ctx, const Scene& around, const std::string& area, boo
         g_asked = false; g_heldAt = 0;
         g_wasIdle = g_ride = g_company = false; g_seenBy = g_storySaid = 0; g_toldAt = -1000;
         g_host.clear(); g_hostName.clear(); g_journey.clear();
+        g_cart.reset(); g_cartObject = 0; g_open = false;
     }
     Hold();
     if (around.area != area) return;
@@ -269,6 +278,7 @@ void MapFrame(CpuContext* ctx, const Scene& around, const std::string& area, boo
         for (const Told& t : TakeTold()) if ((*t.what)["a"].Text() == g_area) MapHear(ctx, t);
         World(around);
         *ctx = registers;
+        GhostsFrame(ctx, g_cartObject, g_open);
     }
     TellStory(around);
     static bool prizes = false;
@@ -367,8 +377,11 @@ bool MapStray() {
 float MapFade() { using namespace MapCode; return g_fadeAt ? std::clamp(float(g_now - g_fadeAt) / 40.0f, 0.0f, 1.0f) : 0.0f; }
 bool IsHost(const std::string& id) { return !id.empty() && MapCode::g_crown == id; }
 
+std::optional<Cart> MapCart() { return MapCode::g_cart; }
+
 void MapDraw(CpuContext* ctx) {
     using namespace MapCode;
+    if (g_world) GhostsDraw(ctx);
     if (g_crown.empty() || g_area.empty()) return;
     if (g_world) {
         if (!g_ride && g_host != g_me) return;

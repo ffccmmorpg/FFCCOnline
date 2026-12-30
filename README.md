@@ -23,6 +23,8 @@ the screen, where the original needed a Game Boy Advance for everybody.
 - **Towns are shared.** You meet the players of other caravans there, with their names, up to 16 characters at a time.
 - **Ghosts in levels.** Other caravans in the same level appear see-through. You see them play, but nobody gets in anybody's way.
 - **Your caravan stays together.** Fights, bosses, loot, puzzles, conversations and the journey across the world map are shared.
+- **See who else is travelling.** The world map shows the other caravans on the road and beside the places they are in, and the
+  preview of a town or level says how many players are there.
 - **Drop in and out.** Join a level halfway, come back after a lost connection, and carry on when the host leaves.
 - **No waiting for the network.** Everybody's own PC moves their characters and decides what hits them.
 - **The caravan is yours.** Every member keeps a copy of its progress, so anybody can open it again. Whoever opens it is the host:
@@ -119,6 +121,8 @@ the controls, **F10** the settings, **Start** or **Y** opens your own menu. More
 **Quality of life**
 - Openings are skipped together, the game waits for everybody after scenes, and joint spells with online friends need no timing.
 - Enemies scale with the whole caravan, and it can choose how prizes are shared.
+- The host can change the caravan's options at any time: the number of players, prizes, shared or individual loot, whether the moogle comes along, how fast he is and how
+  wide the chalice's circle reaches. He keeps to the middle of the group.
 - Characters are made on the game's own screen, with typing on the keyboard, and button hints follow your controller.
 - Safer saves with daily backups.
 

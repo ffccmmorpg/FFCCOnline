@@ -104,7 +104,7 @@ newer. It sends nothing but the request, and downloads nothing: the button opens
 ## What is stored where
 
 - **Player's PC**, in `UserData/online`: the server list, characters with their items and letters, and a copy of every caravan
-  this player has travelled with (`caravans`): name, crest, password check, the rule for prizes, the number of players, members
+  this player has travelled with (`caravans`): name, crest, password check, options, members
   and the world's progress. Characters can join any caravan on any server.
 - **Server:** no caravans on disk. With the admin's page it keeps the log (names, IP addresses and what happened), the statistics, the bans and a
   hash of the password; without it, nothing. It holds a caravan in memory while somebody is with it, and ten minutes longer.
@@ -137,12 +137,15 @@ where its characters are and what they do, and hears about everyone else in the 
   filled with monsters; `members` passes that on, so that whoever comes later places the same ones. In camp `w` lists
   the other players on that PC (name, tribe, gender, look) and `b` says which of them (1 to 3) is still choosing a character;
   `members` passes both on, so that everybody has a row of their own.
+- On the world map `at` also has `m`: where the caravan stands, in which direction, whether on the ship, and its stop. Whoever is
+  on the map hears `map`: the other caravans (`c`, the 24 nearest) with that place or the scene they are in, and how many play in
+  each town and level (`h`).
 - `tell`: something that happened (a hit, a fallen monster, helping a friend up), passed on as `told` to the travellers of the
   same caravan in the same area. Strangers see each other but never affect each other.
   At most 16 characters see each other in one place; when more come, they are split into groups. The members of a caravan
   always end up in the same group.
 
-A caravan is for four players at a time, or for two or three if whoever creates it says so (`limit` in the copy). Everybody
+A caravan is for four players at a time, or for two or three if its host says so (`limit` in the copy). Everybody
 counts: each player on a PC, somebody who is still choosing a character, and for 45 seconds a traveller whose connection
 ended without leaving through the menu. The list and the camp show it as "3/4 players".
 
@@ -156,7 +159,7 @@ with more health. Their health follows when somebody joins or leaves in the midd
 their number stays as it was when the level was entered.
 
 At the end of a level the caravan chooses its prizes. All PCs show the same ones: up to four artifacts that somebody found, and
-the boss's rewards, which depend on everybody's score. Whoever creates a caravan picks the rule:
+the boss's rewards, which depend on everybody's score. One of the caravan's options is the rule for that:
 
 - **One each** (as in the original): each prize goes to one player. The best score chooses first, then the next, across all
   PCs. Somebody who does nothing for 40 seconds lets the others go first, and a friend who has gone is skipped.
@@ -170,9 +173,19 @@ before the host. When that player leaves or drops out, a friend who is there tak
 story as they are. The host drives the caravan across the world map: the others
 ride along, into towns, dungeons and meetings on the road.
 
+The caravan's **options** are part of its copy: `limit`, `prizes`, `loot`, `moogle` (0: he stays away), `circle` (the size of the chalice's circle)
+and `pace` (the moogle's speed), the last two in percent of the original, 100 to 200. Whoever creates the caravan chooses them, and the
+host can change them later with `rules`, in camp and on the way. Everybody hears of it at once, and their copies follow. The limit
+cannot go below the number of players who are there.
+
+The moogle comes along on every PC where one plays alone, and all of them are the same moogle: the PC whose player touched the chalice
+last leads him. He keeps to the middle of all players on their feet. A PC with several players has no moogle of its own; there
+the chalice is seen moving by itself while he carries it. A caravan that hides him carries the chalice itself, as in the original with several players.
+
 A caravan has one chalice (and one moogle), one set of treasure and one boss: whoever touched a thing last decides where it is,
 and what is opened, unlocked, broken or cast is told to the others. The host keeps the list of what lies on the ground: somebody
-who arrives later sees it too, and when two players pick up the same thing, only the first keeps it. Leaving an area takes everybody along; whoever leads the way
+who arrives later sees it too, and when two players pick up the same thing, only the first keeps it. With `loot` set to 1 ("One each") every
+PC keeps its own copy of what monsters and chests drop, and players on one PC share that. What a player puts down is always a single thing. Leaving an area takes everybody along; whoever leads the way
 answers "World Map or back?".
 
 In camp, "Join Your Friends" goes straight to the area the travellers are in and puts the newcomer beside them. When somebody

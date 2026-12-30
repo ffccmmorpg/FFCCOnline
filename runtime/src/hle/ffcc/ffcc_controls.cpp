@@ -212,7 +212,7 @@ std::string Name(uint32_t port, uint16_t button) {
 
 std::string Hint(const std::string& text, int port) {
     const uint32_t who = port < 0 ? g_last : uint32_t(port) % kPorts;
-    static constexpr std::pair<const char*, uint16_t> words[] = {{"A", PAD_BUTTON_A}, {"B", PAD_BUTTON_B}, {"X", PAD_BUTTON_X}, {"Y", PAD_BUTTON_Y}, {"START", PAD_BUTTON_START}};
+    static constexpr std::pair<const char*, uint16_t> words[] = {{"A", PAD_BUTTON_A}, {"B", PAD_BUTTON_B}, {"X", PAD_BUTTON_X}, {"Y", PAD_BUTTON_Y}, {"Z", PAD_TRIGGER_Z}, {"START", PAD_BUTTON_START}};
     std::string out;
     for (size_t at = 0; at < text.size();) {
         bool found = false;
@@ -240,6 +240,7 @@ void Draw(CpuContext* ctx, bool invite) {
         {"Move", 0, ""}, {"Use the command, confirm", PAD_BUTTON_A, "A"}, {"Pick up, put down, cancel", PAD_BUTTON_B, "B"},
         {"Next command", PAD_TRIGGER_R, "R"}, {"Previous command", PAD_TRIGGER_L, "L"}, {"Menu", PAD_BUTTON_Y, "Y"},
         {"Moogle carries the chalice (alone)", PAD_BUTTON_X, "X"}, {"Menu, skip a scene", PAD_BUTTON_START, "START"},
+        {"Caravan options (menu, map)", PAD_TRIGGER_Z, "Z"},
     };
     std::vector<uint32_t> ports;
     for (uint32_t i = 0; i < kPorts; ++i) if (FfccPadConnected(i)) ports.push_back(i);
@@ -254,10 +255,10 @@ void Draw(CpuContext* ctx, bool invite) {
     }
     float y = 126;
     for (const Row& r : rows) {
-        p.Shade(20, y - 4, 600, 27, 0.35f);
+        p.Shade(20, y - 3, 600, 25, 0.35f);
         p.Line(30, y + 9.5f, r.what, kCream, 0.6f);
         for (size_t i = 0; i < ports.size(); ++i) fit(left + width * (float(i) + 0.5f), y + 9.5f, r.button ? Name(ports[i], r.button) : Moving(ports[i]), kCream);
-        y += 31;
+        y += 28;
     }
     p.Centered(320, 384, "The game's own texts show the buttons of a GameCube controller:", kGrey, 0.55f);
     p.Centered(320, 400, Hint("A: " + std::string("green A   B: red B   Y: Y   X: X   START: Start")), kGrey, 0.55f);

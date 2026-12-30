@@ -211,8 +211,9 @@ their own disc with the steps above.
 Moonbase, a private server without any promise that it stays up. The game never writes to the file. Servers a player adds are kept in `UserData/online/servers.json`.
 
 Caravans are kept in `UserData/online/caravans` on every member's PC, characters in `UserData/online/characters`. A server only
-lists the caravans that are being played and connects their players. A new caravan also has a rule for the prizes after a level:
-"One each", as in the original, or "Shared"; see [the server's guide](../server/README.md).
+lists the caravans that are being played and connects their players. A caravan also has options, such as the rule for the prizes after a level
+or the size of the chalice's circle. Its host changes them in camp (Y), on the world map or with the menu open in a level (Z); see
+[the server's guide](../server/README.md).
 
 Then edit `build-ffcc/UserData/Config.toml` (created on first start, or write it yourself):
 
