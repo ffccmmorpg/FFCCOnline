@@ -2,6 +2,7 @@
 #include "online_monsters.h"
 #include "online_level.h"
 
+#include "../ffcc_rate.h"
 #include "online_draw.h"
 #include "online_json.h"
 #include "online_people.h"
@@ -41,6 +42,7 @@ constexpr Part kStory[] = {{0x08, 4}, {0x28, 0x78}, {0x10B4, 4}, {0x10B8, 0x314}
 constexpr int kCarry[] = {59, 60, 61, 62, 95, 96, 97, 98, 356, 357, 358, 361};
 constexpr int kNode = 61, kBefore = 62, kShip = 2014;
 constexpr uint32_t kEventWords = 0x9A4;
+constexpr uint32_t kNextAsked = 0x8021EEC0u + 0xCB28, kNextScene = 0x8021EEC0u + 0xCB30;      // CGame::m_newGameFlag, m_nextScript
 constexpr int kSettle = 50, kOwnWay = 125;
 
 struct Hop { int64_t serial = 0; int from = 0, pad = 0; };
@@ -55,6 +57,9 @@ bool g_again = false;                                 // the scene we are in is 
 bool g_world = false, g_company = false, g_hadCompany = false, g_met = false, g_ride = false, g_wasIdle = false;
 int g_idleNode = 0, g_still = 0, g_pressing = 0, g_roundAt = -1000;
 uint32_t g_rounds = 0;
+int g_heldAt = 0;                                       // since then our own script waits to leave the map
+std::string g_held;                                     // for this scene
+bool g_asked = false;                                   // the hooks have asked for the next scene
 float g_x = 0, g_z = 0;
 std::deque<Hop> g_hops;
 Driver g_driver;
@@ -122,6 +127,32 @@ void Settle(const Scene& around) {                      // the crown does not ju
     RT_LOG(RT_TAG_OS) << "online: the host is " << g_crownName << (around.host == g_me ? " (this PC)" : "") << std::endl;
 }
 
+void ToHost() {                                         // opens the map again where they are
+    std::vector<int64_t> carried;
+    for (const int i : kCarry) carried.push_back(i == 59 ? 9 : i == 60 ? 1 : i == kNode ? g_driver.node : i == kBefore ? g_driver.before : int64_t(Mem::Read32(ScriptGlobal(i))));
+    Go("world", carried, 30);
+}
+
+// Only the host meets somebody on the road, or leads into a place. The scripts of those who ride along look for the story's
+// meetings as well, and may find another one: they ask for its scene, and wait here for where the host goes.
+void Hold() {
+    if (!g_world || g_asked) return;
+    if (Riding() && Mem::Read32(kNextAsked)) {
+        std::string next;
+        for (uint32_t i = 0; i < 15; ++i) { const char c = char(Mem::Read8(kNextScene + i)); if (!c) break; next += c; }
+        if (OwnScene(next)) return;
+        Mem::Write32(kNextAsked, 0);
+        g_held = next; g_heldAt = g_now;
+        Note("our own way to " + next + " waits for the host");
+    }
+    if (!g_heldAt || g_goAt) return;
+    if (!Riding()) {                                    // nobody to wait for any more
+        g_heldAt = 0;
+        PutString(kNextScene, g_held, 16);
+        Mem::Write32(kNextAsked, 1);
+    } else if (g_now - g_heldAt > 8 * kGameRate && g_driver.known) { g_heldAt = 0; Note("the host goes nowhere"); ToHost(); }
+}
+
 void World(const Scene& around) {
     const bool ship = Mem::Read32(ScriptGlobal(kShip)) != 0;
     const uint32_t cart = ScriptObject("Basha", ship ? 1 : 0);
@@ -176,9 +207,7 @@ void World(const Scene& around) {
     if (++g_lost < 40) return;
     g_lost = 0;
     Note("catches up from " + std::to_string(node) + " to " + std::to_string(g_driver.node));
-    std::vector<int64_t> carried;
-    for (const int i : kCarry) carried.push_back(i == 59 ? 9 : i == 60 ? 1 : i == kNode ? g_driver.node : i == kBefore ? g_driver.before : int64_t(Mem::Read32(ScriptGlobal(i))));
-    Go("world", carried, 30);
+    ToHost();
 }
 
 } // namespace MapCode
@@ -224,9 +253,11 @@ void MapFrame(CpuContext* ctx, const Scene& around, const std::string& area, boo
         g_again = false;
         g_area = area; g_world = world; g_entered = g_now;
         g_hops.clear(); g_driver = Driver(); g_lost = g_goAt = g_pressing = g_fadeAt = 0; g_still = 0;
+        g_asked = false; g_heldAt = 0;
         g_wasIdle = g_ride = g_company = false; g_seenBy = g_storySaid = 0; g_toldAt = -1000;
         g_host.clear(); g_hostName.clear(); g_journey.clear();
     }
+    Hold();
     if (around.area != area) return;
     g_me = around.me; g_host = around.host; g_hostName = around.hostName;
     const bool company = around.friends > 1;
@@ -258,6 +289,8 @@ bool TakeTravel(std::string& scene) {
     RT_LOG(RT_TAG_OS) << "online: going to " << scene << " with the caravan" << std::endl;
     return true;
 }
+
+void MapAsked() { MapCode::g_asked = true; }
 
 void MapLeaving(const std::string& next) {
     using namespace MapCode;

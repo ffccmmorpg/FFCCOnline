@@ -170,6 +170,7 @@ void Load(std::string scene) {
     if (scene == "world" && SceneName() == scene) { scene = "ffcc_2"; g_detour = Detour::Out; }       // the map does not survive being loaded over itself: by way of a small scene, in the dark
     PutString(kGame + 0xCB30, scene, 16);
     ::Memory::Write32(kGame + 0xCB28, 1);
+    MapAsked();
 }
 
 void Travel(const std::string& scene) {
