@@ -7,6 +7,7 @@
 #include "online_monsters.h"
 #include "online_map.h"
 #include "online_people.h"
+#include "online_scale.h"
 #include "online_talk.h"
 
 #include "abi_bridge.h"
@@ -868,6 +869,48 @@ void Search(CpuContext* ctx) {
     }
 }
 
+// The myrrh tree. The game has one player put the cage down, and the others stand by. Here everybody is their PC's first
+// player and would do it. The host does: elsewhere our player stands by (the scripts' variable 595 says who does not), and
+// the cage is in the host's hands until their PC says where it stands.
+constexpr uint32_t kHangs = 0x9A, kHangsOn = 0x18C, kModel = 0xF8;       // CGObject: bit 1 attached, bit 0x10 falls
+bool g_cageOurs = false;
+std::vector<Json> g_cageAt;             // where a friend put it down: place and turn
+uint32_t Cage() { return ScriptObject("StageClearXtalCage", 0); }
+uint32_t CageHolder(uint32_t cage) { return cage && Mem::Read8(cage + kHangs) & 1 ? Mem::Read32(cage + kHangsOn) : 0; }
+void HandCage(CpuContext* ctx, uint32_t cage, uint32_t holder) {
+    PutString(Scratch() + 0x5310, "l_item", 8);
+    for (const uint32_t at : {kTurnAt, kTurnGoal}) PutF(cage + at, GetF(holder + kTurnAt));
+    Call(ctx, 0x8007D568, {cage, holder, Scratch() + 0x5310, Place(0, 0, 0)});       // CGObject::Attach
+}
+void CageFrame(CpuContext* ctx, const Scene& around) {
+    const uint32_t cage = Cage(), holder = CageHolder(cage);
+    if (!cage) return;
+    if (!holder && std::exchange(g_cageOurs, false)) {
+        g_out.Set("cd", Row({Hundred(GetF(cage + kAt)), Hundred(GetF(cage + kAt + 4)), Hundred(GetF(cage + kAt + 8)), Hundred(GetF(cage + kTurnAt))}));
+        g_any = true;
+    }
+    const int ours = PlayerNumber(holder);
+    if (holder && ours < 0 && g_cageAt.size() == 4) {
+        Mem::Write8(cage + kHangs, Mem::Read8(cage + kHangs) & ~0x11);
+        Mem::Write32(cage + kHangsOn, Player(0));       // the myrrh mirrors who carried it, long after: not a stand-in, they go
+        PutAt(cage, float(g_cageAt[0].Int()) / 100, float(g_cageAt[1].Int()) / 100, float(g_cageAt[2].Int()) / 100);
+        for (const uint32_t at : {kTurnAt, kTurnGoal}) PutF(cage + at, float(g_cageAt[3].Int()) / 100);
+        g_cageAt.clear();
+        Note("the cage is down");
+        return;
+    }
+    if (ours < 0) return;
+    // Asked anew each time: whoever is there first counts as the host until the real one has loaded, too.
+    if ((g_cageOurs = around.host == g_me)) { Mem::Write32(Global(595), uint32_t(ours)); return; }
+    const uint32_t friendly = Stand(around.host + "/0");
+    if (!friendly || !Mem::Read32(friendly + kModel)) return;        // not here yet
+    HandCage(ctx, cage, friendly);
+    int place = LocalPlayers() + (Mem::Read8(kOnePlayer) ? 1 : 0);          // the second place is the moogle's
+    for (const Traveller& t : around.others) place += t.caravan == around.caravan && t.id != around.host && t.id < g_me;
+    Mem::Write32(Global(595), uint32_t(std::min(place, 3)));
+    RT_LOG(RT_TAG_OS) << "online: the host carries the myrrh cage, we stand by at " << std::min(place, 3) << std::endl;
+}
+
 } // namespace ShareCode
 
 void ShareState(uint32_t object, int state) {
@@ -903,7 +946,23 @@ uint32_t ScriptObject(const char* className, int number) {
     return found;
 }
 
+void ShareLetGo(CpuContext* ctx, uint32_t stand) {
+    using namespace ShareCode;
+    if (const uint32_t cage = Cage(), me = Player(0); me && Mem::Read32(me + kModel) && stand && CageHolder(cage) == stand) HandCage(ctx, cage, me);
+}
+
 float ShareFade() { using namespace ShareCode; return std::clamp(float(g_now - g_left) / 45.0f, 0.0f, 1.0f) * (g_left > 0 ? 1.0f : 0.0f); }
+
+void ShareDark(CpuContext* ctx, bool below) {
+    static bool done = false;
+    const float dark = ShareFade();
+    if (dark <= 0) { done = false; return; }
+    if (std::exchange(done, below)) return;
+    const auto registers = std::make_unique<CpuContext>(*ctx);      // the game's own drawing goes on after this
+    ctx->gpr[1] -= 0x100;
+    Painter(ctx).Shade(0, 0, 640, 448, dark);
+    *ctx = *registers;
+}
 
 void ShareHear(CpuContext* ctx, const Told& told, const Scene& around) {
     using namespace ShareCode;
@@ -912,6 +971,7 @@ void ShareHear(CpuContext* ctx, const Told& told, const Scene& around) {
     for (const Json& row : m["h"].Items()) HearHeavy(ctx, told.from, row.Items());
     for (const Json& row : m["n"].Items()) NewItem(ctx, row.Items());
     if (told.from == around.host && !m["c"].Items().empty()) HearContents(ctx, m["c"]);
+    if (const auto& at = m["cd"].Items(); at.size() == 4) g_cageAt = at;
     for (const Json& key : m["b"].Items()) {
         const std::string name = key.Text();
         Note("told of " + name + " by " + told.from);
@@ -956,6 +1016,7 @@ void ShareFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     if (!g_shared) { g_shared = true; g_entered = g_now; }
     if (!g_leader.empty() && !g_answered && std::none_of(around.others.begin(), around.others.end(), [](const Traveller& t) { return t.id == g_leader; })) { g_leader.clear(); g_left = -1000; }
     HeavyFrame(ctx, around);
+    CageFrame(ctx, around);
     LootFrame(around);
     const bool aimed = g_aimed;
     AimFrame(around);
@@ -1096,6 +1157,7 @@ void ShareTest(CpuContext* ctx) {
         if (what == "global") { int index = 0; in >> index >> n; RT_LOG(RT_TAG_OS) << "test:   global " << index << " was " << int32_t(Mem::Read32(Global(index))) << std::endl; if (n >= 0) Mem::Write32(Global(index), uint32_t(n)); }
         if (what == "asked") { RT_LOG(RT_TAG_OS) << "test:   questions" << [] { std::string s; for (int i = 149; i < 176; ++i) s += " " + std::to_string(Mem::Read16(kGameAt + 8 + 0x11CC + uint32_t(i) * 2)); return s; }() << std::endl; }
         if (what == "call") { std::string name, script; in >> name >> script >> n; const int c = ClassNumber(name.c_str()); std::vector<uint32_t> all; EveryObject([&](uint32_t o) { if (int16_t(Mem::Read16(o + kClass)) == c) all.push_back(o); }); for (const uint32_t o : all) Script(ctx, o, script + name, {uint32_t(n)}); }
+        if (what == "flags") { RT_LOG(RT_TAG_OS) << "test:   story flags" << [] { std::string s; for (int i = 0; i < 512; ++i) if (Mem::Read8(kGameAt + 8 + 0x10CC + uint32_t(i / 8)) >> (i % 8) & 1) s += " " + std::to_string(i); return s; }() << std::endl; }
         if (what == "work") { int index = 0; in >> index >> n; Mem::Write16(kGameAt + 8 + 0x11CC + uint32_t(index & 255) * 2, uint16_t(n)); }       // the story's own numbers
         if (what == "to" && in >> n) EveryObject([&](uint32_t o) {        // 12000: key 0; 26000: lock 0
             if (IsThing(o) && Kind(o) * 1000 + (Kind(o) == kLockKind ? int(Mem::Read32(Var(o, 1))) : Number(o)) == n) { bring(GetF(o + kAt) + 7, GetF(o + kAt + 4) + 1, GetF(o + kAt + 8) - 9); PutAt(p, GetF(o + kAt) + 7, GetF(o + kAt + 4) + 1, GetF(o + kAt + 8)); PutF(p + kTurnGoal, -1.57f); PutF(p + kTurnAt, -1.57f); }
@@ -1111,6 +1173,8 @@ void ShareTest(CpuContext* ctx) {
             for (uint32_t i = 0; i < 64; ++i) if (const uint32_t o = Mem::Read32(kMonsters + i * 4); Valid(o) && Alive(o) && Mem::Read16(Mem::Read32(o + kWorkOf) + 0x1C)) line << ' ' << i << '=' << Mem::Read16(Mem::Read32(o + kWorkOf) + 0x1C) << '/' << Mem::Read16(Mem::Read32(o + kWorkOf) + 0x1A);
             RT_LOG(RT_TAG_OS) << "test:   dead " << line.str() << std::endl;
         }
+        if (what == "hush") Call(ctx, 0x800C6CBC, {0x802F26D4u});             // no music
+        if (what == "sound" && in >> n) Call(ctx, 0x800C63B8, {0x802F26D4u, uint32_t(n), 64, 127, 0});       // one of the game's sounds
         if (what == "revive") Call(ctx, 0x80069D20, {kFlat, 0xFFFFFFFFu});              // CFlatRuntime2::resetSpawnBit: as the scripts do after a level
         if (what == "exit" && in >> n) { if (n >= 0) Leave(n, ""); else EveryObject([&](uint32_t o) { if (int16_t(Mem::Read16(o + kClass)) == ClassNumber("MapJump")) RT_LOG(RT_TAG_OS) << "test:   exit " << int32_t(Mem::Read32(Var(o, 0))) << " at " << GetF(o + kAt) << " " << GetF(o + kAt + 8) << std::endl; }); }
         if (what == "by") {                     // by <class> <gap>: in front of somebody, looking at them
@@ -1243,6 +1307,7 @@ void ShareGone() {
     g_out = Json(); g_any = g_aimed = g_toldExit = g_moogleTold = false;
     g_exitClass = -2; g_left = -1000;
     g_leader.clear(); g_answered = false;
+    g_cageOurs = false; g_cageAt.clear();
 }
 
 } // namespace FfccOnline

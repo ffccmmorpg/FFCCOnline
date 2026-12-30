@@ -8,7 +8,7 @@ struct CpuContext;
 namespace FfccOnline {
 
 void MapFrame(CpuContext* ctx, const Scene& around, const std::string& area, bool world);     // every frame, in every scene
-void MapHear(CpuContext* ctx, const Told& told, const Scene& around);
+void MapHear(CpuContext* ctx, const Told& told);
 void MapLeaving(const std::string& next);                 // this PC loads another scene
 void MapTest(int node);                                   // for tests: to this place on the map
 void MapAway(const std::string& scene);                                          // nowhere others can see

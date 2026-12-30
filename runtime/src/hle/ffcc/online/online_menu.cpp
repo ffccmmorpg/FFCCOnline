@@ -390,14 +390,16 @@ void InputNewCharacter(uint16_t p) { g.making |= p; }          // the game's own
 // Only the host sets out. Once friends are on the way, everybody else joins them, wherever they are; a host who is in camp
 // while friends travel has both ways.
 struct Ways { bool join = false, setOut = false; };
+} // namespace
 bool Mine(const Member& m) {
     const Character& me = g_journey.who;
     return m.online && m.name == me.name && m.tribe == me.tribe && m.gender == me.gender && m.look == me.look && m.trade == me.trade;
 }
+namespace {
 Ways CampWays(const View& v) {
     const auto me = std::find_if(v.members.begin(), v.members.end(), Mine);
     const bool host = me != v.members.end() && me->head;
-    return {host ? !v.caravan.where.empty() : v.caravan.party > 0, host};
+    return {host ? !v.caravan.where.empty() || v.caravan.opening : v.caravan.party > 0, host};
 }
 
 void Depart();
@@ -422,7 +424,7 @@ void Depart() {
         g_journey.caravan.prizes = r.mine.prizes;
         g_journey.progress = r.data;
         const auto go = [](bool opening) { g_journey.opening = opening; g.choice = Choice::SetOut; g.sound = 11; };
-        if (!r.data.empty() || g_journey.join) { go(false); return; }
+        if (!r.data.empty() || g_journey.join) { go(r.data.empty() && g_journey.caravan.opening); return; }
         Ask("This caravan has no saved progress yet and starts from the beginning. Watch the opening?", [go] { go(true); });
         g.dialog.no = [go] { go(false); };
         g.dialog.choice = 0;

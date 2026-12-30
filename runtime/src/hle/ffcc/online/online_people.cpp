@@ -1,6 +1,8 @@
 #include "../ffcc_rate.h"
 #include "../ffcc_smooth.h"
 #include "online_people.h"
+
+#include "../ffcc_wide.h"
 #include "../ffcc_menus.h"
 #include "online_map.h"
 #include "online_talk.h"
@@ -275,7 +277,9 @@ void Pose(CpuContext* ctx, Person& p, const Actor& a, const Lens& lens, uint32_t
 
     p.headWasX = p.headX; p.headWasY = p.headY; p.wasVisible = p.visible; p.posedAt = FfccSmooth::Tick();
     float x = 0, y = 0, depth = 1e6f;
-    p.visible = Project(lens, a.x, a.y + 10, a.z, x, y, depth) && x > -120 && x < 760 && y > -140 && y < 620 && depth < 1500;
+    p.visible = Project(lens, a.x, a.y + 10, a.z, x, y, depth) && depth < 1500;
+    const float size = 30 * 320 * std::abs(lens.proj[0]) / depth;       // close to the camera they reach far into the picture
+    p.visible = p.visible && std::abs(x - 320) < 320 * FfccWide::Factor() + size && std::abs(y - 224) < 224 + 2 * size;
     if (!Project(lens, a.x, a.y + 28 * a.scale, a.z, p.headX, p.headY, p.headDepth)) p.visible = false;
     p.alpha += std::clamp((ghost ? 0.5f : 1.0f) - p.alpha, -0.05f, 0.05f);
     Call(ctx, kCalcMatrix, {model});
@@ -422,8 +426,8 @@ static void MakeRoom(Person& p, Actor& a, std::vector<std::pair<float, float>>& 
     a.x += sideX * p.side; a.z += sideZ * p.side;
 }
 
-// Everybody also arrives on the same spot. The game has four places next to each other there, one for each of its own
-// players; we walk ours apart in the first seconds instead. One of two always stays where they are.
+// Whoever still arrives on a friend's spot (Places in online_scale.cpp gives most a place of their own) walks away from it in the
+// first seconds. One of two always stays where they are.
 static void Spread(const Scene& around, const std::vector<Actor>& mine) {
     static bool scene = true;
     static int since = 0;
@@ -448,9 +452,9 @@ static void Spread(const Scene& around, const std::vector<Actor>& mine) {
 }
 
 extern uint32_t g_poseBlocks;
-void PeopleFrame(CpuContext* ctx, bool travelling) {
+void PeopleFrame(CpuContext* ctx, bool out) {
     ++g_time;
-    const std::string scene = travelling ? SceneName() : std::string();
+    const std::string scene = out ? SceneName() : std::string();
     static std::string before;                                         // the last level has no prizes; the story's ending follows it
     if (std::exchange(before, scene) != scene && scene == "ff44_2") Tell(Json().Set("a", g_area).Set("L", "done"));
     // Not on the world map, and not in scenes that only tell a story.
@@ -566,9 +570,9 @@ void PeopleNames(CpuContext* ctx) {
 
 using namespace FfccOnline;
 
-bool FfccOnlineTravelling();
+bool FfccOnlineOut();
 
-extern "C" void online_chara_80079938(CpuContext* ctx) { PeopleFrame(ctx, FfccOnlineTravelling()); func_80079938(ctx); }
+extern "C" void online_chara_80079938(CpuContext* ctx) { PeopleFrame(ctx, FfccOnlineOut()); func_80079938(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x80079938, online_chara_80079938, "online_chara_80079938");
 
 // Both throw every model away: ours have to go first.
