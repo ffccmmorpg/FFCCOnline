@@ -43,7 +43,9 @@ constexpr uint32_t kTakenMask = 8, kMissingMask = 9, kItemsAt = 0xA, kPeople = 0
 constexpr uint32_t kReady = 0xB, kTurn = 0xE, kFinish = 0x18, kDelay = 0x1A, kPhase = 0x1C, kPointer = 0x26;               // BonusMenuState
 constexpr uint32_t kPads = 0x80244140u + 4, kPadSize = 0x54, kDown = 4, kRepeat = 0x10;
 constexpr int kNoWindow = 3, kChoosing = 4, kCheckMark = 0x23, kPrizes = 8;
-constexpr int kPatience = 40 * 25, kGoneAfter = 10 * 25, kNoSign = 75 * 25, kNoRing = 45 * 25;       // frames: a turn without a touch; a friend out of reach
+constexpr int kPatience = 40 * 25, kGoneAfter = 10 * 25;           // frames: a turn without a touch; a friend out of reach
+constexpr int kNoRing = 45 * 25;                                   // a friend still has their mail open: the others choose first
+constexpr int kNoSign = 180 * 25, kNoMail = 300 * 25;              // nothing moves at a friend who chooses, or reads: the others may leave
 
 struct Card { int slot = 0, total = 0, artifact = 0, food = 0; std::string name; std::vector<int> found; };
 struct Side {                                    // one PC of the caravan
@@ -194,8 +196,8 @@ const Turn* Next(bool& mine, const Turn** after) {
         if (!here) {
             const auto it = g_friends.find(t.pc);
             if (it == g_friends.end() || it->second.picks.count(t.slot) || !InReach(it->second)) continue;
-            if (!it->second.ring && g_frames > kNoRing) continue;  // their choice never opened
-            left.emplace_back(it->second.late + (it->second.passed ? 100000 : 0), &t);
+            const bool reads = !it->second.ring && g_frames > kNoRing;      // still busy with the mail: the others choose first, but wait with leaving
+            left.emplace_back(it->second.late + (it->second.passed ? 100000 : reads ? 50000 : 0), &t);
         } else left.emplace_back(g_mine.late, &t);
     }
     std::stable_sort(left.begin(), left.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
@@ -257,9 +259,9 @@ void Choose(CpuContext* ctx) {
             Side& their = g_friends[next->pc];
             const std::string sign = next->pc + std::to_string(next->slot) + "," + std::to_string(their.pointer) + "," + std::to_string(their.late);
             if (sign != g_sign) { g_sign = sign; g_signAt = g_frames; }
-            if (g_frames - g_signAt > kNoSign) { their.passed = true; g_sign.clear(); }
+            if (g_frames - g_signAt > (their.ring ? kNoSign : kNoMail)) { their.passed = true; g_sign.clear(); }
             if (through && !their.passed) Mem::Write16(state + kFinish, 0);
-            g_line = next->name + " is choosing";
+            g_line = their.ring ? next->name + " is choosing" : "Waiting for " + next->name;
             if (const int at = g_friends[next->pc].pointer; at >= 0 && started && Short(state + kPointer) != at) Mem::Write16(state + kPointer, uint16_t(at));
         } else if (turn < count) g_line = next->name + ", choose your prize!";
     } else if (inTurn && quiet && turn < count && person) {        // back after a lost line, and the others are through

@@ -208,7 +208,8 @@ void FollowFriends() {
         else if (g_mapSince > 250) { g_following = false; Notice("Your friends are on the world map.", 6); }
         return;
     }
-    g_mapSince = 0;
+    if (now.empty()) return;
+    if (std::exchange(g_mapSince, 0) && !g_followed) g_following = false;      // left the map in another way: with them, or as their host
     if (!g_followed) return;
     if (!TalkJoining() || g_frame - g_followedAt > 2500) { g_following = false; TalkJoin(false); return; }
     if (!where.empty() && where != now && g_followed < 4 && g_frame - g_followedAt > 250) { ++g_followed; g_followedAt = g_frame; Travel(where); }
