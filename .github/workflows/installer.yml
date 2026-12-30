@@ -39,7 +39,7 @@ jobs:
         with:
           python-version: '3.15'
 
-      - name: The game and the server have the tag's version
+      - name: The game has the tag's version and is made for this server
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: python scripts/ffcc/check_release.py $env:GITHUB_REF_NAME

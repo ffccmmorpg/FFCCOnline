@@ -74,21 +74,32 @@ that is running already takes the link over, unless somebody is playing: then it
 
 ## Versions
 
-The game and the server carry the same version (`kVersion` in `online_client.h`, `VERSION` in `caravan_server.py`), the one of the
-release. A server only lets in games of its own version. The server list says "Outdated client" when the server is newer than the
-game and "Outdated server" when it is older, and such a server cannot be entered.
+There are two, both in `online_client.h`:
 
-The server checks this itself, on every connection: the first message has to be `status` with the game's version in `v`. With another
+- `kVersion` is the game's own, and the release's. It goes up with every release and is shown at the title.
+- `kServerVersion` is the version of the servers this game plays on, `VERSION` in `caravan_server.py`. It only goes up when it has to:
+  when the server and the game talk differently, or when games from before could no longer travel together with these. Friends in one
+  caravan may have different games, so that includes what games tell each other through the server.
+
+So a release that only changes the game leaves the servers alone, and everybody can go on playing.
+
+A server only lets in games made for its own version. The server list says "Outdated client" when the server is newer than that and
+"Outdated server" when it is older, and such a server cannot be entered.
+
+The server checks this itself, on every connection: the first message has to be `status` with the game's server version in `v`. With another
 version or none, as in games up to 0.2.2, it names its own version and hangs up. Such a game cannot join, see the caravans or
 stay in one.
 
-**Never update a server before the release it belongs to is published**, or nobody can join. The order is: raise both versions, tag,
-publish the release, then update the server. This says whether it is time:
+**Never give a server a new version before a game for it is published**, or nobody can join. The order is: raise `VERSION`,
+`kServerVersion` and `kVersion`, tag, publish the release, then update the server. This says whether it is time:
 
     python3 scripts/ffcc/check_release.py --deploy
 
-It wants the release to be the latest published one, with the setup in it, and the server's files to be the ones of its tag. The
-workflow does not build a release whose tag is not the version of both.
+It wants the latest published release to have the setup in it and a game for this server, and the server's files to be the ones of its
+tag. The workflow does not build a release whose tag is not the game's version, or whose game is not made for the server beside it.
+
+The game itself asks GitHub for the latest published release when the title appears, and shows "Update Available" there when that one is
+newer. It sends nothing but the request, and downloads nothing: the button opens the release's page in the browser.
 
 ## What is stored where
 
@@ -138,7 +149,7 @@ ended without leaving through the menu. The list and the camp show it as "3/4 pl
 - `hold` (a caravan, with the answer to its password if it has one) keeps a place while a character is chosen, for ten minutes
   at most; without a caravan it gives the place back.
 - `places` asks for so many places for one PC, before one more player there may join in camp or on the world map.
-- `status`, with the game's version in `v`, is the first message of every connection; see "Versions".
+- `status`, with the server version the game is made for in `v`, is the first message of every connection; see "Versions".
 
 Enemies are for everybody who travels with the caravan, four at most, as in the original with that many players: more of them,
 with more health. Their health follows when somebody joins or leaves in the middle of a level, and wounds stay in proportion;

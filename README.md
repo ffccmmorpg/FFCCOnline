@@ -47,7 +47,9 @@ are online. Press **Join** beside one, and the game starts and takes you to it.
 The page has no login and shows no addresses. If you run your own server, it can have
 [the same page](server/README.md#the-page-for-everybody).
 
-A server only lets in games of its own version. If the server list says **Outdated client**, get the newest setup from **Releases**.
+When there is a newer version, the title screen shows **Update Available**. Go up past New Game to reach it; it opens the download page in your browser.
+Most updates leave the servers alone, so you can keep playing with friends who haven't updated. If the server list says
+**Outdated client**, you need the newest setup from **Releases** to play there.
 
 ## Upgraded textures from the mobile version
 

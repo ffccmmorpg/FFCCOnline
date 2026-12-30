@@ -131,10 +131,10 @@ class CaravanServer(Meeting):
         self.assertTrue(cs.newer("0.10.0", "0.9.9"))
         self.assertTrue((await b.ask("join", id=cid, member=who(2, "Rolf")))["joined"])
 
-    def test_the_game_has_the_same_version(self):
+    def test_the_game_is_made_for_this_server(self):
         path = os.path.join(os.path.dirname(os.path.abspath(cs.__file__)), "..", "runtime", "src", "hle", "ffcc", "online", "online_client.h")
         with open(path, encoding="utf-8") as f:
-            self.assertEqual(re.search(r'kVersion = "([^"]+)"', f.read()).group(1), cs.VERSION)
+            self.assertEqual(re.search(r'kServerVersion = "([^"]+)"', f.read()).group(1), cs.VERSION)
 
     async def test_members_bring_their_copies(self):
         a, b = await self.peer(), await self.peer()

@@ -13,7 +13,9 @@
 namespace FfccOnline {
 
 constexpr int kDefaultPort = 27440;
-constexpr const char* kVersion = "0.3.0";    // of this release; a server only lets in games of its own version (VERSION in caravan_server.py)
+constexpr const char* kVersion = "0.3.1";          // of this game: the release and its tag. Goes up with every release
+constexpr const char* kServerVersion = "0.3.0";    // of the servers it plays on (VERSION in caravan_server.py), which let in nobody else. Goes up only when games or
+                                                   // servers from before could no longer play with these; see "Versions" in server/README.md
 
 // ---- the player's files, kept in UserData/online
 struct SavedServer { std::string name, address; bool bundled = false; };

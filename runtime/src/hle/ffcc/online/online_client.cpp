@@ -59,12 +59,12 @@ namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 
 namespace FfccOnline {
-// ---- the version. It is the first thing a server hears; one of another version answers with its own and hangs up.
+// ---- the server version. It is the first thing a server hears; one of another version answers with its own and hangs up.
 static ServerStatus::State Compare(const std::string& theirs) {
-    if (theirs == kVersion) return ServerStatus::Online;
+    if (theirs == kServerVersion) return ServerStatus::Online;
     unsigned a[3] = {}, b[3] = {};
     std::sscanf(theirs.c_str(), "%4u.%4u.%4u", &a[0], &a[1], &a[2]);
-    std::sscanf(kVersion, "%4u.%4u.%4u", &b[0], &b[1], &b[2]);
+    std::sscanf(kServerVersion, "%4u.%4u.%4u", &b[0], &b[1], &b[2]);
     return std::lexicographical_compare(b, b + 3, a, a + 3) ? ServerStatus::OutdatedClient : ServerStatus::OutdatedServer;
 }
 static std::string VersionOf(const Json& status) {
@@ -72,8 +72,9 @@ static std::string VersionOf(const Json& status) {
     return v.find_first_not_of("0123456789.") == std::string::npos ? v : "";
 }
 std::string WhyNot(const ServerStatus& s) {
-    if (s.state == ServerStatus::OutdatedClient) return "Outdated client. This server needs version " + s.version + ", and your game is version " + kVersion + ". Please update the game.";
-    if (s.state == ServerStatus::OutdatedServer) return "Outdated server. " + (s.version.empty() ? "It is older than" : "It runs version " + s.version + ", and") + " your game" + (s.version.empty() ? ", version " : " is version ") + kVersion + ".";
+    const std::string mine = std::string("your game (v") + kVersion + ") is made for servers of version " + kServerVersion + ".";
+    if (s.state == ServerStatus::OutdatedClient) return "Outdated client. This server has version " + s.version + ", and " + mine + " Please update the game.";
+    if (s.state == ServerStatus::OutdatedServer) return "Outdated server. " + (s.version.empty() ? "It is from before version 0.3.0" : "It has version " + s.version) + ", and " + mine;
     return "";
 }
 namespace {
@@ -562,7 +563,7 @@ struct Session {
     bool ComeBack() {
         Result r;
         Json hello;
-        if (!line.Dial(address) || !Ask(Json().Set("op", "status").Set("v", kVersion), hello)) return false;
+        if (!line.Dial(address) || !Ask(Json().Set("op", "status").Set("v", kServerVersion), hello)) return false;
         ServerStatus there;
         there.version = VersionOf(hello);
         there.state = hello["ok"].True() ? Compare(there.version) : ServerStatus::Online;
@@ -744,7 +745,7 @@ void CheckServer(const std::string& address) {
         Json m;
         if (line.Dial(address)) {
             const auto t0 = Clock::now();
-            if (line.Send(Json().Set("op", "status").Set("v", kVersion)) && line.Receive(m, 4000) > 0 && m["ok"].True()) {
+            if (line.Send(Json().Set("op", "status").Set("v", kServerVersion)) && line.Receive(m, 4000) > 0 && m["ok"].True()) {
                 s.delayMs = int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count());
                 s.version = VersionOf(m);
                 s.state = Compare(s.version);
@@ -786,7 +787,7 @@ Pending Connect(const std::string& address) {
         { std::lock_guard g(s.lock); s.view = View(); }
         if (!s.line.Dial(address)) { r.error = "The server cannot be reached."; return; }
         Json status;
-        s.Ask(Json().Set("op", "status").Set("v", kVersion), status);
+        s.Ask(Json().Set("op", "status").Set("v", kServerVersion), status);
         s.build = std::atoi(status["build"].Text().c_str());
         ServerStatus there;
         there.version = VersionOf(status);

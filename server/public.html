@@ -87,8 +87,8 @@ const count = (n, one, many) => n + " " + (n === 1 ? one : many);
 function show() {
   const now = $("now"); now.textContent = "";
   now.append(make("b", count(state.players, "player", "players")), " online in " + count(state.caravans.length, "caravan", "caravans") + " on " + state.name);
-  $("needs").textContent = "Joining needs version " + state.version + " of the game, installed with its setup.";
-  $("nothing").textContent = "Nothing happens? Joining from here needs version " + state.version + ".";
+  $("needs").textContent = "Joining needs the newest version of the game, installed with its setup.";
+  $("nothing").textContent = "Nothing happens? Joining from here needs the newest version of the game.";
   const text = JSON.stringify(state.caravans);
   if (text === shown) return;                     // keeps the keyboard's place in the list
   shown = text;

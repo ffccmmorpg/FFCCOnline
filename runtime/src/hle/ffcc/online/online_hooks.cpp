@@ -18,6 +18,7 @@
 #include "online_share.h"
 #include "online_slots.h"
 #include "online_talk.h"
+#include "online_update.h"
 
 #include "abi_bridge.h"
 #include "hle_stubs.h"
@@ -304,6 +305,51 @@ void DrawLinkNews(CpuContext* ctx) {
     p.Line(320, 160, line, kGold, 0.7f, 0.5f);
 }
 
+// ---- "Update available", above New Game. The title's own menu knows two places (m_cardChannel); in a third one, it lights neither.
+constexpr uint16_t kNowhere = 5;
+bool g_onUpdate = false;
+int g_updateOpened = -1000;      // the browser was sent there
+int g_updateSound = 0;
+bool UpdateFrame(uint16_t down, uint16_t moves) {                // true: the title hears nothing of this press
+    if (!AtTitle()) { g_onUpdate = false; return false; }
+    LookForUpdate();
+    const uint32_t title = ::Memory::Read32(kWorldState);
+    const auto go = [title](uint16_t place) {                    // as CalcTitleMenu does it
+        ::Memory::Write16(title + 0x26, place);
+        ::Memory::Write16(title + 0x24, 0); ::Memory::Write16(title + 0x12, 0); ::Memory::Write8(title + 9, 0);
+    };
+    if (::Memory::Read16(title + 0x10) != 2 || ::Memory::Read16(title + 0x18) || g_linked || NewerGame().empty()) {
+        if (g_onUpdate) go(0);
+        g_onUpdate = false;
+        return false;
+    }
+    const uint16_t place = ::Memory::Read16(title + 0x26);
+    if (!g_onUpdate) {
+        if (!(moves & (place ? kDown : kUp))) return false;
+        g_onUpdate = true; g_updateSound = 1;
+        go(kNowhere);
+    } else if (moves & (kUp | kDown)) {
+        g_onUpdate = false; g_updateSound = 1;
+        go(moves & kUp ? 1 : 0);
+    } else if (down & (kA | kStart) && g_frame - g_updateOpened > 50) {
+        g_updateOpened = g_frame; g_updateSound = 2;
+        OpenDownloads();
+    }
+    if (down | moves) ::Memory::Write16(title + 0x22, 0);        // not idle: the film waits
+    return true;
+}
+void DrawUpdate(CpuContext* ctx) {
+    if (g_updateSound && !FfccSmooth::Drawing()) PlaySound(ctx, std::exchange(g_updateSound, 0));
+    if (!AtTitle() || ::Memory::Read16(::Memory::Read32(kWorldState) + 0x10) != 2) return;
+    const std::string version = NewerGame();
+    if (version.empty()) return;
+    Painter p(ctx);
+    p.Text(-200, -200, " ", kCream, 0.7f);     // see DrawNotice
+    p.Plaque(500, 40, 240, g_onUpdate, "Update Available");
+    p.Line(500, 76, g_frame - g_updateOpened < 125 ? "The download page is open in your browser." : "v" + version, kCream, 0.6f, 0.5f);
+    if (g_onUpdate) p.Hand(352, 46);
+}
+
 void DrawVersion(CpuContext* ctx) {
     if (!AtTitle() && !ModeScreen()) return;
     Painter p(ctx);
@@ -334,6 +380,7 @@ void PadFrame() {
     openingFor = Opening() ? openingFor + 1 : 0;
     if (Opening() && (down & kStart || (test && openingFor == test))) g_skipWanted = true;
 
+    if (UpdateFrame(down, uint16_t(down | repeats))) { SilencePads(); return; }
     if (g_press > 0 && --g_press == 0) { SendToGame(); return; }
     if (g_press > 0) { SilencePads(); return; }
     if (LinkGoes()) return;
@@ -629,6 +676,7 @@ extern "C" void online_draw_8009631c(CpuContext* ctx) {
     DrawLinkNews(ctx);
     SkipDraw(ctx);
     DrawVersion(ctx);
+    DrawUpdate(ctx);
     FfccControls::Draw(ctx, ModeScreen() && !MenuOpen());
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8009631C, online_draw_8009631c, "online_draw_8009631c");

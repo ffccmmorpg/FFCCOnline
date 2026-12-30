@@ -583,7 +583,7 @@ void DrawServers(Painter& p) {
         if (!st.version.empty()) p.Line(388, y + kLower, "v" + st.version, online ? kCream : kGrey, 0.7f, 1);
     }
     Arrows(p, count + 1);
-    p.Line(92, kFirstRow + kRows * kRowH + 4, std::string("Your game: v") + kVersion, kCream, 0.7f);
+    p.Line(92, kFirstRow + kRows * kRowH + 4, std::string("Your game: v") + kVersion + ", for servers v" + kServerVersion, kCream, 0.7f);
     p.Help(g.cursor < count ? (g.servers[size_t(g.cursor)].bundled ? "A: Travel there   B: Back" : "A: Travel there   START: Remove   B: Back") : "A: Type a server's address   B: Back");
 }
 

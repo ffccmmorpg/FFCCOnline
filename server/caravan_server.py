@@ -29,7 +29,7 @@ happened) without waiting for an answer. Everyone in the same scene gets a "seen
 import argparse, asyncio, base64, binascii, hashlib, hmac, ipaddress, json, math, os, re, secrets, sys, time
 
 PROTO = 3                 # games up to 0.2.2 only look at this, and call a server with another number "Other version"
-VERSION = "0.3.0"         # of the release this server belongs to; only games of the same version may join (kVersion in online_client.h)
+VERSION = "0.3.0"         # of the server, not of the game; only games made for it may join (kServerVersion in online_client.h)
 MAX_LINE = 256 * 1024
 MAX_SAVE = 64 * 1024
 MAX_MEMBERS = 64
@@ -498,7 +498,7 @@ class Server:
             raise Refused("Too many wrong passwords. Wait a few minutes.")
 
     def greet(self, client, m):
-        """The first message has to be "status" with the game's own version. Everybody else hears why not, and is disconnected."""
+        """The first message has to be "status" with the server version the game is made for. Everybody else hears why not, and is disconnected."""
         theirs = m.get("v")
         if theirs == VERSION and m["op"] == "status":
             client.welcome = True
