@@ -82,6 +82,21 @@ To pass it on with a server of your own, any of these does:
 - start the **Installer** workflow by hand and fill in the servers there, for that one setup;
 - put a `servers.txt` in the same folder as the setup, for instance in one zip. It wins over the list inside.
 
+### RecompLauncher
+
+[RecompLauncher](https://github.com/elripalda/RecompLauncher) runs no setups. For it, every release has
+`FFCCOnline-<version>-Windows-x64.zip`: the same program, called `FFCCOnline.exe`, with [`recomplauncher.json`](../recomplauncher.json),
+which tells the launcher how to use it. Opened directly, it is the setup with its window, as always.
+
+- `FFCCOnline.exe /prepare [/iso=<image>] [/obb=<file>]` builds the game into `app` in the launcher's data folder (`RECOMPLAUNCHER_DATA`,
+  or else `recompdata` beside the program). The launcher runs it after every new release. `built.txt` there says what the game
+  was made from; when that is still the same, it ends at once. The unpacked disc stays, so the image is needed only once.
+- `FFCCOnline.exe /play` starts that game and ends with it.
+- With the launcher (`RECOMPLAUNCHER=1`) the game does not look for updates, and it registers the `ffcconline://` links itself. They
+  open the game that was played last, should there be several.
+
+`python installer/make_zip.py <setup> <folder>` makes the zip.
+
 Building the setup (no disc needed; the .NET 8 SDK, and Python with numpy):
 
 ```

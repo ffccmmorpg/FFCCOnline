@@ -1,0 +1,51 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "FFCC Online",
+  "repo": "ffccmmorpg/FFCCOnline",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your disc image (.iso or .gcm), European, American or Japanese",
+      "help": "RVZ, GCZ and CISO images have to be converted to ISO first, for example with Dolphin.",
+      "role": "game",
+      "formats": [{ "type": "file", "extensions": ["iso", "gcm"] }],
+      "check": { "ids": ["GCCP01", "GCCE01", "GCCJGC"] }
+    },
+    {
+      "id": "remaster",
+      "label": "The .obb of your Android remaster",
+      "help": "For sharper and seasonal textures.",
+      "role": "other",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["obb"] }]
+    }
+  ],
+  "prepare": {
+    "program": ["FFCCOnline.exe"],
+    "args": ["/prepare", "/iso={input:game}", "/obb={input:remaster}"],
+    "label": "The game, built from your disc",
+    "done": ["{data}/app/FFCCOnline.exe", "{data}/app/built.txt"],
+    "keeps_copy": true
+  },
+  "start": {
+    "program": ["FFCCOnline.exe"],
+    "args": ["/play"],
+    "opens": "game"
+  },
+  "folders": {
+    "game": [{ "path": "{data}/app/game" }],
+    "logs": [{ "path": "{data}/app/UserData/Logs" }]
+  },
+  "saves": [
+    "{data}/app/UserData/memcard_a",
+    "{data}/app/UserData/online",
+    "{data}/app/UserData/Config.toml",
+    "{data}/app/UserData/keyboard_bindings.dat",
+    "{data}/app/UserData/controller_ports.dat"
+  ],
+  "system": {
+    "windows": { "version": "10" },
+    "minimum": { "os": "Windows 10 or 11, 64-bit", "cpu": "A processor with AVX2 (most since about 2015)", "storage": "About 6 GB while installing, about 1.5 GB afterwards" }
+  }
+}

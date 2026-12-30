@@ -74,7 +74,7 @@ none are included here.
 
 Simplest: put them all in one folder with the setup, and it fills them in by itself.
 
-RVZ, GCZ and CISO images have to be converted to ISO first (Dolphin can). American and Japanese discs do not work yet. Windows 10 or
+RVZ, GCZ and CISO images have to be converted to ISO first (Dolphin can). Windows 10 or
 11, 64-bit, on a processor with AVX2 (most since about 2015); about 6 GB of room while installing, about 1.5 GB afterwards.
 
 **Install**
@@ -86,6 +86,9 @@ RVZ, GCZ and CISO images have to be converted to ISO first (Dolphin can). Americ
 
 **Update** by running a newer setup over the same folder; saves and settings stay. **To add the textures later**, do the same and pick
 the `.obb`. If something fails, `setup.log` in that folder says why.
+
+`FFCCOnline-<version>-Windows-x64.zip` is for [RecompLauncher](https://recomplauncher.com): it needs no setup, asks for your disc image, builds
+the game and brings updates.
 
 Send friends the setup, never your installed folder or texture packs: those are made from the game.
 

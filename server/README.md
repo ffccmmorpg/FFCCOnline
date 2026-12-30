@@ -66,7 +66,7 @@ for the game:
         reverse_proxy 127.0.0.1:8094
     }
 
-**Join** opens the game with a link, `ffcconline://join/<caravan>?s=<server>&p=<password>`; the setup registers these links. The page
+**Join** opens the game with a link, `ffcconline://join/<caravan>?s=<server>&p=<password>`; the setup registers these links, and with RecompLauncher the game does. The page
 reserves no place: the game connects and joins as if the player had chosen the caravan in its list, and a character is chosen there.
 A password is checked on the page (ten wrong ones from an address, here or in the game, lock it out for five minutes) and handed to
 the game in the link. The link names the server by the page's own address, and the game only follows it to a server in its list. A game

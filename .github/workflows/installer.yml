@@ -3,7 +3,8 @@ name: Installer
 # Builds CrystalChroniclesPC-Setup.exe. It holds nothing from the game: the setup makes the game on the player's PC from
 # the player's own disc image. Runs only for a tag that starts with v, or by hand: every run stores the file (about 140 MB)
 # under "Artifacts", which has limited space. A tag also makes a release with it: published at once with the notes in
-# docs/releases/<tag>.md, or, without that file, a draft for a person to look at and publish.
+# docs/releases/<tag>.md, or, without that file, a draft for a person to look at and publish. The release also gets a zip for
+# RecompLauncher, with the same program under another name and recomplauncher.json (installer/make_zip.py).
 on:
   push:
     tags: ['v*']
@@ -79,6 +80,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@v8
         with:
           name: CrystalChroniclesPC-Setup
@@ -88,7 +93,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          set -- "$TAG" CrystalChroniclesPC-Setup.exe --repo "$GITHUB_REPOSITORY" --title "$TAG"
+          python3 installer/make_zip.py CrystalChroniclesPC-Setup.exe dist
+          set -- "$TAG" CrystalChroniclesPC-Setup.exe dist/FFCCOnline-*.zip --repo "$GITHUB_REPOSITORY" --title "$TAG"
           if gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/docs/releases/$TAG.md?ref=$TAG" > notes.md; then
             gh release create "$@" --notes-file notes.md
           else

@@ -122,18 +122,19 @@ def main():
     try:
         want = {re.search(r"sha256:\s*([0-9a-f]{64})", (kit / r / "src/projects/ffcc/recomp.yml").read_text(encoding="utf8"))[1]: r for r in DISCS.values()}
         version = lambda d: want.get(hashlib.sha256((d / "sys/main.dol").read_bytes()).hexdigest()) if (d / "sys/main.dol").is_file() else None
-        if version(to / "game") is None:
+        boot = to / "game/sys/boot.bin"
+        unpack = version(to / "game") is None or bool(a.iso and boot.is_file() and disc_id(a.iso) != boot.read_bytes()[:6].decode("ascii", "replace"))      # none there, or another version than the one given now
+        if unpack:
             if not a.iso: raise Stop("Please choose your disc image first.")
             check_disc(a.iso)
         if busy(to): raise Stop("The game is still running. Please close it first.")
         if a.obb and not a.obb.is_file(): raise Stop("The remaster's data file was not found: %s" % a.obb)
         ours = {"setup.kit", "setup.tmp", "setup.log", "game", "game.unpacking", "UserData"}
-        if to.exists() and not any((to / n).exists() for n in (GAME, OLD)) and any(f.name not in ours for f in to.iterdir()):
+        if to.exists() and not any((to / n).exists() for n in (GAME, OLD, "setup.log")) and any(f.name not in ours for f in to.iterdir()):
             raise Stop("The folder %s has other files in it. Please choose an empty or a new one." % to)
         to.mkdir(parents=True, exist_ok=True)
-        fresh = not (to / "game/sys/main.dol").exists()
         free = shutil.disk_usage(to).free
-        need = NEEDED - (0 if fresh else 2_000_000_000) + (1_000_000_000 if a.obb else 0)
+        need = NEEDED - (0 if unpack else 2_000_000_000) + (1_000_000_000 if a.obb else 0)
         if free < need: raise Stop("There is not enough room on this drive: about %d GB are needed, %.1f are free." % (need // 10**9, free / 1e9))
         if work.exists(): shutil.rmtree(work)
         log = open(to / "setup.log", "w", encoding="utf8", errors="replace")
@@ -145,7 +146,7 @@ def main():
         project = work / "projects/ffcc"
         shutil.copytree(kit / "src", work)
         game = to / "game"
-        if version(game) is None:
+        if unpack:
             part = to / "game.unpacking"
             shutil.rmtree(part, ignore_errors=True)
             size, stop = a.iso.stat().st_size, threading.Event()
