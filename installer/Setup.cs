@@ -6,8 +6,8 @@
 // An update needs no /iso, and no /to when this setup (or its shortcut) put the game there.
 //
 // The same program is FFCCOnline.exe in the zip for RecompLauncher (recomplauncher.json, "RecompLauncher" in docs/ffcc.md):
-//   /prepare [/iso=<image>] [/obb=<file>]   builds the game in the launcher's data folder and says how far it is
-//   /play [ffcconline://...]                starts that game
+//   /prepare [/iso=<image>] [/obb=<file>] [/nolinks]   builds the game in the launcher's data folder and says how far it is
+//   /play [ffcconline://...]                           starts that game
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -64,7 +64,7 @@ class Wishes {
     public string Iso = "", To = "", Obb = "", Servers = null;       // Servers: the text of the list, null: leave it as it is
     public bool Shortcut = true;
     public bool Links = true;                                        // "Join" on a server's web page opens this game
-    public bool Ours = true;                                         // false: a launcher looks after the folder, so nothing of it is noted in Windows
+    public bool Ours = true;                                         // false: a launcher looks after the folder, so only the links are noted in Windows
 }
 
 // The work itself, away from the window. Tell(title, 0..100)
@@ -106,9 +106,9 @@ class Work {
             if (w.Obb != "") args += " --obb " + Quote(w.Obb);
             if (list != null) args += " --servers " + Quote(list);
             Python(Path.Combine(kit, "python\\python.exe"), args);
+            if (w.Links) { if (w.Ours) Installed.TakeLinks(Exe, ""); else Installed.TakeLinks(Application.ExecutablePath, " /play"); }
             if (!w.Ours) return;
             Installed.Remember(w.To);
-            if (w.Links) Installed.TakeLinks(Exe);
             if (w.Shortcut || Installed.OldShortcut(w.To)) Link();
         } finally {
             Clear(kit);
@@ -235,13 +235,13 @@ static class Installed {
         try { using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Key)) k.SetValue("Folder", folder); } catch (Exception) { }
     }
 
-    /// ffcconline:// links open the game, for this Windows user.
-    public static void TakeLinks(string exe) {
+    /// ffcconline:// links open the game, for this Windows user. The game writes the same (online_link.cpp).
+    public static void TakeLinks(string exe, string how) {
         try {
             using (RegistryKey k = Registry.CurrentUser.CreateSubKey("Software\\Classes\\ffcconline")) {
                 k.SetValue("", "URL:FFCC Online"); k.SetValue("URL Protocol", "");
                 using (RegistryKey i = k.CreateSubKey("DefaultIcon")) i.SetValue("", "\"" + exe + "\",0");
-                using (RegistryKey c = k.CreateSubKey("shell\\open\\command")) c.SetValue("", "\"" + exe + "\" \"%1\"");
+                using (RegistryKey c = k.CreateSubKey("shell\\open\\command")) c.SetValue("", "\"" + exe + "\"" + how + " \"%1\"");
             }
         } catch (Exception) { }
     }
@@ -470,7 +470,7 @@ static class Program {
         StreamWriter say = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)); say.AutoFlush = true;
         try {
             say.WriteLine("progress 0.01 Checking the game");
-            w.To = LaunchersFolder(); w.Shortcut = w.Links = w.Ours = false;
+            w.To = LaunchersFolder(); w.Shortcut = w.Ours = false;
             string built = Path.Combine(w.To, "built.txt"), disc = Path.Combine(w.To, "game\\sys\\boot.bin");
             string wrong = w.Iso == "" ? null : CheckDisc(w);
             if (wrong != null) throw new WrongDisc(wrong);

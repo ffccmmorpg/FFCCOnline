@@ -90,9 +90,9 @@ void ShowWindow() {
 }
 
 #if defined(_WIN32)
-// The setup registers the links for the game it installs. RecompLauncher runs no setup, so there the game does it, naming the
-// program the launcher starts (Setup.cs, Play). Otherwise it only corrects links that lead to another copy or a folder that has
-// been moved: they open the game that was played last. Without any (/nolinks) it adds none.
+// The setup registers the links for the game it installs or builds. With RecompLauncher the game does it as well, naming the
+// program the launcher starts (Setup.cs, Play), for a library that has been moved. Otherwise it only corrects links that lead to
+// another copy or a folder that has been moved: they open the game that was played last. Without any (/nolinks) it adds none.
 void RegisterLinks() {
     if (_wgetenv(L"WIICOMPILED_NO_POPUP") || _wgetenv(L"WIICOMPILED_HOME")) return;        // tests
     constexpr const wchar_t* kKey = L"Software\\Classes\\ffcconline";
