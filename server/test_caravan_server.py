@@ -244,6 +244,39 @@ class CaravanServer(Meeting):
             m = [e for e in a.events if e["ev"] == "members"][-1]
             self.assertEqual({x["name"]: x["b"] for x in m["members"]}, {"Mira": 0, "Rolf": seen})
 
+    async def test_the_host_changes_the_options(self):
+        a, b = await self.peer(), await self.peer()
+        cid = await self.open(a, caravan(1))
+        first = await a.ask("join", id=cid, member=who(1))
+        self.assertEqual([first["copy"][k] for k in cs.RULES], [0, 0, 4, 1, 100, 100])            # a copy from before there were any
+        await b.ask("join", id=cid, member=who(2, "Tom"))
+        refused = await b.ask("rules", moogle=0)
+        self.assertFalse(refused["ok"]); self.assertIn("Mira", refused["error"])
+        for bad in ({"loot": 2}, {"circle": 201}, {"circle": 99}, {"pace": 0}, {"moogle": 2}, {"moogle": True}, {"limit": 1}, {"limit": 5}, {"prizes": "1"}):
+            self.assertFalse((await a.ask("rules", **bad))["ok"], bad)
+        self.assertEqual([self.s.caravans[cid][k] for k in cs.RULES], [0, 0, 4, 1, 100, 100])
+        b.events.clear()
+        self.assertTrue((await a.ask("rules", moogle=0, circle=150, pace=200, limit=2, prizes=1, loot=1))["ok"])
+        await b.ask("ping")
+        told = [e["caravan"] for e in b.events if e["ev"] == "members"][-1]
+        self.assertEqual([told[k] for k in cs.RULES], [1, 1, 2, 0, 150, 200])
+        self.assertEqual([(await b.ask("setout"))["ok"], (await a.ask("setout"))["ok"]], [False, True])
+        copy = (await b.ask("setout"))["copy"]                                                  # and on the way
+        self.assertEqual([copy[k] for k in cs.RULES], [1, 1, 2, 0, 150, 200])
+        self.assertTrue((await a.ask("rules", moogle=1))["ok"])
+        self.assertEqual([self.s.caravans[cid][k] for k in cs.RULES], [1, 1, 2, 1, 150, 200])
+        b.close(); await asyncio.sleep(0.05)
+        c = await self.peer()
+        self.assertFalse((await c.ask("rules", moogle=0))["ok"])                                # with no caravan at all
+
+    async def test_the_limit_cannot_go_below_who_is_there(self):
+        a, b, c = await self.peer(), await self.peer(), await self.peer()
+        cid = await self.open(a, caravan(1))
+        for n, p in enumerate((a, b, c)):
+            await p.ask("join", id=cid, member=who(n + 1, "Mira" + "abc"[n]))
+        self.assertFalse((await a.ask("rules", limit=2))["ok"])
+        self.assertTrue((await a.ask("rules", limit=3))["ok"])
+
     async def test_the_rule_for_prizes_travels_with_the_caravan(self):
         a, b = await self.peer(), await self.peer()
         for n, copy, rule in ((1, caravan(1), 0), (2, caravan(2, prizes=1), 1)):

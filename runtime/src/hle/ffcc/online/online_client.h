@@ -13,8 +13,8 @@
 namespace FfccOnline {
 
 constexpr int kDefaultPort = 27440;
-constexpr const char* kVersion = "0.3.1";          // of this game: the release and its tag. Goes up with every release
-constexpr const char* kServerVersion = "0.3.0";    // of the servers it plays on (VERSION in caravan_server.py), which let in nobody else. Goes up only when games or
+constexpr const char* kVersion = "0.4.0";          // of this game: the release and its tag. Goes up with every release
+constexpr const char* kServerVersion = "0.4.0";    // of the servers it plays on (VERSION in caravan_server.py), which let in nobody else. Goes up only when games or
                                                    // servers from before could no longer play with these; see "Versions" in server/README.md
 
 // ---- the player's files, kept in UserData/online
@@ -57,6 +57,9 @@ struct Caravan {
     int prizes = 0;                 // kOneEach, kShared
     int players = -1, limit = 4;    // how many places are taken, whoever still chooses a character included (-1: an older server does not say), of how many
     int choosing = 0;               // of those: not in the camp yet
+    int loot = 0;                   // in the levels. 0: whoever is first, 1: everybody gets their own (as prizes: kShared is something else)
+    bool moogle = true;             // he comes along where one plays alone on a PC
+    int circle = 100, pace = 100;   // the chalice's circle and the moogle's speed, in percent of the original
     int64_t played = 0;
     bool locked = false;
     bool unsaved = false;           // this PC's copy has no progress in it yet
@@ -98,7 +101,8 @@ Result Poll(const Pending& p);
 Pending Connect(const std::string& address);
 void Disconnect();
 Pending RefreshCaravans();
-Pending CreateCaravan(const std::string& name, int crest, int prizes, int limit, const std::string& password);
+Pending CreateCaravan(const Caravan& wanted, const std::string& password);          // name, crest and options
+Pending ChangeOptions(const Caravan& wanted);                               // of the joined caravan; only its host may
 Pending HoldPlace(const Caravan& caravan, const std::string& password);     // while a character is chosen for it; refused when it is full
 void FreePlace();
 Pending AskPlaces(int players);             // before one more on this PC: so many, whoever is choosing a character included

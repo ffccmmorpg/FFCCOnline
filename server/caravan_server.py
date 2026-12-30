@@ -29,15 +29,16 @@ happened) without waiting for an answer. Everyone in the same scene gets a "seen
 import argparse, asyncio, base64, binascii, hashlib, hmac, ipaddress, json, math, os, re, secrets, sys, time
 
 PROTO = 3                 # games up to 0.2.2 only look at this, and call a server with another number "Other version"
-VERSION = "0.3.0"         # of the server, not of the game; only games made for it may join (kServerVersion in online_client.h)
+VERSION = "0.4.0"         # of the server, not of the game; only games made for it may join (kServerVersion in online_client.h)
 MAX_LINE = 256 * 1024
 MAX_SAVE = 64 * 1024
 MAX_MEMBERS = 64
 PROGRESS = ("stamp", "history", "data", "year", "played")
+RULES = ("prizes", "loot", "limit", "moogle", "circle", "pace")
 MAX_HISTORY = 1000       # stamps of earlier saves in a copy
 HOLD = 600               # seconds a caravan stays here after its last member has gone
 IDLE_SECONDS = 25          # clients ping every 8 s; a silent one must not keep the monsters frozen for its friends
-BUILD = "11"
+BUILD = "12"
 TICK = 0.08
 MAX_AT = 2048             # bytes of one "at"
 HOST_GRACE = 15           # seconds: a leader who comes later than this does not take over an area
@@ -202,6 +203,21 @@ def progress(m):
             "played": number(m.get("played"), 1 << 40, "The date")}
 
 
+def rules(m):
+    """What the host may change at any time. A copy from before a rule existed has what was so then."""
+    out = {"prizes": number(m.get("prizes", 0), 1, "The rule for prizes"),      # 0: one ring for everybody, 1: shared
+           "loot": number(m.get("loot", 0), 1, "The rule for loot"),            # 0: whoever is first, 1: everybody gets their own
+           "limit": number(m.get("limit", PARTY), PARTY, "The number of players"),
+           "moogle": number(m.get("moogle", 1), 1, "The rule for the moogle"),  # 0: he stays away
+           "circle": number(m.get("circle", 100), 200, "The size of the chalice's circle"),       # both in percent of the original
+           "pace": number(m.get("pace", 100), 200, "The moogle's speed")}
+    if out["limit"] < 2:
+        raise Refused("The number of players is not valid.")
+    if min(out["circle"], out["pace"]) < 100:
+        raise Refused("The caravan's options are not valid.")
+    return out
+
+
 def clean(m):
     """A caravan's copy as a client sent it, with nothing in it that does not belong there."""
     if not isinstance(m, dict) or not isinstance(m.get("members"), list) or len(m["members"]) > MAX_MEMBERS:
@@ -209,13 +225,10 @@ def clean(m):
     locked = bool(m.get("key"))
     out = {"id": hexed(m.get("id"), 16, "The caravan"), "name": text(m.get("name"), 1, 14, "The caravan's name"),
            "crest": number(m.get("crest"), 3, "The crest"),
-           "prizes": number(m.get("prizes", 0), 1, "The rule for prizes"),      # 0: one ring for everybody, 1: shared
-           "limit": number(m.get("limit", PARTY), PARTY, "The number of players"),
            "salt": hexed(m.get("salt"), 16, "The password") if locked else "",
            "key": hexed(m.get("key"), 32, "The password") if locked else "",
            "members": [dict(member(o), seen=number(o.get("seen"), 1 << 40, "The date")) for o in m["members"]]}
-    if out["limit"] < 2:
-        raise Refused("The number of players is not valid.")
+    out.update(rules(m))
     out.update(progress(m))
     return out
 
@@ -421,8 +434,8 @@ class Server:
 
     def summary(self, cid):
         copy, out, head = self.caravan(cid), self.travelling.get(cid, []), self.head(cid)
-        return {"id": cid, "name": copy["name"], "crest": copy["crest"], "prizes": copy["prizes"], "locked": bool(copy["key"]),
-                "players": self.taken(cid), "limit": copy["limit"], "choosing": self.choosing(cid),
+        return {"id": cid, "name": copy["name"], "crest": copy["crest"], **{k: copy[k] for k in RULES}, "locked": bool(copy["key"]),
+                "players": self.taken(cid), "choosing": self.choosing(cid),
                 "online": len(self.online(cid)), "members": len(copy["members"]), "year": copy["year"],
                 "played": copy["played"], "head": head.name if head else "", "out": out[0].name if out else "", "party": len(out),
                 "where": next((c.area.split("/")[0] for c in out if c.area and not on_map(c.area)), ""),
@@ -673,6 +686,22 @@ class Server:
             self.record("area", "set out", client)
         self.announce(cid)
         return {"leads": out[0] is client, "copy": self.caravan(cid)}
+
+    def op_rules(self, client, m):
+        """The host changes the caravan's options, in camp or on the way. Everybody hears it at once."""
+        cid = self.need_joined(client)
+        if self.heads.get(cid) != client.uid:
+            head = self.head(cid)
+            raise Refused(f"Only the host{f', {head.name},' if head else ''} can change the caravan's options.")
+        copy = self.caravan(cid)
+        new = rules({**{k: copy[k] for k in RULES}, **{k: m[k] for k in RULES if k in m}})
+        if new["limit"] < copy["limit"] and new["limit"] < self.taken(cid):
+            raise Refused(f"There are {self.taken(cid)} players in the caravan now.")
+        if any(copy[k] != new[k] for k in RULES):
+            copy.update(new)
+            self.record("caravan", "changed the caravan's options", client)
+            self.announce(cid)
+        return {}
 
     def op_replace(self, client, m):
         """Games before build 10 could bring their own version while everybody was in camp."""

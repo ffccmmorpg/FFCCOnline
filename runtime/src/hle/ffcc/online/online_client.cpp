@@ -240,13 +240,28 @@ private:
     std::string m_in;
 };
 
+// The caravan's options, as copies and the server's lists have them.
+constexpr const char* kOptionNames[] = {"prizes", "loot", "limit", "moogle", "circle", "pace"};
+void ReadOptions(const Json& j, Caravan& c) {
+    c.prizes = int(j["prizes"].Int()) & 1; c.loot = int(j["loot"].Int()) & 1; c.limit = int(std::clamp<int64_t>(j["limit"].Int(4), 2, 4)); c.moogle = j["moogle"].Int(1) != 0;
+    c.circle = int(std::clamp<int64_t>(j["circle"].Int(100), 100, 200)); c.pace = int(std::clamp<int64_t>(j["pace"].Int(100), 100, 200));
+}
+Json& WriteOptions(Json& j, const Caravan& c) {
+    return j.Set("prizes", c.prizes).Set("loot", c.loot).Set("limit", c.limit).Set("moogle", c.moogle ? 1 : 0).Set("circle", c.circle).Set("pace", c.pace);
+}
+bool OtherOptions(const Json& copy, const Caravan& c) {
+    Caravan has;
+    ReadOptions(copy, has);
+    return has.prizes != c.prizes || has.loot != c.loot || has.limit != c.limit || has.moogle != c.moogle || has.circle != c.circle || has.pace != c.pace;
+}
+
 Caravan ReadCaravan(const Json& j) {
     Caravan c;
     c.door = j["id"].Text(); c.name = j["name"].Text(); c.out = j["out"].Text(); c.head = j["head"].Text(); c.where = j["where"].Text(); c.onMap = j["map"].True();
     if (c.where.size() > 15 || c.where.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos) c.where.clear();
     if (c.where == "ff44_1") { c.where.clear(); c.opening = true; }      // nowhere one could follow them to
-    c.crest = int(j["crest"].Int()) & 3; c.prizes = int(j["prizes"].Int()) & 1; c.online = int(j["online"].Int()); c.members = int(j["members"].Int());
-    c.players = int(std::clamp<int64_t>(j["players"].Int(-1), -1, 99)); c.limit = int(std::clamp<int64_t>(j["limit"].Int(4), 2, 4)); c.choosing = int(std::clamp<int64_t>(j["choosing"].Int(), 0, 99));
+    c.crest = int(j["crest"].Int()) & 3; ReadOptions(j, c); c.online = int(j["online"].Int()); c.members = int(j["members"].Int());
+    c.players = int(std::clamp<int64_t>(j["players"].Int(-1), -1, 99)); c.choosing = int(std::clamp<int64_t>(j["choosing"].Int(), 0, 99));
     c.party = int(j["party"].Int()); c.year = int(j["year"].Int(1)); c.played = j["played"].Int(); c.locked = j["locked"].True();
     return c;
 }
@@ -284,7 +299,7 @@ bool GoodCopy(const Json& c) {
 Caravan FromCopy(const Json& copy) {
     Caravan c;
     c.id = copy["id"].Text(); c.door = DoorOf(c.id); c.name = copy["name"].Text(); c.crest = int(copy["crest"].Int()) & 3;
-    c.prizes = int(copy["prizes"].Int()) & 1; c.limit = int(std::clamp<int64_t>(copy["limit"].Int(4), 2, 4));
+    ReadOptions(copy, c);
     c.members = int(copy["members"].Items().size()); c.year = int(copy["year"].Int(1)); c.played = copy["played"].Int(); c.unsaved = copy["data"].Text().empty();
     c.locked = !copy["key"].Text().empty();
     return c;
@@ -343,7 +358,7 @@ bool Keep(Json& copy) {
         const bool other = old["stamp"].Text() != copy["stamp"].Text();
         if (!Follows(copy, old) || (!other && old["data"].Text() != copy["data"].Text())) { if (!PutAway(old)) return false; }
         else if (other) KeepDay(old);
-        for (const char* rule : {"prizes", "limit"}) if (copy[rule].IsNull() && !old[rule].IsNull()) copy.Set(rule, old[rule].Int());        // an older server leaves them out
+        for (const char* rule : kOptionNames) if (copy[rule].IsNull() && !old[rule].IsNull()) copy.Set(rule, old[rule].Int());        // an older server leaves them out
     }
     return WriteJson(CopyFile(id), copy);
 }
@@ -431,6 +446,7 @@ struct Session {
             if (out) { Hold(theirs); if (!KeepHeld()) Trouble("The caravan's new progress could not be saved to this PC!"); }      // everybody who travels has the newest version
             return;
         }
+        if (m["ev"].Text() == "members") NewOptions(ReadCaravan(m["caravan"]));
         std::lock_guard g(lock);
         if (m["ev"].Text() == "members") { view.members = ReadMembers(m["members"]); view.levels.clear();
             for (const Json& l : m["levels"].Items()) if (const std::vector<Json>& v = l.Items(); v.size() >= 2) view.levels[v[0].Text()] = int(std::clamp<int64_t>(v[1].Int(), 1, 4));
@@ -450,6 +466,16 @@ struct Session {
         if (m["ev"].Text() == "told" && told.size() < 1000) told.push_back({m["from"].Text(), std::make_shared<const Json>(m["m"]), m["from"].Text() == scene.host});
         // Not back in by itself: that would throw the other one out. What is played from here on stays on this PC.
         if (m["ev"].Text() == "bye") { view.joined = false; view.trouble = m["why"].Text().substr(0, 100); out = false; view.away = false; }
+    }
+    // The host has changed them: this PC's copy follows, and so does progress that is still waiting to be sent.
+    void NewOptions(const Caravan& c) {
+        std::lock_guard f(files);
+        if (caravanId.empty() || held["id"].Text() != caravanId || !OtherOptions(held, c)) return;
+        WriteOptions(held, c);
+        if (out && !Keep(held)) Trouble("The caravan's options could not be saved to this PC!");
+        if (!pending.IsObject()) return;
+        WriteOptions(pending, c);
+        WriteJson(UnsentFile(caravanId), pending);
     }
     void Trouble(const std::string& what) { std::lock_guard g(lock); view.trouble = what; }
 
@@ -810,11 +836,21 @@ void Disconnect() {
 }
 Pending RefreshCaravans() { return Start(List); }
 
-Pending CreateCaravan(const std::string& name, int crest, int prizes, int limit, const std::string& password) {
+Pending ChangeOptions(const Caravan& wanted) {
+    return Start([wanted](Session& s, Result& r) {
+        if (!s.line.Open()) { r.error = "There is no connection to the server right now."; return; }
+        Json request, reply;
+        s.Ask(WriteOptions(request.Set("op", "rules"), wanted), reply);           // the news comes to us as to everybody
+        if (reply["ok"].True()) r.state = Result::Done; else r.error = reply["error"].Text();
+    });
+}
+
+Pending CreateCaravan(const Caravan& wanted, const std::string& password) {
     return Start([=](Session& s, Result& r) {
         Json copy;
-        copy.Set("id", RandomHex(16)).Set("name", name).Set("crest", crest).Set("prizes", prizes).Set("limit", limit).Set("salt", "").Set("key", "").Set("members", Json::List())
+        copy.Set("id", RandomHex(16)).Set("name", wanted.name).Set("crest", wanted.crest).Set("salt", "").Set("key", "").Set("members", Json::List())
             .Set("stamp", "").Set("history", Json::List()).Set("data", "").Set("year", 1).Set("played", int64_t(std::time(nullptr)));
+        WriteOptions(copy, wanted);
         if (!password.empty()) {
             const std::string salt = RandomHex(16);
             copy.Set("salt", salt).Set("key", PasswordKey(password, salt));

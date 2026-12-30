@@ -5,6 +5,7 @@
 #include "online_json.h"
 #include "online_monsters.h"
 #include "online_map.h"
+#include "online_options.h"
 #include "online_people.h"
 #include "online_scale.h"
 #include "online_talk.h"
@@ -15,6 +16,7 @@
 #include "runtime_log.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -28,8 +30,11 @@
 
 #if defined(RECOMP_PROJECT_FFCC)
 
+bool FfccOnlineTravelling();                      // online_hooks.cpp
+
 extern "C" void func_80125650(CpuContext* ctx);   // CGItemObj::carry(player, how, frames)
 extern "C" void func_8011A94C(CpuContext* ctx);   // CGPartyObj::gpmMove: what the moogle does
+extern "C" void func_8011B268(CpuContext* ctx);   // CGPartyObj::ghostPartyMog: his whole frame
 extern "C" void func_8007BE74(CpuContext* ctx);   // CGObject::PutDropItem
 extern "C" void func_801259E4(CpuContext* ctx);   // CGItemObj::CreateFromScript(mode, flags, item, owner, angle, ccfs)
 extern "C" void func_8010B9B8(CpuContext* ctx);   // CGCharaObj::combi2: finds spells cast together
@@ -50,6 +55,9 @@ constexpr uint32_t kKind = 0x500, kNumber = 0x504, kDrops = 0x510, kStateNow = 0
 constexpr uint32_t kSpell = 0x560, kReleased = 0x660, kAiming = 0x668, kAimAt = 0x66C, kSword = 0x684, kTogether = 0x698, kSwordMode = 0x69C;
 constexpr uint32_t kLinks = 0x6A8, kLink = 0x6AC, kCarries = 0x6F0, kPlayerSize = 0x6F8, kWorkSize = 0xC30;
 constexpr uint32_t kItemTable = 0xC5A8, kRow = 0x48;            // spells and weapons
+constexpr uint32_t kSeen = 0x60, kFarOff = 0x5D0, kWayTo = 0x5E0;       // m_displayFlags; how far and where player 1 is, as this frame began
+constexpr uint32_t kCircle = kGameAt + 0xCA10, kStage = kGameAt + 8 + 0x13CC;
+constexpr uint32_t kSpeedNow = kMoogle + 0x34, kDirection = kMoogle + 0xC, kTired = kMoogle + 0x38, kTrail = kMoogle + 0x48, kAura = kMoogle + 0x8C;      // CGPartyObj::m_ghostWork
 constexpr uint32_t kPlayerCarry = 0x8011DA84, kSystemCall = 0x800680B4, kMoveVec = 0x8007DE04;
 enum { kChaliceKind = 10, kKeyKind = 12, kPotKind = 13, kBigPotKind = 14, kLockKind = 26, kChestKind = 0xCC };
 
@@ -79,6 +87,7 @@ uint32_t Place(float x, float y, float z) { const uint32_t v = Scratch() + 0x530
 uint32_t Player(uint32_t i) { const uint32_t o = Mem::Read32(kParty + i * 4); return Valid(o) && Valid(Mem::Read32(o + kWorkOf)) ? o : 0; }
 bool OnePlayer() { return Mem::Read8(kOnePlayer) != 0; }
 uint32_t Moogle() { return OnePlayer() ? Player(1) : 0; }                    // he fills the second place for a single player
+bool MoogleAway() { return !OptionsNow().moogle; }
 int PlayerNumber(uint32_t object) { for (uint32_t i = 0; i < 4; ++i) if (object && Player(i) == object) return int(i); return -1; }
 
 // ---- the script side of an object
@@ -144,6 +153,9 @@ struct Heavy {
 };
 std::map<int, Heavy> g_heavy;
 bool g_moogleTold = false;
+std::vector<std::array<float, 3>> g_friendsAt;      // those on their feet
+uint32_t g_away = 0;                // our moogle, while the caravan does without him
+int g_halted = 0, g_toOne = 0;      // frames: he wants to go on and cannot; he goes to somebody instead of the middle
 float g_moogle[4];
 bool g_moogleOrder = false;         // what the moogle was told to do, as this PC last set it
 
@@ -163,6 +175,8 @@ void Claim(int key, Heavy& h) {
 void Unmark(Heavy& h) { if (std::exchange(h.marked, false) && h.object) Mem::Write32(h.object + kOwner, 0); }
 void Drop(CpuContext* ctx, uint32_t player) {
     Replay r;
+    // The game asks the thing's owner how to put it down, and stops for good if there is none.
+    if (const uint32_t thing = Mem::Read32(player + kCarries); thing && Mem::Read32(thing + kOwner) == 0) Mem::Write32(thing + kOwner, player);
     Call(ctx, kPlayerCarry, {player, 1, 0, 1});
     if (const int n = PlayerNumber(player); n >= 0) { Mem::Write32(Global(6 + n), 0); Mem::Write32(Global(10 + n), 0); }
 }
@@ -195,7 +209,7 @@ void HearHeavy(CpuContext* ctx, const std::string& from, const std::vector<Json>
 }
 
 void Follow(CpuContext* ctx, int key, Heavy& h) {
-    const uint32_t o = h.object, moogle = Moogle();
+    const uint32_t o = h.object, moogle = MoogleAway() ? 0 : Moogle();
     uint32_t mine = CarrierOf(o);
     const bool his = key == kChaliceKind * 1000 && h.carrier == 1 && moogle;
     if (Broken(o)) return;
@@ -237,7 +251,7 @@ void HeavyFrame(CpuContext* ctx, const Scene& around) {
             h.keeper.clear(); h.known = false;
             if (g_host == g_me) Claim(key, h);
         }
-        const uint32_t moogle = chalice ? Moogle() : 0;
+        const uint32_t moogle = chalice && !MoogleAway() ? Moogle() : 0;
         if (moogle && !Mine(h) && h.known) {
             // Our player has just given the moogle an order: from now on this PC decides.
             if (const bool order = (Mem::Read8(kMoogle) & 0x80) != 0; order != g_moogleOrder) { g_moogleOrder = order; Unmark(h); Claim(key, h); }
@@ -265,7 +279,8 @@ void HeavyFrame(CpuContext* ctx, const Scene& around) {
 
 // ---- loot: the host's list counts. Things fall everywhere at once and are picked up without waiting; the host says
 // who was first, and whoever was not gives it back. Now and then, and to everybody who arrives, it sends the list.
-struct Loot { std::string key; uint32_t id; int mode, item, born; };
+// With "One each" every PC keeps what fell there, whatever friends pick up. What a player puts down stays a single thing.
+struct Loot { std::string key; uint32_t id; int mode, item, born; bool own; };
 struct Grab { int mode, item, when; uint32_t player; };      // player: which of ours has it
 std::map<uint32_t, Loot> g_loot;                // by object
 std::map<std::string, int> g_takenEarly;        // taken by a friend before it fell here
@@ -275,6 +290,7 @@ struct Winner { std::string who; int when; };
 std::map<std::string, Winner> g_winners;        // on the host's PC: who has got what
 std::map<std::string, Grab> g_grabs;            // ours, until the host has agreed
 std::map<std::string, int> g_gone, g_missing;   // taken lately; on the host's list, but not fallen here yet
+std::map<std::string, int> g_hadOwn;            // by area and name, also after leaving it: nobody gets their own a second time
 size_t g_lootTo = 0;
 int g_lootAt = 0;
 
@@ -299,17 +315,18 @@ void Taken(CpuContext* ctx, const std::string& key) {
     for (auto it = g_loot.begin(); it != g_loot.end();) {
         const uint32_t o = it->first;
         if (!Alive(o) || Mem::Read16(o + kId) != it->second.id) { it = g_loot.erase(it); continue; }
+        if (it->second.key == key && it->second.own) return;        // theirs, not ours
         if (it->second.key == key) { if (int32_t(Mem::Read32(o + kStateNow)) != 0xE) Vanish(ctx, o); g_loot.erase(it); return; }
         ++it;
     }
     g_takenEarly[key] = g_now;
 }
-void Remember(CpuContext* ctx, uint32_t o, const std::string& key, int mode, int item) {
+void Remember(CpuContext* ctx, uint32_t o, const std::string& key, int mode, int item, bool own) {
     if (!IsItem(o)) return;
     for (const auto& [other, l] : g_loot) if (other != o && l.key == key && Lies(other, l)) { Vanish(ctx, o); return; }       // here already, from the host's list
     if (const auto it = g_takenEarly.find(key); it != g_takenEarly.end()) { const bool fresh = g_now - it->second < 250; g_takenEarly.erase(it); if (fresh) { Vanish(ctx, o); return; } }
-    g_loot[o] = {key, Mem::Read16(o + kId), mode, item, g_now};
-    g_missing.erase(key);
+    g_loot[o] = {key, Mem::Read16(o + kId), mode, item, g_now, own};
+    g_missing.erase(key); g_hadOwn.erase(g_where + key);
     if (const auto it = g_gone.find(key); it != g_gone.end() && g_now - it->second > 100) g_gone.erase(it);
 }
 
@@ -442,7 +459,7 @@ void NewItem(CpuContext* ctx, const std::vector<Json>& v) {
     const uint32_t o = Call(ctx, 0x801259E4, {uint32_t(mode), 0, uint32_t(item), 0, 0});
     if (!IsItem(o)) return;
     PutAt(o, Part(v[3]), Part(v[4]), Part(v[5]));
-    Remember(ctx, o, v[0].Text(), mode, item);
+    Remember(ctx, o, v[0].Text(), mode, item, v.size() > 6 && v[6].Int() != 0);
 }
 
 Json LootList() {
@@ -452,6 +469,7 @@ Json LootList() {
         Json row = Json::List();
         row.Add(l.key); row.Add(l.mode); row.Add(l.item);
         for (uint32_t i = 0; i < 3; ++i) row.Add(Hundred(GetF(o + kAt + i * 4)));
+        row.Add(l.own ? 1 : 0);
         rows.Add(std::move(row));
     }
     return rows;
@@ -463,7 +481,7 @@ void HearLoot(CpuContext* ctx, const Json& list) {
     for (auto& [o, l] : g_loot) {
         if (!Lies(o, l)) continue;
         const auto it = theirs.find(l.key);
-        if (it == theirs.end()) { if (g_now - l.born > 100) away.push_back(o); continue; }
+        if (it == theirs.end()) { if (!l.own && g_now - l.born > 100) away.push_back(o); continue; }
         const float x = Part((*it->second)[3]), y = Part((*it->second)[4]), z = Part((*it->second)[5]);
         if (g_now - l.born > 50 && std::hypot(x - GetF(o + kAt), z - GetF(o + kAt + 8)) > 3) PutAt(o, x, y, z);
         theirs.erase(it);
@@ -471,6 +489,7 @@ void HearLoot(CpuContext* ctx, const Json& list) {
     for (const uint32_t o : away) { Note("no longer there: " + g_loot[o].key); Vanish(ctx, o); g_loot.erase(o); }
     for (const auto& [key, row] : theirs) {
         if (const auto it = g_gone.find(key); it != g_gone.end() && g_now - it->second < 250) continue;
+        if (const auto it = g_hadOwn.find(g_where + key); row->size() > 6 && (*row)[6].Int() && it != g_hadOwn.end() && g_now - it->second < 15000) continue;
         const int since = g_missing.emplace(key, g_now).first->second;
         if (g_now - g_entered > 250 && g_now - since < 75) continue;        // it may still be about to fall here
         Note("from the host's list: " + key);
@@ -919,6 +938,7 @@ void ShareState(uint32_t object, int state) {
         const std::string key = it->second.key;
         const Loot loot = it->second;
         g_loot.erase(it);
+        if (loot.own) { g_hadOwn[g_where + key] = g_now; return; }
         if (!g_shared) return;
         g_gone[key] = g_now;
         Say("t", key);
@@ -932,7 +952,7 @@ void ShareState(uint32_t object, int state) {
 
 void ShareKeyOf(CpuContext* ctx, uint32_t monster) { ShareCode::Script(ctx, monster, "send_intMonster_Logic", {99999, 0}); }
 
-bool StandsMoogle(uint32_t object) { return object && object == ShareCode::Moogle() && ShareCode::ChaliceFollows(); }
+bool StandsMoogle(uint32_t object) { return object && object == ShareCode::Moogle() && (ShareCode::ChaliceFollows() || ShareCode::MoogleAway()); }
 uint32_t ScriptGlobal(int n) { return ShareCode::Global(n); }
 uint32_t ScriptVar(uint32_t object, int n) { return ShareCode::Var(object, n); }
 int ScriptClass(const char* className) { return ShareCode::ClassNumber(className); }
@@ -1014,6 +1034,8 @@ void ShareFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     g_me = around.me; g_host = around.host; g_where = area;
     if (!g_shared) { g_shared = true; g_entered = g_now; }
     if (!g_leader.empty() && !g_answered && std::none_of(around.others.begin(), around.others.end(), [](const Traveller& t) { return t.id == g_leader; })) { g_leader.clear(); g_left = -1000; }
+    g_friendsAt.clear();
+    for (const Traveller& t : around.others) if (t.caravan == around.caravan) for (const Actor& a : t.actors) if (a.hp > 0) g_friendsAt.push_back({a.x, a.y, a.z});
     HeavyFrame(ctx, around);
     CageFrame(ctx, around);
     LootFrame(around);
@@ -1239,6 +1261,11 @@ void ShareTest(CpuContext* ctx) {
             Call(ctx, 0x8010F5BC, {o, uint32_t(-int(Mem::Read16(Mem::Read32(o + kWorkOf) + 0x1C))), p});
         if (what == "hurt" && in >> n >> x && n >= 0 && n < 64) if (const uint32_t o = Mem::Read32(kMonsters + uint32_t(n) * 4); Valid(o) && Alive(o)) Call(ctx, 0x8010F5BC, {o, uint32_t(-int(x)), p});
         if (what == "hp" && in >> n) Call(ctx, 0x8010F5BC, {p, uint32_t(n), 0});
+        if (what == "moogle") if (const uint32_t o = Moogle())
+            RT_LOG(RT_TAG_OS) << "test:   moogle at " << GetF(o + kAt) << " " << GetF(o + kAt + 8) << " seen " << (Mem::Read32(o + kSeen) & 3) << " carries " << (Mem::Read32(o + kCarries) != 0) << " leads " << !ChaliceFollows()
+                              << " circle " << GetF(kCircle) << " speed " << GetF(kSpeedNow) << " tired " << int32_t(Mem::Read32(kTired)) << " to one " << g_toOne << " friends " << g_friendsAt.size() << std::endl;
+        if (what == "fetch") { for (const uint32_t o : {p, Moogle()}) if (o && Mem::Read32(o + kCarries)) Drop(ctx, o); Mem::Write8(kMoogle, uint8_t(Mem::Read8(kMoogle) & 0x7F)); }      // the moogle is to carry it
+        if (what == "lift") if (const uint32_t o = Moogle(); o && Mem::Read32(o + kCarries)) Drop(ctx, o);
         if (what == "lift") Call(ctx, kPlayerCarry, {p, 0, Mem::Read32(kChalice), 1});
         if (what == "spells") for (uint32_t i = 0x1F5, t = Mem::Read32(kGameAt + kItemTable); i < 0x240; ++i)
             RT_LOG(RT_TAG_OS) << "spell " << i << " kind " << Mem::Read16(t + i * kRow + 2) << " sta " << Mem::Read16(t + i * kRow + 8) << " status " << Mem::Read16(t + i * kRow + 10) << " bank " << Mem::Read16(t + i * kRow + 0x12) << " scale " << Mem::Read16(t + i * kRow + 0x10) << std::endl;
@@ -1284,6 +1311,7 @@ void ShareTest(CpuContext* ctx) {
 
 void ShareAlone(CpuContext* ctx) {
     using namespace ShareCode;
+    g_friendsAt.clear();
     if (!g_shared) { ++g_now; LootTidy(); }         // what is picked up alone is gone for those who come later, too
     if (!g_leader.empty() && !g_answered) { g_leader.clear(); g_left = -1000; }        // left without a leader: our player answers
     if (!std::exchange(g_shared, false)) return;
@@ -1297,6 +1325,7 @@ void ShareAlone(CpuContext* ctx) {
 
 void ShareGone() {
     using namespace ShareCode;
+    g_friendsAt.clear(); g_away = 0; g_halted = g_toOne = 0;
     if (g_shared && g_any) { g_out.Set("a", g_where); Tell(g_out); }
     g_shared = false;
     g_heavy.clear(); g_loot.clear(); g_takenEarly.clear(); g_winners.clear(); g_grabs.clear(); g_gone.clear(); g_missing.clear(); g_lootTo = 0; g_aims.clear(); g_shown.clear();
@@ -1322,11 +1351,118 @@ extern "C" void online_itemcarry_80125650(CpuContext* ctx) {
 }
 REGISTER_NATIVE_FUNCTION_AS(0x80125650, online_itemcarry_80125650, "online_itemcarry_80125650");
 
-// There is one moogle for the caravan: he follows whoever keeps the chalice, and ours goes where theirs is.
+namespace FfccOnline {
+namespace ShareCode {
+// The caravan does without him. The game counts on somebody in the second place, so he is there: unseen, beside our player,
+// with nothing to carry and nothing to say.
+void KeepAway(CpuContext* ctx, uint32_t moogle, uint32_t leader) {
+    const auto registers = std::make_unique<CpuContext>(*ctx);
+    ctx->gpr[1] -= 0x100;
+    if (g_away != moogle) {
+        g_away = moogle;
+        Call(ctx, 0x80112058, {moogle, 0x400});                                     // endPSlotBit: the glow of being tired
+        Mem::Write32(kAura, 0); Mem::Write32(kTired, 0);
+        RT_LOG(RT_TAG_OS) << "online: the moogle stays away" << std::endl;
+    }
+    if (Mem::Read32(moogle + kCarries)) Drop(ctx, moogle);
+    if (Mem::Read32(moogle + kStateNow) == 2) Call(ctx, 0x80127838, {moogle, 0, 0, 0});
+    Mem::Write32(moogle + kSeen, Mem::Read32(moogle + kSeen) & ~3u);
+    Mem::Write8(kMoogle, uint8_t(Mem::Read8(kMoogle) | 0x80));
+    g_moogleOrder = true;
+    PutF(kSpeedNow, 0); Mem::Write32(kTrail, 0); Mem::Write32(kTrail + 4, 0);
+    PutAt(moogle, GetF(leader + kAt), GetF(leader + kAt + 4), GetF(leader + kAt + 8));
+    *ctx = *registers;
+}
+void BackAgain(uint32_t moogle) {
+    g_away = 0;
+    Mem::Write32(moogle + kSeen, Mem::Read32(moogle + kSeen) | 3);
+    Mem::Write8(kMoogle, uint8_t(Mem::Read8(kMoogle) & 0x7F));                        // and fetches the chalice, if nobody has it
+    g_moogleOrder = false;
+    RT_LOG(RT_TAG_OS) << "online: the moogle is back" << std::endl;
+}
+
+// Where he wants to be: in the middle of everybody on their feet. Whoever is too far off for the circle to reach them from
+// there does not count.
+struct Goal { std::array<float, 3> at; float spread; };
+Goal MoogleGoal(uint32_t moogle, uint32_t leader, float circle) {
+    const auto flat = [](const std::array<float, 3>& a, const std::array<float, 3>& b) { return std::hypot(a[0] - b[0], a[2] - b[2]); };
+    const std::array<float, 3> his = {GetF(moogle + kAt), GetF(moogle + kAt + 4), GetF(moogle + kAt + 8)}, ours = {GetF(leader + kAt), GetF(leader + kAt + 4), GetF(leader + kAt + 8)};
+    std::vector<std::array<float, 3>> all = g_friendsAt;
+    if (Mem::Read16(Mem::Read32(leader + kWorkOf) + 0x1C) != 0 || all.empty()) all.push_back(ours);
+    const auto spread = [&](const std::array<float, 3>& at) { float most = 0; for (const auto& p : all) most = std::max(most, flat(at, p)); return most; };
+    Goal goal{};
+    for (;;) {
+        goal.at = {};
+        for (const auto& p : all) for (size_t k = 0; k < 3; ++k) goal.at[k] += p[k] / float(all.size());
+        goal.spread = spread(goal.at);
+        if (all.size() == 1 || goal.spread < 0.95f * circle) break;
+        all.erase(std::max_element(all.begin(), all.end(), [&](const auto& a, const auto& b) {
+            const float x = flat(goal.at, a), y = flat(goal.at, b);
+            return std::abs(x - y) > 1 ? x < y : flat(his, a) < flat(his, b);
+        }));
+    }
+    // The middle can be inside a rock or across a river. Then he goes to whoever is nearest for a while.
+    if (g_toOne > 0 && all.size() > 1) {
+        goal.at = *std::min_element(all.begin(), all.end(), [&](const auto& a, const auto& b) { return flat(his, a) < flat(his, b); });
+        goal.spread = spread(goal.at);
+    }
+    return goal;
+}
+void LeadMoogle(CpuContext* ctx, uint32_t moogle, uint32_t leader) {
+    static float x = 0, z = 0;
+    const float circle = GetF(kCircle), wider = ChaliceCircle();
+    const float hx = GetF(moogle + kAt), hy = GetF(moogle + kAt + 4), hz = GetF(moogle + kAt + 8);
+    if (g_toOne > 0) --g_toOne;
+    const Goal goal = MoogleGoal(moogle, leader, circle);
+    // He rests within half of what the game takes for the circle. With friends far apart that has to be closer to the middle.
+    const float rest = std::clamp(2 * (0.85f * circle - goal.spread), 0.2f * circle / wider, circle / wider);
+    const float dx = goal.at[0] - hx, dy = goal.at[1] - hy, dz = goal.at[2] - hz, gap = std::hypot(dx, dz);
+    const float slides = GetF(kSpeedNow) / 0.05f * float(OptionsNow().pace) / 100;       // so far without another push, or he would run past it
+    const bool walks = Mem::Read32(moogle + kCarries) && Mem::Read32(moogle + kStateNow) == 0 && gap > rest * 0.5f;
+    g_halted = walks && std::hypot(hx - x, hz - z) < 0.2f ? g_halted + 1 : 0;
+    x = hx; z = hz;
+    if (g_halted > 25 && !g_friendsAt.empty()) { g_halted = 0; g_toOne = g_toOne > 0 ? 0 : 100; Mem::Write32(kTrail, 0); Mem::Write32(kTrail + 4, 0); }
+
+    std::array<uint32_t, 3> stands{}, way{};
+    for (uint32_t i = 0; i < 3; ++i) { stands[i] = Mem::Read32(leader + kAt + i * 4); way[i] = Mem::Read32(moogle + kWayTo + i * 4); }
+    const uint32_t off = Mem::Read32(moogle + kFarOff), reach = Mem::Read32(kCircle);
+    for (uint32_t i = 0; i < 3; ++i) PutF(leader + kAt + i * 4, goal.at[i]);
+    PutF(moogle + kWayTo, dx); PutF(moogle + kWayTo + 4, dy); PutF(moogle + kWayTo + 8, dz); PutF(moogle + kFarOff, std::hypot(dx, dy, dz));
+    PutF(kCircle, std::max(rest, 2 * slides));
+    func_8011B268(ctx);
+    for (uint32_t i = 0; i < 3; ++i) { Mem::Write32(leader + kAt + i * 4, stands[i]); Mem::Write32(moogle + kWayTo + i * 4, way[i]); }
+    Mem::Write32(moogle + kFarOff, off); Mem::Write32(kCircle, reach);
+}
+} // namespace ShareCode
+
+float ChaliceCircle() { return int16_t(ShareCode::Mem::Read16(ShareCode::kStage)) < 0xF ? float(OptionsNow().circle) / 100 : 1.0f; }
+} // namespace FfccOnline
+
+extern "C" void online_moogle_8011b268(CpuContext* ctx) {
+    using namespace ShareCode;
+    const uint32_t moogle = ctx->gpr[3], leader = Player(0);
+    if (!leader || moogle != Moogle()) { func_8011B268(ctx); return; }
+    if (MoogleAway()) { KeepAway(ctx, moogle, leader); return; }
+    if (g_away == moogle) BackAgain(moogle);
+    if (!FfccOnlineTravelling() || ChaliceFollows()) func_8011B268(ctx); else LeadMoogle(ctx, moogle, leader);
+}
+REGISTER_NATIVE_FUNCTION_AS(0x8011B268, online_moogle_8011b268, "online_moogle_8011b268");
+
+// There is one moogle for the caravan: whoever keeps the chalice leads him, and ours goes where theirs is.
 extern "C" void online_moogle_8011a94c(CpuContext* ctx) {
     using namespace ShareCode;
     const uint32_t moogle = ctx->gpr[3];
-    if (!ChaliceFollows() || !g_moogleTold) { func_8011A94C(ctx); return; }
+    if (!ChaliceFollows() || !g_moogleTold) {
+        const float speed = GetF(kSpeedNow), x = GetF(kDirection), y = GetF(kDirection + 4), z = GetF(kDirection + 8), length = std::hypot(x, y, z);
+        func_8011A94C(ctx);
+        if (OptionsNow().pace == 100 || speed <= 0.1f || length < 0.001f || GetF(kSpeedNow) <= 0) return;      // stands, or has just stopped
+        const auto registers = std::make_unique<CpuContext>(*ctx);
+        ctx->gpr[1] -= 0x100;
+        ctx->fpr[1].d = speed * float(OptionsNow().pace) / 100;
+        Call(ctx, kMoveVec, {moogle, Place(x / length, y / length, z / length), 1, 1, 0, 1});         // the same step again, but longer
+        *ctx = *registers;
+        return;
+    }
     const auto registers = std::make_unique<CpuContext>(*ctx);
     ctx->gpr[1] -= 0x100;
     if (Mem::Read32(moogle + kStateNow) == 2) Call(ctx, 0x80127838, {moogle, 0, 0, 0});
@@ -1359,10 +1495,10 @@ extern "C" void online_newitem_801259e4(CpuContext* ctx) {
     const uint32_t object = ctx->gpr[3];
     const auto registers = std::make_unique<CpuContext>(*ctx);
     ctx->gpr[1] -= 0x100;
-    if (!g_source.empty()) Remember(ctx, object, g_source + ":" + std::to_string(g_dropped++), mode, item);
+    if (!g_source.empty()) Remember(ctx, object, g_source + ":" + std::to_string(g_dropped++), mode, item, OptionsNow().loot == 1);
     else if (put && g_shared) {
         const std::string key = "p" + g_me + "-" + std::to_string(++g_putDown);
-        Remember(ctx, object, key, mode, item);
+        Remember(ctx, object, key, mode, item, false);
         Json row = Json::List();
         row.Add(key); row.Add(mode); row.Add(item);
         for (uint32_t i = 0; i < 3; ++i) row.Add(Hundred(GetF(object + kAt + i * 4)));
