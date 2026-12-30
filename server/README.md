@@ -76,7 +76,11 @@ that is running already takes the link over, unless somebody is playing: then it
 
 The game and the server carry the same version (`kVersion` in `online_client.h`, `VERSION` in `caravan_server.py`), the one of the
 release. A server only lets in games of its own version. The server list says "Outdated client" when the server is newer than the
-game and "Outdated server" when it is older, and such a server cannot be entered; the server refuses such games as well.
+game and "Outdated server" when it is older, and such a server cannot be entered.
+
+The server checks this itself, on every connection: the first message has to be `status` with the game's version in `v`. With another
+version or none, as in games up to 0.2.2, it names its own version and hangs up. Such a game cannot join, see the caravans or
+stay in one.
 
 **Never update a server before the release it belongs to is published**, or nobody can join. The order is: raise both versions, tag,
 publish the release, then update the server. This says whether it is time:
@@ -134,7 +138,7 @@ ended without leaving through the menu. The list and the camp show it as "3/4 pl
 - `hold` (a caravan, with the answer to its password if it has one) keeps a place while a character is chosen, for ten minutes
   at most; without a caravan it gives the place back.
 - `places` asks for so many places for one PC, before one more player there may join in camp or on the world map.
-- `open`, `hold` and `join` say the game's version in `v`; see "Versions".
+- `status`, with the game's version in `v`, is the first message of every connection; see "Versions".
 
 Enemies are for everybody who travels with the caravan, four at most, as in the original with that many players: more of them,
 with more health. Their health follows when somebody joins or leaves in the middle of a level, and wounds stay in proportion;

@@ -242,6 +242,7 @@ class Client:
         self.wants = None                # (door, since when): chooses a character for that caravan
         self.brought = (None, {})        # door and progress of the copy that this player opened a caravan with
         self.level = 0                   # for how many the level was filled with monsters
+        self.welcome = False             # has said the right version
         self.came = self.joined = time.time()
         self.place = ""                  # the last scene; kept while the next one loads
         self.parts = set()               # the parts of this level that the player has seen
@@ -496,13 +497,19 @@ class Server:
         if len(recent) >= 10:
             raise Refused("Too many wrong passwords. Wait a few minutes.")
 
-    def need_version(self, m):
+    def greet(self, client, m):
+        """The first message has to be "status" with the game's own version. Everybody else hears why not, and is disconnected."""
         theirs = m.get("v")
-        if theirs == VERSION:
-            return
-        if not isinstance(theirs, str) or not re.fullmatch(r"\d{1,4}\.\d{1,4}\.\d{1,4}", theirs) or newer(VERSION, theirs):
-            raise Refused(f"Outdated client. This server needs version {VERSION} of the game.")
-        raise Refused(f"Outdated server. It runs version {VERSION}, and your game is version {theirs}.")
+        if theirs == VERSION and m["op"] == "status":
+            client.welcome = True
+            return None
+        if theirs != VERSION and isinstance(theirs, str) and re.fullmatch(r"\d{1,4}\.\d{1,4}\.\d{1,4}", theirs) and newer(theirs, VERSION):
+            why = f"Outdated server. It runs version {VERSION}, and your game is version {theirs}."
+        else:
+            why = f"Outdated client. This server needs version {VERSION} of the game."
+        if m["op"] == "status":                # enough for the list of servers in that game to say so
+            return {"ok": True, "name": self.name, "proto": PROTO, "version": VERSION, "build": BUILD, "refused": why}
+        return {"ok": False, "error": why}
 
     async def right_password(self, cid, password, host):
         """For the web page. Wrong tries count together with those made in the game."""
@@ -545,7 +552,6 @@ class Server:
 
     def op_open(self, client, m):
         """Bring a caravan here from a member's copy, unless it is here already."""
-        self.need_version(m)
         copy = clean(m.get("copy"))
         cid = door_of(copy["id"])
         if cid not in self.caravans:
@@ -583,7 +589,6 @@ class Server:
         if client.caravan is not None or not isinstance(cid, str) or not re.fullmatch("[0-9a-f]{16}", cid):
             self.stop_choosing(client)
             return {}
-        self.need_version(m)
         copy = self.caravans.get(cid)                 # may not be open yet: a member brings it along on joining
         if copy and not self.let_in(client, copy, cid, m.get("proof")):
             return {"password": True}
@@ -608,7 +613,6 @@ class Server:
         return {}
 
     def op_join(self, client, m):
-        self.need_version(m)
         copy, cid = self.caravan(m.get("id")), m["id"]
         who = member(m.get("member"))
         players = m.get("n") if type(m.get("n")) is int and 1 <= m.get("n") <= PARTY else 1       # more after a lost connection
@@ -863,6 +867,10 @@ class Server:
                     break                     # not one of our clients
                 if banned:
                     client.send(dict({"ok": False, "error": BANNED}, **({"n": message["n"]} if "n" in message else {})))
+                    break
+                if not client.welcome and (reply := self.greet(client, message)):
+                    client.gone = "was refused: another version"
+                    client.send(dict(reply, **({"n": message["n"]} if "n" in message else {})))
                     break
                 try:
                     reply = handler(client, message)

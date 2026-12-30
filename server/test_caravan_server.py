@@ -7,14 +7,14 @@ cs.log = lambda line: None
 
 
 class Peer:
-    async def open(self, port):
+    async def open(self, port, greet=True):
         self.r, self.w = await asyncio.open_connection("127.0.0.1", port, limit=cs.MAX_LINE)
         self.events = []
+        if greet:
+            await self.ask("status", v=cs.VERSION)
         return self
 
     async def ask(self, op, **kw):
-        if op in ("open", "hold", "join"):
-            kw.setdefault("v", cs.VERSION)
         self.w.write(json.dumps(dict(kw, op=op)).encode() + b"\n")
         while True:
             m = json.loads(await asyncio.wait_for(self.r.readline(), 5))
@@ -56,8 +56,8 @@ class Meeting(unittest.IsolatedAsyncioTestCase):
         self.l.close()
         await asyncio.sleep(0.05)
 
-    async def peer(self):
-        self.peers.append(await Peer().open(self.port))
+    async def peer(self, greet=True):
+        self.peers.append(await Peer().open(self.port, greet))
         return self.peers[-1]
 
     async def open(self, p, copy):
@@ -106,16 +106,28 @@ class CaravanServer(Meeting):
         self.assertEqual((self.s.caravans, self.s.empty), ({}, {}))
         self.assertIn("Nobody", (await c.ask("join", id=cid, member=who(1)))["error"])
 
-    async def test_only_games_of_the_same_version_may_join(self):
-        a, b = await self.peer(), await self.peer()
-        self.assertEqual((await a.ask("status"))["version"], cs.VERSION)
+    async def test_only_games_of_the_same_version_may_connect(self):
+        a = await self.peer()
         cid = await self.open(a, caravan(1))
         await a.ask("join", id=cid, member=who(1))
+        old = [dict(op="open", copy=caravan(2)), dict(op="hold", id=cid), dict(op="join", id=cid, member=who(2, "Rolf")), dict(op="list"), dict(op="ping"), dict(op="challenge", id=cid)]
         for v, word in ((None, "Outdated client"), ("0.2.2", "Outdated client"), ("x", "Outdated client"), (5, "Outdated client"), ("99.0.0", "Outdated server")):
-            for op, kw in (("open", {"copy": caravan(2)}), ("hold", {"id": cid}), ("join", {"id": cid, "member": who(2, "Rolf")})):
-                got = await b.ask(op, v=v, **kw)
-                self.assertEqual((got["ok"], got["error"][:15]), (False, word), (op, v))
-        self.assertEqual(((await b.ask("list"))["caravans"][0]["players"], len(self.s.caravans)), (1, 1))
+            more = {} if v is None else {"v": v}
+            for m in old:
+                p = await self.peer(greet=False)
+                got = await p.ask(**m, **more)
+                self.assertEqual((got["ok"], got["error"][:15], len(got)), (False, word, 2), m)
+                self.assertEqual(await asyncio.wait_for(p.r.read(), 5), b"")                # disconnected
+            p = await self.peer(greet=False)
+            got = await p.ask("status", n=3, **more)                                         # hears the version, and nothing about who plays
+            self.assertEqual((got["version"], got["refused"][:15], got["n"], "players" in got), (cs.VERSION, word, 3, False))
+            p.tell("list")
+            self.assertEqual(await asyncio.wait_for(p.r.read(), 5), b"")
+        p = await self.peer(greet=False)
+        self.assertFalse((await p.ask("list", v=cs.VERSION))["ok"])                          # "status" comes first
+        await asyncio.sleep(0.05)
+        b = await self.peer()
+        self.assertEqual(((await b.ask("list"))["caravans"][0]["players"], len(self.s.caravans), len(self.s.clients)), (1, 1, 2))
         self.assertTrue(cs.newer("0.10.0", "0.9.9"))
         self.assertTrue((await b.ask("join", id=cid, member=who(2, "Rolf")))["joined"])
 
@@ -811,7 +823,7 @@ class AdminPage(Meeting):
         await asyncio.sleep(0.05)
         self.assertEqual(self.s.clients, set())
         for _ in range(3):
-            c = await self.peer()
+            c = await self.peer(greet=False)
             got = await c.ask("status", n=4)
             self.assertEqual((got["ok"], got["error"], got["n"]), (False, cs.BANNED, 4))
             self.assertEqual(await asyncio.wait_for(c.r.read(), 5), b"")
