@@ -3,6 +3,7 @@
 
 #include "../ffcc_wide.h"
 #include "../ffcc_menus.h"
+#include "online_ghosts.h"
 #include "online_map.h"
 #include "online_talk.h"
 
@@ -376,6 +377,42 @@ void Revive(CpuContext* ctx, const Scene& scene, const std::vector<Actor>& mine)
 
 } // namespace
 
+uint32_t FigureLoad(CpuContext* ctx, int kind, int number) { return Load(ctx, kind, number, 0, 0, false); }
+bool FigureMotion(CpuContext* ctx, uint32_t body, int slot, const char* name, int kind, int number) {
+    FromOurPool pool(ctx);
+    return Call(ctx, kLoadAnim, {body, Text(name), uint32_t(slot), 1, uint32_t(kind), uint32_t(number), 0xFFFFFFFFu, 0}) != 0;
+}
+void FigureDrop(CpuContext* ctx, uint32_t& body) { Delete(ctx, body); }
+void FigureLens(float (&view)[12], float (&proj)[16]) { const Lens l = Look3D(); std::copy(std::begin(l.view), std::end(l.view), view); std::copy(std::begin(l.proj), std::end(l.proj), proj); }
+bool FigureOnScreen(float x, float y, float z, float& sx, float& sy, float& depth) { return Project(Look3D(), x, y, z, sx, sy, depth); }
+
+extern uint32_t g_poseBlocks;
+static size_t g_figures = 0;
+void FiguresPose(CpuContext* ctx, const std::vector<Figure>& figures, uint32_t sceneFlags, float shade) {
+    g_figures = figures.size();
+    if (figures.empty()) return;
+    OurPoses poses;
+    for (const Figure& f : figures) {
+        const uint32_t model = Model(f.body);
+        if (!Ram(model)) continue;
+        poses.Room();
+        if (int32_t(Mem::Read32(f.body + 0x110)) != f.motion) { Call(ctx, kSetAnim, {f.body, uint32_t(f.motion), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0}); *f.frame = 0; }
+        if (const float end = ReadFloat(model + 0xC0); end > 0 && *f.frame >= end) *f.frame = std::fmod(*f.frame, end);
+        ctx->fpr[1].d = double(*f.frame);
+        Call(ctx, kSetFrame, {model});
+        for (uint32_t i = 0; i < 12; ++i) WriteFloat(Scratch() + kMatrixAt + i * 4, f.matrix[i]);
+        Call(ctx, kSetMatrix, {model, Scratch() + kMatrixAt});
+        Call(ctx, kCalcMatrix, {model});
+        if (f.visible) Call(ctx, kCalcSkin, {model});
+        WriteFloat(model + 0x9C, f.alpha);
+        Mem::Write8(model + 0xA0, uint8_t((Mem::Read8(model + 0xA0) & ~0x20) | (f.visible ? 0x20 : 0)));
+        Mem::Write32(f.body + 8, f.visible ? sceneFlags | 1u : sceneFlags & ~1u);
+        WriteFloat(f.body + 0xC, f.depth);
+        WriteFloat(f.body + 0x11C, shade);
+        g_poseBlocks = poses.block;
+    }
+}
+
 bool g_shown = false;                                    // the server knows us in some scene
 
 bool FriendStanding(const std::string& name) {
@@ -398,6 +435,8 @@ bool IsTown(const std::string& scene) {
 }
 
 void PeopleGone(CpuContext* ctx) {
+    GhostsGone(ctx);
+    g_figures = 0;
     StandsGone(ctx);
     for (auto& [key, p] : g_people) Undress(ctx, *p);
     g_people.clear();
@@ -462,7 +501,13 @@ void PeopleFrame(CpuContext* ctx, bool out) {
         static const std::string map = "world/0";
         g_shown = true;
         if (g_area != map) { PeopleGone(ctx); g_area = map; ShowMyself(map, g_time, {}, LocalPlayers(), LevelPlayers()); RT_LOG(RT_TAG_OS) << "online: scene " << map << std::endl; }
-        else if (g_time % 25 == 0) ShowMyself(map, g_time, {}, LocalPlayers(), LevelPlayers());
+        else {
+            static Cart told;
+            const std::optional<Cart> cart = MapCart();
+            const bool news = cart && (cart->stop != told.stop || cart->ship != told.ship || std::hypot(cart->x - told.x, cart->y - told.y, cart->z - told.z) > 0.5f);
+            if (cart && (g_time % 25 == 0 || (news && g_time % 4 == 0))) { ShowCart(map, g_time, LocalPlayers(), LevelPlayers(), *cart); told = *cart; }
+            else if (g_time % 25 == 0) ShowMyself(map, g_time, {}, LocalPlayers(), LevelPlayers());
+        }
         const Scene around = Around();
         if (around.area == map && around.friends < 2) TalkApart();
         MapFrame(ctx, around, map, true);
@@ -537,7 +582,7 @@ void PeopleWaiting() {
 
 uint32_t g_poseBlocks = 0;             // used this game frame
 void PeopleMemory(FfccSmooth::Regions& used) {
-    if (g_people.empty() || !g_stage) return;
+    if ((g_people.empty() && !g_figures) || !g_stage) return;
     used.push_back(FfccSmooth::StageUsed(g_stage));
     for (uint32_t half = 0; half < 2; ++half) used.emplace_back(kPoseMemory + half * kPoseBlocks * kPoseSize, (g_poseBlocks + 1) * kPoseSize);
 }

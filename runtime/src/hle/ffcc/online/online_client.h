@@ -137,6 +137,12 @@ struct Scene {
 };
 void ShowMyself(const std::string& area, int64_t time, const std::vector<Actor>& actors, int players, int level);   // players: on this PC; level: see online_scale.h; empty area: nowhere
 Scene Around();
+// ---- the other caravans, for whoever is on the world map
+struct Cart { float x = 0, y = 0, z = 0, turn = 0; bool ship = false; int stop = -1; };     // stop: the place it stands at, -1: on its way
+struct Journeying { std::string door, name, scene; bool seen = false; Cart cart; };          // scene: empty on the map; seen: the server knows a cart
+struct Journeys { std::vector<Journeying> others; std::map<std::string, int> players; };     // players: in every place ("river" for river_0 and river_1), friends included
+void ShowCart(const std::string& area, int64_t time, int players, int level, const Cart& cart);      // ShowMyself on the world map
+Journeys OnTheirWay();
 // Things that happen, for the members of this caravan in the same scene.
 class Json;
 void Tell(const Json& what);

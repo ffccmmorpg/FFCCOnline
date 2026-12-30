@@ -137,6 +137,9 @@ where its characters are and what they do, and hears about everyone else in the 
   filled with monsters; `members` passes that on, so that whoever comes later places the same ones. In camp `w` lists
   the other players on that PC (name, tribe, gender, look) and `b` says which of them (1 to 3) is still choosing a character;
   `members` passes both on, so that everybody has a row of their own.
+- On the world map `at` also has `m`: where the caravan stands, in which direction, whether on the ship, and its stop. Whoever is
+  on the map hears `map`: the other caravans (`c`, the 24 nearest) with that place or the scene they are in, and how many play in
+  each town and level (`h`).
 - `tell`: something that happened (a hit, a fallen monster, helping a friend up), passed on as `told` to the travellers of the
   same caravan in the same area. Strangers see each other but never affect each other.
   At most 16 characters see each other in one place; when more come, they are split into groups. The members of a caravan

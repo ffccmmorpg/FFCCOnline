@@ -3,6 +3,8 @@
 #pragma once
 #include "online_client.h"
 
+#include <optional>
+
 struct CpuContext;
 
 namespace FfccOnline {
@@ -15,6 +17,7 @@ void MapAway(const std::string& scene);                                         
 bool MapPads(uint16_t& buttons);                          // riding along: what the game gets instead of the controller
 bool MapStray();                                          // the friends have moved on while this PC was loading
 float MapFade();
+std::optional<Cart> MapCart();                            // where our caravan stands on the world map
 void MapDraw(CpuContext* ctx);                            // who drives, and the host's crown
 bool IsHost(const std::string& id);                       // wears the crown; only while friends are here
 bool TakeTravel(std::string& scene);                      // hooks: the scene to go to now, if any

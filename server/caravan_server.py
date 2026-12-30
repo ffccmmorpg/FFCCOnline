@@ -51,6 +51,8 @@ GRANT = 15                # the same for one more player on a PC, until that PC 
 LOST = ("lost the connection", "stopped answering and was taken out", "was replaced by a newer connection",
         "quit the game")      # a broken line often looks like the last
 RETURN = 45               # and for a traveller whose connection was lost
+MAP_TICKS = 2             # the world map's news go out every so many ticks
+MAP_MOST = 24             # caravans that one player sees there, the nearest first
 CROWD = 16                # characters who see each other in one place; more are split into groups
 PER_HOST = 16             # connections from one address, so that nobody can take every place
 NEW_PER_HOST = 60         # caravans one address may open in an hour
@@ -157,6 +159,13 @@ def on_map(area):
     return area.split("/")[0] == "world"
 
 
+def cart(value):
+    """Where a caravan stands on the world map: x, y, z in tenths, its turn in hundredths, on the ship, the stop it stands at (-1: on its way)."""
+    if not isinstance(value, list) or len(value) != 6 or not all(type(v) is int and abs(v) <= 20000 for v in value):
+        return None
+    return value
+
+
 def door_of(cid):
     return hashlib.sha256(("door" + cid).encode()).hexdigest()[:16]
 
@@ -246,6 +255,8 @@ class Client:
         self.since = 0.0
         self.at = ""                     # this player's entry in "seen", ready to send
         self.saw = ""
+        self.cart = None                 # where its caravan was last seen on the world map
+        self.mapped = ""                 # the last news of the map it got
         self.size = 1                    # characters on this PC
         self.players = 1                 # the same, on the map too
         self.mates = []                  # who the others are, from the camp
@@ -478,7 +489,8 @@ class Server:
             self.record("leave", f"{gone} after {span(time.time() - client.joined)}", client)
         self.stop_choosing(client)
         cid, client.caravan = client.caravan, None
-        client.area = client.at = client.saw = client.place = ""
+        client.area = client.at = client.saw = client.place = client.mapped = ""
+        client.cart = None
         client.parts, client.hp = set(), {}
         if cid is None:
             return
@@ -765,10 +777,12 @@ class Server:
         self.falls(client, people)
         if not area or area != client.area:
             moved = area.split("/")[0] != client.area.split("/")[0]
-            client.area, client.since, client.saw = area, time.monotonic(), ""
+            client.area, client.since, client.saw, client.mapped = area, time.monotonic(), "", ""
             if moved:                      # friends in camp can follow
                 self.announce(cid)
         client.size = max(1, len(people), client.players)
+        if on_map(area):
+            client.cart = cart(m.get("m")) or client.cart
         entry = json.dumps({"id": client.id, "c": cid, "t": m.get("t"), "p": people}, separators=(",", ":"))
         client.at = entry if area and people and len(entry) <= MAX_AT else ""
         return None
@@ -854,7 +868,37 @@ class Server:
                 if line != c.saw and c.send_text(line):
                     c.saw = line
 
+    def journeys(self):
+        """For the world map: the caravans on their way, and how many play in each place. A caravan is where its host is."""
+        rows, here = [], {}
+        for cid, out in self.travelling.items():
+            for c in out:
+                if c.place and not on_map(c.place):
+                    scene = plain(c.place, 15)
+                    here[scene] = here.get(scene, 0) + c.size
+            lead = next((c for c in out if c.place), None)
+            at = next((c.cart for c in out if c.cart), None)
+            if lead and (at or not on_map(lead.place)):
+                rows.append({"c": cid, "n": self.caravans[cid]["name"], "w": "" if on_map(lead.place) else plain(lead.place, 15), "m": at or []})
+        return rows, here
+
+    def tell_map(self):
+        watching = [c for c in self.clients if c.caravan and on_map(c.area)]
+        if not watching:
+            return
+        rows, here = self.journeys()
+        counts = json.dumps(here, separators=(",", ":"))
+        for c in watching:
+            others = [r for r in rows if r["c"] != c.caravan]
+            if len(others) > MAP_MOST:
+                mine = c.cart or [0, 0, 0]
+                others.sort(key=lambda r: math.dist(r["m"][:3], mine[:3]) if r["m"] else math.inf)
+            line = '{"ev":"map","c":%s,"h":%s}\n' % (json.dumps(others[:MAP_MOST], separators=(",", ":")), counts)
+            if line != c.mapped and c.send_text(line):
+                c.mapped = line
+
     async def run(self):
+        ticks = 0
         while True:
             await asyncio.sleep(TICK)
             try:
@@ -867,6 +911,9 @@ class Server:
                 if len(self.news) > 1000:
                     self.news = {h: n for h, n in self.news.items() if time.monotonic() - n[1] < NEWS_BURST * NEWS_PACE}
                 self.tick()
+                ticks += 1
+                if ticks % MAP_TICKS == 0:
+                    self.tell_map()
             except Exception as e:         # keep the others moving whatever happens
                 log(f"internal error {type(e).__name__}: {e}")
 

@@ -23,6 +23,8 @@ the screen, where the original needed a Game Boy Advance for everybody.
 - **Towns are shared.** You meet the players of other caravans there, with their names, up to 16 characters at a time.
 - **Ghosts in levels.** Other caravans in the same level appear see-through. You see them play, but nobody gets in anybody's way.
 - **Your caravan stays together.** Fights, bosses, loot, puzzles, conversations and the journey across the world map are shared.
+- **See who else is travelling.** The world map shows the other caravans on the road and beside the places they are in, and the
+  preview of a town or level says how many players are there.
 - **Drop in and out.** Join a level halfway, come back after a lost connection, and carry on when the host leaves.
 - **No waiting for the network.** Everybody's own PC moves their characters and decides what hits them.
 - **The caravan is yours.** Every member keeps a copy of its progress, so anybody can open it again. Whoever opens it is the host:

@@ -421,6 +421,7 @@ struct Session {
     int ready = 0;
     bool matesNew = false;
     Scene scene;                      // under the lock
+    Journeys journeys;                // under the lock
     std::deque<Json> tells;           // under the lock
     std::vector<Told> told;           // under the lock
     Clock::time_point lastPing{}, retryAt{};
@@ -463,6 +464,19 @@ struct Session {
             }
             ++scene.serial;
         }
+        if (m["ev"].Text() == "map") {
+            journeys = Journeys();
+            for (const Json& row : m["c"].Items()) {
+                Journeying j;
+                j.door = row["c"].Text(); j.name = row["n"].Text(); j.scene = row["w"].Text();
+                if (const std::vector<Json>& v = row["m"].Items(); v.size() == 6) {
+                    j.seen = true;
+                    j.cart = {float(v[0].Int()) / 10, float(v[1].Int()) / 10, float(v[2].Int()) / 10, float(v[3].Int()) / 100, v[4].Int() != 0, int(v[5].Int())};
+                }
+                if (!j.door.empty() && j.door.size() <= 16 && j.name.size() <= 14 && journeys.others.size() < 24) journeys.others.push_back(std::move(j));
+            }
+            journeys.players = m["h"].Numbers();
+        }
         if (m["ev"].Text() == "told" && told.size() < 1000) told.push_back({m["from"].Text(), std::make_shared<const Json>(m["m"]), m["from"].Text() == scene.host});
         // Not back in by itself: that would throw the other one out. What is played from here on stays on this PC.
         if (m["ev"].Text() == "bye") { view.joined = false; view.trouble = m["why"].Text().substr(0, 100); out = false; view.away = false; }
@@ -500,7 +514,7 @@ struct Session {
         return false;
     }
 
-    void Lost() { std::lock_guard g(lock); view.connected = false; tells.clear(); told.clear(); { const uint64_t n = scene.serial; scene = Scene(); scene.serial = n + 1; } view.away = out; }
+    void Lost() { std::lock_guard g(lock); view.connected = false; tells.clear(); told.clear(); journeys = Journeys(); { const uint64_t n = scene.serial; scene = Scene(); scene.serial = n + 1; } view.away = out; }
 
     bool Prove(Json& request, const std::string& own, const std::string& password, Result& r) {
         if (own.empty() && password.empty()) return true;
@@ -932,7 +946,7 @@ Pending SetOut() {
         r.state = Result::Done;
     });
 }
-void ShowMyself(const std::string& area, int64_t time, const std::vector<Actor>& actors, int players, int level) {
+static void Show(const std::string& area, int64_t time, const std::vector<Actor>& actors, int players, int level, const Json& cart) {
     Json people = Json::List();
     for (const Actor& a : actors) people.Add(WriteActor(a));
     Session& s = Current();
@@ -940,10 +954,19 @@ void ShowMyself(const std::string& area, int64_t time, const std::vector<Actor>&
     s.here = players;
     if (!s.view.connected) return;
     s.myself = Json().Set("op", "at").Set("a", area).Set("t", time).Set("p", people).Set("n", players).Set("s", level);
+    if (!cart.IsNull()) s.myself.Set("m", cart);
     s.myselfNew = true;
     if (s.scene.area != area && !s.scene.others.empty()) { s.scene.others.clear(); ++s.scene.serial; }
     s.wake.notify_all();
 }
+void ShowMyself(const std::string& area, int64_t time, const std::vector<Actor>& actors, int players, int level) { Show(area, time, actors, players, level, Json()); }
+void ShowCart(const std::string& area, int64_t time, int players, int level, const Cart& c) {
+    Json v = Json::List();
+    for (const float f : {c.x * 10, c.y * 10, c.z * 10, c.turn * 100}) v.Add(int64_t(std::lround(f)));
+    v.Add(int(c.ship)); v.Add(c.stop);
+    Show(area, time, {}, players, level, v);
+}
+Journeys OnTheirWay() { Session& s = Current(); std::lock_guard g(s.lock); return s.journeys; }
 void CampPlayers(std::vector<Character> mates, int ready) {
     Json list = Json::List();
     for (const Character& c : mates) list.Add(Json().Set("name", c.name).Set("tribe", c.tribe).Set("gender", c.gender).Set("look", c.look));
