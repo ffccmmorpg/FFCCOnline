@@ -486,15 +486,13 @@ struct PendingFrameCapture {
 };
 
 std::optional<PendingFrameCapture> encode_frame_capture(const wgpu::CommandEncoder& encoder,
-                                                        const webgpu::PresentSource& source) {
+                                                        const webgpu::PresentSource& source, uint32_t currentFrame,
+                                                        bool shown) {
   const uint32_t requestedFrame = g_captureFrame.load(std::memory_order_acquire);
-  const uint32_t currentFrame = gfx::current_frame();
   if (requestedFrame == UINT32_MAX || currentFrame < requestedFrame) return std::nullopt;
+  // A frame that never reaches the screen may be missing most of its scene. Take the next one that does.
+  if (!shown) return std::nullopt;
   g_captureFrame.store(UINT32_MAX, std::memory_order_release);
-  if (currentFrame != requestedFrame) {
-    Log.error("Missed requested frame capture {} (current frame {})", requestedFrame, currentFrame);
-    return std::nullopt;
-  }
   if (!source.texture || source.size.width == 0 || source.size.height == 0) {
     Log.error("Frame {} capture has no present-source texture", currentFrame);
     return std::nullopt;
@@ -1372,7 +1370,7 @@ std::vector<PresentationJob> encode_sealed_frame(gfx::SealedFrame& sealedFrame, 
   gfx::efb_ram::encode_async_downloads(encoder);
   auto image = acquire_presentation_image(ctx.snapshotWidth, ctx.snapshotHeight);
   encode_presentation_snapshot(encoder, ctx.presentSource, *image, true);
-  auto pendingFrameCapture = encode_frame_capture(encoder, ctx.presentSource);
+  auto pendingFrameCapture = encode_frame_capture(encoder, ctx.presentSource, ctx.logicalFrame, !ctx.skipPresentation);
   {
     const wgpu::CommandBufferDescriptor cmdBufDescriptor{
         .label = "Presentation command buffer",
