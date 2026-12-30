@@ -550,7 +550,7 @@ void StandUndressed(CpuContext* ctx, const std::string& key) {
 }
 void StandsGone(CpuContext* ctx) {
     using namespace StandCode;
-    for (auto& [key, f] : g_friends) { Leave(*f); EndSlots(ctx, *f); Forget(ctx, Object(f->index)); }
+    for (auto& [key, f] : g_friends) { Leave(*f); EndSlots(ctx, *f); Forget(ctx, Object(f->index)); ShareLetGo(ctx, Object(f->index)); }
     g_rings.clear(); g_coloured = g_coloured && CaravanPlayers() > 0;        // our own colour stays while the friends are out of sight
     g_friends.clear(); g_lasting.clear(); g_out = Json::List(); g_count = 0;
 }

@@ -891,16 +891,18 @@ void CageFrame(CpuContext* ctx, const Scene& around) {
     const int ours = PlayerNumber(holder);
     if (holder && ours < 0 && g_cageAt.size() == 4) {
         Mem::Write8(cage + kHangs, Mem::Read8(cage + kHangs) & ~0x11);
+        Mem::Write32(cage + kHangsOn, Player(0));       // the myrrh mirrors who carried it, long after: not a stand-in, they go
         PutAt(cage, float(g_cageAt[0].Int()) / 100, float(g_cageAt[1].Int()) / 100, float(g_cageAt[2].Int()) / 100);
         for (const uint32_t at : {kTurnAt, kTurnGoal}) PutF(cage + at, float(g_cageAt[3].Int()) / 100);
         g_cageAt.clear();
         Note("the cage is down");
         return;
     }
-    if (ours < 0 || g_cageOurs) return;
-    if (around.host == g_me) { g_cageOurs = true; Mem::Write32(Global(595), uint32_t(ours)); return; }
+    if (ours < 0) return;
+    // Asked anew each time: whoever is there first counts as the host until the real one has loaded, too.
+    if ((g_cageOurs = around.host == g_me)) { Mem::Write32(Global(595), uint32_t(ours)); return; }
     const uint32_t friendly = Stand(around.host + "/0");
-    if (!friendly || !Mem::Read32(friendly + kModel)) return;
+    if (!friendly || !Mem::Read32(friendly + kModel)) return;        // not here yet
     HandCage(ctx, cage, friendly);
     int place = LocalPlayers() + (Mem::Read8(kOnePlayer) ? 1 : 0);          // the second place is the moogle's
     for (const Traveller& t : around.others) place += t.caravan == around.caravan && t.id != around.host && t.id < g_me;
@@ -945,7 +947,7 @@ uint32_t ScriptObject(const char* className, int number) {
 
 void ShareLetGo(CpuContext* ctx, uint32_t stand) {
     using namespace ShareCode;
-    if (const uint32_t cage = Cage(), me = Player(0); me && stand && CageHolder(cage) == stand) HandCage(ctx, cage, me);
+    if (const uint32_t cage = Cage(), me = Player(0); me && Mem::Read32(me + kModel) && stand && CageHolder(cage) == stand) HandCage(ctx, cage, me);
 }
 
 float ShareFade() { using namespace ShareCode; return std::clamp(float(g_now - g_left) / 45.0f, 0.0f, 1.0f) * (g_left > 0 ? 1.0f : 0.0f); }
