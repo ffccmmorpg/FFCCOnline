@@ -59,10 +59,17 @@ void Pass(uint64_t key, Values& values, float furthest, bool fromNothing = false
     for (size_t i = 0; i < values.size(); ++i) if (std::fabs(now->second[i] - from[i]) > furthest) from = now->second;
     for (size_t i = 0; i < values.size(); ++i) values[i] = from[i] + (now->second[i] - from[i]) * FfccSmooth::Part();
 }
+constexpr uint32_t kHandDrawn = 0x800EE828u, kHandDrawnEnd = kHandDrawn + 0x100;      // CMenuPcs::DrawCursor
+// Whoever has a hand drawn: where two are chosen from, the first one is only drawn in every other frame, and the second would
+// be taken for it. The caller's address is in the stack frame above DrawCursor's.
+uint32_t DrawnFor(const CpuContext* ctx) {
+    if (ctx->lr < kHandDrawn || ctx->lr >= kHandDrawnEnd) return ctx->lr;
+    return Memory::Read32(Memory::Read32(ctx->gpr[1]) + 4);
+}
 void PassRect(CpuContext* ctx, uint32_t kind, uint32_t places, uint32_t texture) {     // the first `places` floats say where
     Values v{};
     for (uint32_t i = 0; i < places; ++i) v[i] = float(ctx->fpr[1 + i].d);
-    Pass(WorldKey(kind, ctx->lr, float(ctx->fpr[texture].d), float(ctx->fpr[texture + 1].d)), v, 250);
+    Pass(WorldKey(kind, DrawnFor(ctx), float(ctx->fpr[texture].d), float(ctx->fpr[texture + 1].d)), v, 250);
     for (uint32_t i = 0; i < places; ++i) ctx->fpr[1 + i].d = v[i];
 }
 } // namespace

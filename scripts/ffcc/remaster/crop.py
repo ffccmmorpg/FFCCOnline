@@ -251,7 +251,11 @@ def levels(picture, soft):
     if not soft and cover < 1:
         for level in out[1:]:
             edge = np.quantile(level[1], 1 - cover)
-            level[1] = level[1] * (.5 / max(edge, .1))
+            if edge <= .5:
+                level[1] = level[1] * (.5 / max(edge, .1))
+            else:                           # covers too much: thinner at the rims, but what is solid stays solid
+                edge = min(edge, .9)
+                level[1] = np.where(level[1] < edge, level[1] * (.5 / edge), 1 - (1 - level[1]) * (.5 / (1 - edge)))
     return [np.clip(np.concatenate([c, a * 255], -1) + .5, 0, 255).astype(np.uint8) for c, a in out]
 
 

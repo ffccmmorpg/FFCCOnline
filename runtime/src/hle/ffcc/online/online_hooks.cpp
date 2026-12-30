@@ -86,6 +86,10 @@ bool ModeScreen() { return g_frame - g_modeSeen < 4; }
 // The mode screen listens 50 frames after it appears, and also remembers a press from its very first frame. A press that
 // reached the game before our menu listens would go on without asking "Local or Online".
 constexpr int kModeListens = 52;
+// Between single and multiplayer the highlight moves at once, but the script knows the new choice only nine frames later.
+constexpr int kModeMoves = 14;
+int g_modeSettles = 0;           // until this frame the choice may still change
+bool g_modeChosen = false;       // pressed meanwhile: it counts for what is chosen then
 int g_titleLeft = -1000;         // the title was fading out after a choice
 bool ModeOpens() { return ModeScreen() ? g_frame - g_modeSince < kModeListens : g_frame - g_titleLeft < 4; }
 void HoldChoice() {
@@ -124,7 +128,25 @@ uint16_t Held(int player, uint16_t before) {
 }
 
 bool g_skipped = false;          // the opening was left early
+bool g_skipWanted = false;       // ... or will be, once that can be done
 bool Opening() { return !g_loaded && SceneName() == "ff44_1"; }
+// What the script does at the end (jump_to_world). Near its beginning it has the next place loaded in the background, and
+// that would go on into the memory of the scene that follows: the diary came out of it bent beyond recognition.
+void LeaveOpening(CpuContext* ctx) {
+    if (!Opening()) g_skipWanted = false;
+    if (!g_skipWanted || ::Memory::Read32(kGame + 0xCB28)) return;
+    const CpuContext saved = *ctx;
+    ctx->gpr[1] -= 0x400;
+    const bool loaded = GameCall(ctx, 0x80035980) && GameCall(ctx, 0x80052660);     // CMapPcs::IsLoadMapCompleted, CPartPcs::IsLoadPartCompleted
+    *ctx = saved;
+    if (!loaded) return;
+    g_skipWanted = false; g_skipped = true;
+    constexpr uint32_t kGraphic = 0x80268E90u, kBars = kGraphic + 4 + 3 * 0x2C;
+    ::Memory::Write32(kBars + 0x10, 0); ::Memory::Write32(kBars, 1); ::Memory::Write32(kBars + 4, 1);        // screenSuperFade(0, 1): the film's black bars
+    ::Memory::Write32(kGraphic + 0xE4, 0); ::Memory::Write32(kGraphic + 0xC0, 0);       // no motion blur, no depth blur
+    PutString(kGame + 0xCB30, "ffcc_5", 16);                     // loadCFlat('ffcc_5')
+    ::Memory::Write32(kGame + 0xCB28, 1);
+}
 
 bool g_following = false;
 enum class Detour { None, Out, Back } g_detour = Detour::None;     // from the map to another place on it
@@ -310,11 +332,7 @@ void PadFrame() {
     static const int test = std::getenv("WIICOMPILED_SKIP_OPENING") ? std::atoi(std::getenv("WIICOMPILED_SKIP_OPENING")) : 0;     // for tests: in this frame of it
     static int openingFor = 0;
     openingFor = Opening() ? openingFor + 1 : 0;
-    if (Opening() && (down & kStart || (test && openingFor == test))) {
-        g_skipped = true;                                        // what the script does at the end: loadCFlat('ffcc_5')
-        PutString(kGame + 0xCB30, "ffcc_5", 16);
-        ::Memory::Write32(kGame + 0xCB28, 1);
-    }
+    if (Opening() && (down & kStart || (test && openingFor == test))) g_skipWanted = true;
 
     if (g_press > 0 && --g_press == 0) { SendToGame(); return; }
     if (g_press > 0) { SilencePads(); return; }
@@ -328,6 +346,9 @@ void PadFrame() {
         last = buttons;
         return;
     }
+    if (!ModeScreen()) g_modeChosen = false;
+    if (ModeScreen() && !MenuOpen() && down & (kUp | kDown | kLeft | kRight))
+        g_modeSettles = std::max(g_frame, g_modeSince + kModeListens) + kModeMoves;
     if (ModeOpens()) { HoldChoice(); g_before &= uint16_t(~(kA | kStart)); g_leaving = false; if (!MenuOpen()) return; }        // still held when it listens: pressed then
     if (!ModeScreen()) { g_leaving = false; return; }
     if (g_leaving) return;
@@ -361,8 +382,13 @@ void PadFrame() {
         } else if (!MenuOpen()) g_swallow = true;
         return;
     }
-    if (!(down & (kA | kStart)) || ReadScript(2009) != 1) return;
+    if (ReadScript(2009) != 1) return;
+    const bool chosen = down & (kA | kStart);
+    if (g_frame < g_modeSettles) { HoldChoice(); g_modeChosen |= chosen; return; }
+    if (!chosen && !g_modeChosen) return;
     if (ReadScript(2010) == 1) { OpenMenu(); SilencePads(); }
+    else if (g_modeChosen) SendToGame();
+    g_modeChosen = false;
 }
 
 // ---- the caravan's progress into the game
@@ -622,6 +648,7 @@ extern "C" void online_pad_80020494(CpuContext* ctx) {
     FfccMenus::Frame(ctx, menus, alone);
     if (FfccMenus::Paused() && g_travelling && g_loaded) PeopleWaiting();
     PadFrame();
+    LeaveOpening(ctx);
     SkipPress();
 }
 REGISTER_NATIVE_FUNCTION_AS(0x80020494, online_pad_80020494, "online_pad_80020494");
