@@ -223,7 +223,7 @@ private:
 
 Caravan ReadCaravan(const Json& j) {
     Caravan c;
-    c.door = j["id"].Text(); c.name = j["name"].Text(); c.out = j["out"].Text(); c.head = j["head"].Text(); c.where = j["where"].Text();
+    c.door = j["id"].Text(); c.name = j["name"].Text(); c.out = j["out"].Text(); c.head = j["head"].Text(); c.where = j["where"].Text(); c.onMap = j["map"].True();
     if (c.where.size() > 15 || c.where.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos) c.where.clear();
     c.crest = int(j["crest"].Int()) & 3; c.prizes = int(j["prizes"].Int()) & 1; c.online = int(j["online"].Int()); c.members = int(j["members"].Int());
     c.players = int(std::clamp<int64_t>(j["players"].Int(-1), -1, 99)); c.limit = int(std::clamp<int64_t>(j["limit"].Int(4), 2, 4)); c.choosing = int(std::clamp<int64_t>(j["choosing"].Int(), 0, 99));

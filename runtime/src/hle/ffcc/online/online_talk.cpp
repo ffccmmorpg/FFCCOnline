@@ -68,7 +68,7 @@ std::map<std::string, Friend> g_friends;
 
 int g_now = 0, g_serial = 0, g_toldAt = -1000, g_holdUntil = 0, g_arrived = 0, g_diffAt = 0, g_nearSince = 0;
 bool g_prepared = false;                             // this level began with everybody getting ready
-bool g_company = false, g_story = true, g_first = true, g_mirroring = false, g_joining = false;
+bool g_company = false, g_story = true, g_first = true, g_mirroring = false, g_joining = false, g_unlessNear = false;
 std::string g_me, g_host, g_area;
 Json g_events = Json::List();
 bool g_any = false;
@@ -241,6 +241,7 @@ void StandBeside(const Scene& around) {
     }
     if (!best) return;
     g_joining = false;
+    if (const uint32_t p = Player(0); g_unlessNear && p && std::hypot(best->x - GetF(p + 0x15C), best->z - GetF(p + 0x164)) < 60) return;
     const bool one = Mem::Read8(kGameAt + 8) != 0;   // then the second place is the moogle's
     for (uint32_t i = 0; i < (one ? 1u : 4u); ++i) if (const uint32_t p = Player(i)) for (const uint32_t at : {0x15Cu, 0x168u}) {
         PutF(p + at, best->x); PutF(p + at + 4, best->y + 1); PutF(p + at + 8, best->z);
@@ -340,7 +341,7 @@ void TalkGone() {
 
 void TalkApart() { TalkCode::g_friends.clear(); }
 bool TalkHolding() { return TalkCode::g_holdUntil != 0; }
-void TalkJoin(bool join) { TalkCode::g_joining = join; TalkCode::g_nearSince = 0; }
+void TalkJoin(bool join, bool unlessNear) { TalkCode::g_joining = join; TalkCode::g_unlessNear = unlessNear; TalkCode::g_nearSince = 0; }
 bool TalkJoining() { return TalkCode::g_joining; }
 
 void TalkWindow(CpuContext* ctx) {

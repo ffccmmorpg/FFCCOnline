@@ -36,7 +36,7 @@ PROGRESS = ("stamp", "history", "data", "year", "played")
 MAX_HISTORY = 1000       # stamps of earlier saves in a copy
 HOLD = 600               # seconds a caravan stays here after its last member has gone
 IDLE_SECONDS = 25          # clients ping every 8 s; a silent one must not keep the monsters frozen for its friends
-BUILD = "10"
+BUILD = "11"
 TICK = 0.08
 MAX_AT = 2048             # bytes of one "at"
 HOST_GRACE = 15           # seconds: a leader who comes later than this does not take over an area
@@ -417,7 +417,8 @@ class Server:
                 "players": self.taken(cid), "limit": copy["limit"], "choosing": self.choosing(cid),
                 "online": len(self.online(cid)), "members": len(copy["members"]), "year": copy["year"],
                 "played": copy["played"], "head": head.name if head else "", "out": out[0].name if out else "", "party": len(out),
-                "where": next((c.area.split("/")[0] for c in out if c.area and not on_map(c.area)), "")}
+                "where": next((c.area.split("/")[0] for c in out if c.area and not on_map(c.area)), ""),
+                "map": any(c.area and on_map(c.area) for c in out)}
 
     def members(self, cid):
         here = {c.uid for c in self.online(cid)}

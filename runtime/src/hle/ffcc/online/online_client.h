@@ -47,6 +47,7 @@ struct Caravan {
     std::string name, out;          // out: who is travelling with it
     std::string head;               // the host, who sets out first and whose progress counts; empty: an older server does not say
     std::string where;              // the scene the travellers are in; empty: on the world map
+    bool onMap = false;             // some of them are on the world map; an older server does not say
     int crest = 0, online = 0, members = 0, year = 1, party = 0;     // party: how many are out
     int prizes = 0;                 // kOneEach, kShared
     int players = -1, limit = 4;    // how many places are taken, whoever still chooses a character included (-1: an older server does not say), of how many

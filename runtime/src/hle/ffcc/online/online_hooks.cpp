@@ -11,6 +11,7 @@
 #include "online_map.h"
 #include "online_make.h"
 #include "online_menu.h"
+#include "online_monsters.h"
 #include "online_people.h"
 #include "online_prizes.h"
 #include "online_share.h"
@@ -124,18 +125,20 @@ bool g_skipped = false;          // the opening was left early
 bool Opening() { return !g_loaded && SceneName() == "ff44_1"; }
 
 bool g_following = false;
+enum class Detour { None, Out, Back } g_detour = Detour::None;     // from the map to another place on it
 void Notice(const std::string& text, int seconds) { g_notice = text; g_noticeUntil = g_frame + seconds * 25; }
 
 void EndJourney() {
     if (!g_travelling) return;
     g_travelling = g_loaded = g_following = false;
+    g_detour = Detour::None;
     TalkJoin(false);
     Disconnect();
     RT_LOG(RT_TAG_OS) << "online: journey ended" << std::endl;
 }
 
-void Load(const std::string& scene) {
-    if (scene == "world" && SceneName() == scene) return;        // the map does not survive being loaded over itself
+void Load(std::string scene) {
+    if (scene == "world" && SceneName() == scene) { scene = "ffcc_2"; g_detour = Detour::Out; }       // the map does not survive being loaded over itself: by way of a small scene, in the dark
     PutString(kGame + 0xCB30, scene, 16);
     ::Memory::Write32(kGame + 0xCB28, 1);
 }
@@ -164,6 +167,9 @@ void GoTo() {
 // "Join your friends": from the world map straight to their scene, and after them if they have moved on meanwhile.
 int g_followed = 0, g_followedAt = 0, g_mapSince = 0;
 void FollowFriends() {
+    if (g_detour == Detour::Out && SceneName() == "ffcc_2") { Load("world"); g_detour = Detour::Back; }
+    if (g_detour == Detour::Back && SceneName() == "world") g_detour = Detour::None;
+    if (g_detour != Detour::None) return;
     if (std::string scene; g_loaded && !g_newcomers && TakeTravel(scene)) { g_following = false; Load(scene); return; }
     if (!g_following && g_loaded && !g_newcomers && MapStray()) { g_following = true; g_followed = 0; }
     if (!g_following || !g_loaded || g_newcomers) { g_mapSince = 0; return; }
@@ -178,6 +184,22 @@ void FollowFriends() {
     if (!g_followed) return;
     if (!TalkJoining() || g_frame - g_followedAt > 2500) { g_following = false; TalkJoin(false); return; }
     if (!where.empty() && where != now && g_followed < 4 && g_frame - g_followedAt > 250) { ++g_followed; g_followedAt = g_frame; Travel(where); }
+}
+
+// After everybody has fallen, each player leaves the game over page ("ffcc_2") in their own time. Whoever continues first
+// starts the area again. If friends are on their way already, we go to them instead of starting alone.
+std::string ContinueWith(const std::string& next) {
+    const Caravan caravan = Look().caravan;                      // we are nowhere on that page, so these are the others
+    const std::string to = !caravan.where.empty() ? caravan.where : caravan.onMap ? "world" : "";
+    if (to.empty()) return next;
+    if (to != next) {
+        ::Memory::Write32(ScriptVariable(59), 9);
+        ::Memory::Write32(ScriptVariable(60), 1);
+        if (to.substr(0, to.find('_')) != next.substr(0, next.find('_'))) ForgetLevel();
+    }
+    if (to != "world") { g_following = true; g_followed = 1; g_followedAt = g_frame; TalkJoin(true, true); }
+    RT_LOG(RT_TAG_OS) << "online: continues with the friends in " << to << std::endl;
+    return to;
 }
 
 void HoldPads() {
@@ -391,6 +413,9 @@ void SetUpFamilies(CpuContext* ctx) {
 void SceneChange(CpuContext* ctx, uint32_t name) {
     std::string next;
     for (uint32_t i = 0; i < 15; ++i) { const char c = char(::Memory::Read8(name + i)); if (!c) break; next += c; }
+    if (g_travelling && g_loaded && next != "world" && SceneName() == "ffcc_2") {
+        if (const std::string to = ContinueWith(next); to != next) { next = to; PutString(name, next, 16); }
+    }
     if (g_travelling && g_loaded) MapLeaving(next);
     if (next == "ffcc_5" && (std::exchange(g_skipped, false) || (g_travelling && !g_loaded))) FfccSoundFiles::LeaveOpening(ctx);
     if (!g_travelling || g_loaded || next != "ffcc_5") return;
@@ -473,7 +498,7 @@ void DrawNotice(CpuContext* ctx) {
     waiting = stuck;
     stored = v.stored;
     if (!v.trouble.empty() && v.trouble != g_lastNotice) { g_lastNotice = v.trouble; Notice(v.trouble, 10); }
-    const float dark = std::max(ShareFade(), MapFade());
+    const float dark = g_detour != Detour::None ? 1.0f : std::max(ShareFade(), MapFade());
     const std::string line = LineTrouble(v);
     if (g_frame > g_noticeUntil && dark <= 0 && line.empty()) return;
     Painter p(ctx);

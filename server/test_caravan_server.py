@@ -356,10 +356,11 @@ class CaravanServer(Meeting):
         cid, a, b = await self.together()
         await a.ask("setout")
         where = lambda: [e["caravan"]["where"] for e in b.events if e["ev"] == "members"][-1]
-        for area, scene in (("river_0/23", "river_0"), ("river_1/5", "river_1"), ("", "")):
+        for area, scene in (("river_0/23", "river_0"), ("river_1/5", "river_1"), ("", ""), ("world/0", "")):
             a.tell("at", a=area, t=1, p=[[0]] if area else [])
             await a.ask("ping"); await b.ask("ping")
             self.assertEqual(where(), scene)
+            self.assertEqual([e["caravan"]["map"] for e in b.events if e["ev"] == "members"][-1], area == "world/0")
 
     async def test_a_silent_line_is_given_up(self):
         before, cs.IDLE_SECONDS = cs.IDLE_SECONDS, 0.3
