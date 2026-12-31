@@ -705,8 +705,7 @@ def actor(name, hp):
     return [0, 100, 0, 0, 0, 0, 0, 1000, "idle", 100, 1, 0, 0, 0, 0, 0xFFFFFFFF, hp, 8, name, 0]
 
 
-class AdminPage(Meeting):
-    """The log, the bans and the page itself, over real connections."""
+class AdminMeeting(Meeting):
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
@@ -748,6 +747,10 @@ class AdminPage(Meeting):
 
     def told(self, **want):
         return [(l["who"], l["w"]) for l in self.admin.journal.recent if all(l[k] == v for k, v in want.items())]
+
+
+class AdminPage(AdminMeeting):
+    """The log, the bans and the page itself, over real connections."""
 
     async def test_the_log_tells_a_journey(self):
         cid, a, b = await self.together()
@@ -964,6 +967,87 @@ class AdminPage(Meeting):
         self.assertIsNone(bans.hit("10.1.2.3"))
 
 
+class TwoServers(AdminMeeting):
+    """One admin's page for two servers: this one asks the other, over real connections."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.far = cs.Server("Far away", 16, 50)
+        self.far_folder = tempfile.TemporaryDirectory()
+        key = "k" * 40
+        admin_web.write(os.path.join(self.far_folder.name, "servers.json"), {"key": key})
+        said, cs.log = cs.log, lambda line: None
+        self.far_admin = admin_web.Admin(self.far, cs, self.far_folder.name, 90)
+        cs.log = said
+        self.far_web = await asyncio.start_server(self.far_admin.serve, "127.0.0.1", 0, limit=16 * 1024)
+        self.port = self.far_web.sockets[0].getsockname()[1]
+        self.admin.key = key
+        self.admin.others = [admin_web.Other(f"http://127.0.0.1:{self.port}", key)]
+
+    async def asyncTearDown(self):
+        self.far_web.close()
+        self.admin.others[0].hang_up()
+        await super().asyncTearDown()
+        if self.far_admin.journal.file:
+            self.far_admin.journal.file.close()
+        self.far_folder.cleanup()
+
+    async def test_one_login_shows_and_changes_both(self):
+        for path in ("/api/servers", "/api/at/1/state"):
+            self.assertEqual((await self.http(path))[0], 401)
+        self.assertEqual((await self.http("/api/at/1/ban", {"address": "10.0.0.9"}))[0], 401)
+        self.assertEqual(self.far_admin.bans.list, [])
+        await self.log_in()
+        self.assertEqual([(s["name"], s["there"]) for s in (await self.get("/api/servers"))["servers"]], [(self.s.name, True), ("Far away", True)])
+        self.assertEqual((await self.get("/api/at/1/state"))["name"], "Far away")
+        self.assertEqual((await self.get("/api/state"))["name"], self.s.name)
+        self.assertEqual((await self.http("/api/at/1/ban", {"address": "10.0.0.9", "reason": "test"}))[0], 200)
+        self.assertEqual(([b["address"] for b in self.far_admin.bans.list], self.admin.bans.list), (["10.0.0.9"], []))
+        self.assertEqual(len((await self.get("/api/at/1/logs?k=ban&q=10.0.0.9"))["lines"]), 1)
+        self.assertEqual(len((await self.get("/api/at/1/logs?k=ban&q=nobody"))["lines"]), 0)
+        self.assertIn("periods", await self.get("/api/at/1/stats"))
+        status, _, body = await self.http("/api/at/1/unban", {"address": "10.0.0.8"})
+        self.assertEqual((status, json.loads(body)["error"]), (400, "That ban is gone already."))
+        for path in ("/api/at/0/state", "/api/at/2/state", "/api/at/1/servers", "/api/at/1/brief"):
+            self.assertEqual((await self.http(path))[0], 404, path)
+        for what in ("login", "logout", "password"):
+            self.assertEqual((await self.http("/api/at/1/" + what, {"password": "x"}))[0], 404, what)
+
+    async def test_the_key_opens_only_what_the_other_page_needs(self):
+        here, self.web = self.web, self.far_web
+        try:
+            good, bad = "X-Admin: 1\r\nX-Servers-Key: " + "k" * 40 + "\r\n", "X-Admin: 1\r\nX-Servers-Key: nope\r\n"
+            self.assertEqual((await self.http("/api/state", headers=good))[0], 200)
+            for headers in (bad, "X-Servers-Key: \r\n", ""):
+                self.assertEqual((await self.http("/api/state", headers=headers))[0], 401)
+            for what in ("login", "logout", "password"):
+                self.assertEqual((await self.http("/api/" + what, {"password": "x"}, headers=good))[0], 403, what)
+            self.assertEqual((await self.http("/api/at/1/state", headers=good))[0], 403)
+            self.assertEqual((await self.http("/api/servers", headers=good))[0], 403)
+            self.far_admin.key = ""                                                # no file, no way in
+            self.assertEqual((await self.http("/api/state", headers="X-Servers-Key: \r\n"))[0], 401)
+        finally:
+            self.web = here
+
+    async def test_a_silent_server_does_not_stop_the_page(self):
+        await self.log_in()
+        other = self.admin.others[0]
+        await self.get("/api/servers")
+        self.far_admin.key = "another" * 6
+        status, _, body = await self.http("/api/at/1/state")
+        self.assertEqual((status, b"does not accept the key" in body), (502, True))
+        self.far_web.close()
+        for _ in range(2):                                                         # the second one does not even try
+            status, _, body = await self.http("/api/at/1/state")
+            self.assertEqual((status, json.loads(body)["error"]), (502, "Far away does not answer."))
+        self.assertEqual([s["there"] for s in (await self.get("/api/servers"))["servers"]], [True, False])
+        self.assertEqual((await self.get("/api/state"))["name"], self.s.name)
+        self.far_admin.key = self.admin.key
+        self.far_web = await asyncio.start_server(self.far_admin.serve, "127.0.0.1", self.port, limit=16 * 1024)
+        other.silent = 0
+        self.assertEqual((await self.get("/api/at/1/state"))["name"], "Far away")
+
+
 class PublicPage(Meeting):
     async def asyncSetUp(self):
         await super().asyncSetUp()
@@ -1020,6 +1104,30 @@ class PublicPage(Meeting):
         self.assertEqual((await self.http("/api/password", {"id": cid, "password": "moogle & co"}, ip="10.0.0.2"))[0], 200)
         self.s.banned = lambda host: host == "10.0.0.3"
         self.assertEqual((await self.http("/api/password", {"id": cid, "password": "moogle & co"}, ip="10.0.0.3"))[0], 403)
+
+    async def ask(self, first, *headers):
+        r, w = await asyncio.open_connection("127.0.0.1", self.web.sockets[0].getsockname()[1])
+        w.write("\r\n".join([first + " HTTP/1.1", *headers, "", ""]).encode())
+        head, _, body = (await asyncio.wait_for(r.read(), 10)).partition(b"\r\n\r\n")
+        w.close()
+        return head.decode(), body
+
+    async def test_only_the_pages_of_the_other_servers_may_ask(self):
+        friend = "https://play.example.org"
+        self.page.others = public_web.sites(friend + "/, https://b.example.org:8443")
+        self.assertEqual(json.loads((await self.http("/api/caravans"))[1])["others"], [friend, "https://b.example.org:8443"])
+        self.assertIn(f"connect-src 'self' {friend} https://b.example.org:8443;", (await self.ask("GET /"))[0])
+        for path in ("/api/caravans", "/api/ping"):
+            self.assertIn("Access-Control-Allow-Origin: " + friend, (await self.ask("GET " + path, "Origin: " + friend))[0])
+            for other in ("https://evil.example.org", "null", friend + ".evil.org"):
+                self.assertNotIn("Access-Control", (await self.ask("GET " + path, "Origin: " + other))[0])
+        before = await self.ask("OPTIONS /api/password", "Origin: " + friend, "Access-Control-Request-Method: POST")
+        self.assertIn("204", before[0]); self.assertIn("Access-Control-Allow-Headers: Content-Type", before[0])
+        self.assertNotIn("Access-Control", (await self.ask("OPTIONS /api/password", "Origin: https://evil.example.org"))[0])
+        for bad in ("play.example.org", "https://play.example.org/page", "https://a.org; script-src *", "javascript:x"):
+            with self.assertRaises(SystemExit):
+                public_web.sites(bad)
+        self.assertEqual(public_web.sites(""), [])
 
 
 if __name__ == "__main__":

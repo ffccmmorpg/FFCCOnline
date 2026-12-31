@@ -3,3 +3,4 @@
 # Servers you add in the game are kept apart from this file, in UserData/online/servers.json.
 
 Moonbase = ffcconline.duckdns.org:27440
+New York = ffcconline-us.duckdns.org:27440
