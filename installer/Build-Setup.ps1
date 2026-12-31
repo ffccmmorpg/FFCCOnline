@@ -33,7 +33,15 @@ if (-not ($flags -match 'MKW_CPPWINRT')) {                      # else those of 
     if ($sdk) { $flags += "-DMKW_CPPWINRT_INCLUDE_DIR=$(& $slash $sdk.FullName)" }
 }
 Run cmake @flags
+$regions = @()
+foreach ($r in 'usa', 'japan') {                                 # the same source with the addresses of the other discs
+    Run python "$repo\scripts\ffcc\region_tree.py" $r "$Work\$r\tree"
+    $theirs = $flags | ForEach-Object { if ($_ -eq "$repo\runtime") { "$Work\$r\tree\runtime" } elseif ($_ -eq "$Work\build") { "$Work\$r\build" }
+        elseif ($_ -like '-DCMAKE_CXX_FLAGS=*') { "$_ -DFFCC_$($r.ToUpperInvariant())=1" } else { $_ } }
+    Run cmake @theirs
+    $regions += '--region', "$r=$Work\$r\tree,$Work\$r\build"
+}
 if (Test-Path -LiteralPath "$Work\kit") { Remove-Item -LiteralPath "$Work\kit" -Recurse -Force }
-Run python "$PSScriptRoot\make_kit.py" "$Work\build" "$Work\kit" --toolchain "$Tools\llvm-mingw" --dotnet $Dotnet --jobs $Jobs
+Run python "$PSScriptRoot\make_kit.py" "$Work\build" "$Work\kit" --toolchain "$Tools\llvm-mingw" --dotnet $Dotnet --jobs $Jobs @regions
 $list = if ($Servers) { @('--servers', (Full $Servers '')) } else { @() }
 Run python "$PSScriptRoot\make_setup.py" "$Work\kit" $Out @list

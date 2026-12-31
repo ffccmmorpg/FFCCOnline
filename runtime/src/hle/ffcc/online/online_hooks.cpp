@@ -2,9 +2,12 @@
 //
 // A caravan's journey uses the game's single-player path. The world's progress comes from the caravan's copy in place
 // of a memory card; the characters come from this PC and never leave it.
+#include "../ffcc_rate.h"
 #include "../ffcc_wide.h"
 #include "../ffcc_sound_files.h"
+#include "online_scale.h"
 #include "online_skip.h"
+#include "online_sound.h"
 #include "online_draw.h"
 #include "online_link.h"
 #include "../ffcc_controls.h"
@@ -12,6 +15,7 @@
 #include "online_map.h"
 #include "online_make.h"
 #include "online_menu.h"
+#include "online_options.h"
 #include "online_monsters.h"
 #include "online_people.h"
 #include "online_prizes.h"
@@ -71,7 +75,7 @@ std::string g_notice, g_lastNotice;
 
 uint32_t ScriptVariable(int index) {
     uint32_t values = 0;
-    return ::Memory::TryRead32(kScript + 0xC, values) && values >= 0x80000000u ? values + uint32_t(index) * 4 : 0;
+    return ::Memory::TryRead32(kScript + 0xC, values) && values >= 0x80000000u ? values + uint32_t(ScriptNumber(index)) * 4 : 0;
 }
 uint32_t ReadScript(int index) { const uint32_t a = ScriptVariable(index); return a ? ::Memory::Read32(a) : 0; }
 
@@ -151,13 +155,14 @@ void LeaveOpening(CpuContext* ctx) {
 
 bool g_following = false;
 enum class Detour { None, Out, Back } g_detour = Detour::None;     // from the map to another place on it
-void Notice(const std::string& text, int seconds) { g_notice = text; g_noticeUntil = g_frame + seconds * 25; }
+void Notice(const std::string& text, int seconds) { g_notice = text; g_noticeUntil = g_frame + seconds * kGameRate; }
 
 void EndJourney() {
     if (!g_travelling) return;
     g_travelling = g_loaded = g_following = false;
     g_detour = Detour::None;
     TalkJoin(false);
+    MapAway("title");
     Disconnect();
     RT_LOG(RT_TAG_OS) << "online: journey ended" << std::endl;
 }
@@ -166,6 +171,7 @@ void Load(std::string scene) {
     if (scene == "world" && SceneName() == scene) { scene = "ffcc_2"; g_detour = Detour::Out; }       // the map does not survive being loaded over itself: by way of a small scene, in the dark
     PutString(kGame + 0xCB30, scene, 16);
     ::Memory::Write32(kGame + 0xCB28, 1);
+    MapAsked();
 }
 
 void Travel(const std::string& scene) {
@@ -205,7 +211,8 @@ void FollowFriends() {
         else if (g_mapSince > 250) { g_following = false; Notice("Your friends are on the world map.", 6); }
         return;
     }
-    g_mapSince = 0;
+    if (now.empty()) return;
+    if (std::exchange(g_mapSince, 0) && !g_followed) g_following = false;      // left the map in another way: with them, or as their host
     if (!g_followed) return;
     if (!TalkJoining() || g_frame - g_followedAt > 2500) { g_following = false; TalkJoin(false); return; }
     if (!where.empty() && where != now && g_followed < 4 && g_frame - g_followedAt > 250) { ++g_followed; g_followedAt = g_frame; Travel(where); }
@@ -378,7 +385,7 @@ void PadFrame() {
     static const int test = std::getenv("WIICOMPILED_SKIP_OPENING") ? std::atoi(std::getenv("WIICOMPILED_SKIP_OPENING")) : 0;     // for tests: in this frame of it
     static int openingFor = 0;
     openingFor = Opening() ? openingFor + 1 : 0;
-    if (Opening() && (down & kStart || (test && openingFor == test))) g_skipWanted = true;
+    if (Opening() && ((down & kStart && !g_travelling) || (test && openingFor == test))) g_skipWanted = true;
 
     if (UpdateFrame(down, uint16_t(down | repeats))) { SilencePads(); return; }
     if (g_press > 0 && --g_press == 0) { SendToGame(); return; }
@@ -537,6 +544,7 @@ void SceneChange(CpuContext* ctx, uint32_t name) {
         if (const std::string to = ContinueWith(next); to != next) { next = to; PutString(name, next, 16); }
     }
     if (g_travelling && g_loaded) MapLeaving(next);
+    SoundLeaving(ctx);
     if (next == "ffcc_5" && (std::exchange(g_skipped, false) || (g_travelling && !g_loaded))) FfccSoundFiles::LeaveOpening(ctx);
     if (!g_travelling || g_loaded || next != "ffcc_5") return;
     PutString(name, "world", 16);
@@ -570,12 +578,17 @@ void KeepProgress(CpuContext* ctx) {
     RT_LOG(RT_TAG_OS) << "online: progress handed over, year " << year << std::endl;
 }
 
+// Where Z opens the caravan's options: on the map, and with player 1's menu open.
+bool OnMap() {
+    uint32_t world = 0;
+    return ::Memory::Read32(kMenuPcs + 0x740) == 1 && ::Memory::TryRead32(kWorldState, world) && world >= 0x80000000u && ::Memory::Read8(kMenuPcs + 0xD) != 0 &&
+           ::Memory::Read16(world + 0x1C) == 4 && ::Memory::Read16(world + 0x10) == 2 && ::Memory::Read8(kMenuPcs + 0x13) == 0;      // m_wmMenuRequest, m_menuMode, m_mainState, m_wmMoveExit
+}
+bool OptionsHere() { return g_travelling && g_loaded && !PrizesOpen() && (FfccMenus::Open(0) || OnMap()); }
+
 // On the map: who plays on this PC, and how to get to where that is changed ("Set Out" on the wheel). The game never says.
 void DrawParty(CpuContext* ctx) {
-    uint32_t world = 0;
-    if (::Memory::Read32(kMenuPcs + 0x740) != 1 || !::Memory::TryRead32(kWorldState, world) || world < 0x80000000u) return;
-    if (::Memory::Read8(kMenuPcs + 0xD) == 0 || ::Memory::Read16(world + 0x1C) != 4 || ::Memory::Read16(world + 0x10) != 2 || ::Memory::Read8(kMenuPcs + 0x13) != 0) return;     // m_wmMenuRequest, m_menuMode, m_mainState, m_wmMoveExit
-    if (FfccMenus::Paused()) return;
+    if (!OnMap() || FfccMenus::Paused()) return;
     const std::string words = FfccControls::Hint("B: Party & Menu");
     Painter p(ctx);
     p.Text(-200, -200, " ", kCream, 0.7f);
@@ -604,7 +617,7 @@ std::string LineTrouble(const View& v) {
 
 void DrawNotice(CpuContext* ctx) {
     static bool opening = false;
-    if (Opening() != opening) { opening = !opening; if (opening) Notice(FfccControls::Hint("START: Skip the opening"), 6); }
+    if (Opening() != opening) { opening = !opening; if (opening && !(g_travelling && CaravanPlayers() > 1)) Notice(FfccControls::Hint("START: Skip the opening"), 6); }
     if (!g_travelling || (!g_loaded && !opening)) return;
     static bool waiting = false;
     static int stored = 0;
@@ -618,7 +631,8 @@ void DrawNotice(CpuContext* ctx) {
     waiting = stuck;
     stored = v.stored;
     if (!v.trouble.empty() && v.trouble != g_lastNotice) { g_lastNotice = v.trouble; Notice(v.trouble, 10); }
-    const float dark = g_detour != Detour::None ? 1.0f : std::max(ShareFade(), MapFade());
+    const float dark = g_detour != Detour::None ? 1.0f : MapFade();
+    ShareDark(ctx);
     const std::string line = LineTrouble(v);
     if (g_frame > g_noticeUntil && dark <= 0 && line.empty()) return;
     Painter p(ctx);
@@ -640,11 +654,16 @@ void DrawNotice(CpuContext* ctx) {
 void ShowNotice(const std::string& text, int seconds) { Notice(text, seconds); }
 
 std::string TradeName(int trade) {
+#if FFCC_JAPAN                      // our own menus are in English
+    static const char* const names[8] = {"Blacksmith", "Tailor", "Farmer", "Rancher", "Miller", "Fisherman", "Merchant", "Alchemist"};
+    return names[trade & 7];
+#else
     std::string out;
     uint32_t text = 0;
     if (::Memory::TryRead32(0x80214140u + uint32_t(trade & 7) * 4, text) && text >= 0x80000000u && text < 0x81800000u)
         for (uint32_t i = 0; i < 16; ++i) { const char c = char(::Memory::Read8(text + i)); if (!c) break; out += c; }
     return out;
+#endif
 }
 
 } // namespace FfccOnline
@@ -655,6 +674,7 @@ using namespace FfccOnline;
 std::filesystem::path FfccOnlineCardFolder() { return g_travelling ? CardFolder(CurrentJourney().caravan.id) : std::filesystem::path(); }
 bool FfccSoloOnTitle() { return ModeScreen() && ReadScript(2010) == 0; }
 bool FfccOnlineTravelling() { return g_travelling && g_loaded; }
+bool FfccOnlineOut() { return g_travelling && (g_loaded || Opening()); }      // the opening included
 void FfccOnlineSceneChange(CpuContext* ctx, uint32_t name) { SceneChange(ctx, name); }
 
 extern "C" void online_draw_8009631c(CpuContext* ctx) {
@@ -677,6 +697,7 @@ extern "C" void online_draw_8009631c(CpuContext* ctx) {
     SkipDraw(ctx);
     DrawVersion(ctx);
     DrawUpdate(ctx);
+    OptionsDraw(ctx, OptionsHere());
     FfccControls::Draw(ctx, ModeScreen() && !MenuOpen());
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8009631C, online_draw_8009631c, "online_draw_8009631c");
@@ -692,12 +713,14 @@ extern "C" void online_pad_80020494(CpuContext* ctx) {
         alone = false;
         menus &= std::any_of(t.actors.begin(), t.actors.end(), [](const Actor& a) { return a.menu; });
     }
-    SkipPads(g_travelling && g_loaded);
+    SkipPads(FfccOnlineOut());
+    OptionsFrame();
+    OptionsPads(OptionsHere());
     FfccMenus::Frame(ctx, menus, alone);
     if (FfccMenus::Paused() && g_travelling && g_loaded) PeopleWaiting();
     PadFrame();
     LeaveOpening(ctx);
-    SkipPress();
+    if (SkipPress() && Opening()) g_skipWanted = true;
 }
 REGISTER_NATIVE_FUNCTION_AS(0x80020494, online_pad_80020494, "online_pad_80020494");
 
@@ -790,7 +813,8 @@ std::vector<Character> PartyMates() {                            // players 2 to
         const uint32_t slot = ::Memory::Read32(kPartySlots + i * 4), work = kCaravanWork + slot * 0xC30;
         if (slot >= 8 || !::Memory::Read32(work + 0x3A4)) continue;
         Character c;
-        for (uint32_t n = 0; n < 7; ++n) if (const char l = char(::Memory::Read8(work + 0x3CA + n))) c.name += l; else break;
+        for (uint32_t n = 0; n < kNameBytes; ++n) if (const char l = char(::Memory::Read8(work + 0x3CA + n))) c.name += l; else break;
+        c.name = PlainName(c.name);
         c.tribe = ::Memory::Read16(work + 0x3E0) & 3; c.gender = ::Memory::Read16(work + 0x3E2) & 1; c.look = ::Memory::Read16(work + 0x3E4) & 3;
         out.push_back(std::move(c));
     }

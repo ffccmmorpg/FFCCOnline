@@ -4,15 +4,31 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 struct CpuContext;
 
 namespace FfccOnline {
 
-void PeopleFrame(CpuContext* ctx, bool travelling);     // once per game frame, before models are drawn
+void PeopleFrame(CpuContext* ctx, bool out);            // once per game frame, before models are drawn
 void PeopleWaiting();                                   // in its place while the menus hold the game: friends keep hearing from us
 void PeopleNames(CpuContext* ctx);                      // over the finished picture
 void PeopleMemory(FfccSmooth::Regions& used);           // what the friends use of the memory outside the game's own
+// Things of ours that are drawn like characters, from the same memory (the carts in online_ghosts.cpp).
+struct Figure {
+    uint32_t body = 0;
+    float matrix[12] = {};
+    int motion = 0;
+    float* frame = nullptr;                             // runs on by itself; starts again at the motion's end
+    float alpha = 1, depth = 0;
+    bool visible = false;
+};
+uint32_t FigureLoad(CpuContext* ctx, int kind, int number);                  // 0: there is none, or no room for it
+bool FigureMotion(CpuContext* ctx, uint32_t body, int slot, const char* name, int kind, int number);
+void FigureDrop(CpuContext* ctx, uint32_t& body);
+void FiguresPose(CpuContext* ctx, const std::vector<Figure>& figures, uint32_t flags, float shade);          // all of this frame's; flags, shade: of something the game shows
+void FigureLens(float (&view)[12], float (&proj)[16]);
+bool FigureOnScreen(float x, float y, float z, float& sx, float& sy, float& depth);       // in the menus' 640x448 space
 void PeopleGone(CpuContext* ctx);                       // the scene is about to be thrown away
 std::string SceneName();                                // the running script, e.g. "village_0"
 bool FriendStanding(const std::string& scene);           // somebody of the caravan is here and on their feet

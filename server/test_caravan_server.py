@@ -244,6 +244,39 @@ class CaravanServer(Meeting):
             m = [e for e in a.events if e["ev"] == "members"][-1]
             self.assertEqual({x["name"]: x["b"] for x in m["members"]}, {"Mira": 0, "Rolf": seen})
 
+    async def test_the_host_changes_the_options(self):
+        a, b = await self.peer(), await self.peer()
+        cid = await self.open(a, caravan(1))
+        first = await a.ask("join", id=cid, member=who(1))
+        self.assertEqual([first["copy"][k] for k in cs.RULES], [0, 0, 4, 1, 100, 100])            # a copy from before there were any
+        await b.ask("join", id=cid, member=who(2, "Tom"))
+        refused = await b.ask("rules", moogle=0)
+        self.assertFalse(refused["ok"]); self.assertIn("Mira", refused["error"])
+        for bad in ({"loot": 2}, {"circle": 201}, {"circle": 99}, {"pace": 0}, {"moogle": 2}, {"moogle": True}, {"limit": 1}, {"limit": 5}, {"prizes": "1"}):
+            self.assertFalse((await a.ask("rules", **bad))["ok"], bad)
+        self.assertEqual([self.s.caravans[cid][k] for k in cs.RULES], [0, 0, 4, 1, 100, 100])
+        b.events.clear()
+        self.assertTrue((await a.ask("rules", moogle=0, circle=150, pace=200, limit=2, prizes=1, loot=1))["ok"])
+        await b.ask("ping")
+        told = [e["caravan"] for e in b.events if e["ev"] == "members"][-1]
+        self.assertEqual([told[k] for k in cs.RULES], [1, 1, 2, 0, 150, 200])
+        self.assertEqual([(await b.ask("setout"))["ok"], (await a.ask("setout"))["ok"]], [False, True])
+        copy = (await b.ask("setout"))["copy"]                                                  # and on the way
+        self.assertEqual([copy[k] for k in cs.RULES], [1, 1, 2, 0, 150, 200])
+        self.assertTrue((await a.ask("rules", moogle=1))["ok"])
+        self.assertEqual([self.s.caravans[cid][k] for k in cs.RULES], [1, 1, 2, 1, 150, 200])
+        b.close(); await asyncio.sleep(0.05)
+        c = await self.peer()
+        self.assertFalse((await c.ask("rules", moogle=0))["ok"])                                # with no caravan at all
+
+    async def test_the_limit_cannot_go_below_who_is_there(self):
+        a, b, c = await self.peer(), await self.peer(), await self.peer()
+        cid = await self.open(a, caravan(1))
+        for n, p in enumerate((a, b, c)):
+            await p.ask("join", id=cid, member=who(n + 1, "Mira" + "abc"[n]))
+        self.assertFalse((await a.ask("rules", limit=2))["ok"])
+        self.assertTrue((await a.ask("rules", limit=3))["ok"])
+
     async def test_the_rule_for_prizes_travels_with_the_caravan(self):
         a, b = await self.peer(), await self.peer()
         for n, copy, rule in ((1, caravan(1), 0), (2, caravan(2, prizes=1), 1)):
@@ -624,6 +657,42 @@ class CaravanServer(Meeting):
         self.s.kept[cid] = {"x": (1, 0, "elsewhere")}
         self.s.expire()
         self.assertEqual((self.s.kept, self.s.taken(cid)), ({}, 1))
+
+    async def test_the_map_shows_other_caravans_and_who_plays_where(self):
+        self.s.max_players = 9
+        a, b, c = await self.peer(), await self.peer(), await self.peer()
+        await self.travel(a, 1, "Mira", caravan(1)); await self.travel(b, 2, "Rolf", caravan(2, "Alfi")); await self.travel(c, 3, "Tom", caravan(1))
+        async def on_map(p, cart, **kw):
+            p.tell("at", a="world/0", t=1, p=[], n=1, s=1, m=cart, **kw); await p.ask("ping")
+        def news(p):
+            p.events.clear(); self.s.tell_map()
+        async def heard(p):
+            await p.ask("ping"); return [e for e in p.events if e["ev"] == "map"]
+        await on_map(a, [2290, 7099, 4741, -215, 0, 0]); await on_map(b, [1221, 7479, 4492, 0, 0, -1])
+        news(a)
+        self.assertEqual(await heard(a), [{"ev": "map", "c": [{"c": cs.door_of(caravan(2)["id"]), "n": "Alfi", "w": "", "m": [1221, 7479, 4492, 0, 0, -1]}], "h": {}}])
+        news(a); self.assertEqual(await heard(a), [])                                     # nothing new
+        b.tell("at", a="river_0/2", t=2, p=[], n=2, s=1); c.tell("at", a="river_1/2", t=2, p=[], n=1, s=1); await b.ask("ping"); await c.ask("ping")
+        b.events.clear(); c.events.clear(); news(a)
+        self.assertEqual([(e["c"][0]["w"], e["c"][0]["m"][:3], e["h"]) for e in await heard(a)], [("river_0", [1221, 7479, 4492], {"river_0": 2, "river_1": 1})])
+        self.assertEqual((await heard(b), await heard(c)), ([], []))                     # not on the map
+        for junk in ("x", [1, 2], [1, 2, 3, 4, 5, 1.5], [1, 2, 3, 4, 5, 1 << 40], [True] * 6):
+            await on_map(a, junk)
+        self.assertEqual(next(x for x in self.s.clients if x.name == "Mira").cart, [2290, 7099, 4741, -215, 0, 0])
+        await b.ask("leave")
+        news(a)
+        self.assertEqual([(e["c"], e["h"]) for e in await heard(a)], [([], {"river_1": 1})])
+
+    async def test_the_map_shows_the_nearest(self):
+        self.s.max_players = self.s.max_caravans = 40
+        a = await self.peer(); await self.travel(a, 1, "Mira", caravan(1))
+        a.tell("at", a="world/0", t=1, p=[], n=1, s=1, m=[0, 0, 0, 0, 0, 0]); await a.ask("ping")
+        for i in range(2, 30):
+            b = await self.peer(); await self.travel(b, i, "Rolf", caravan(i))
+            b.tell("at", a="world/0", t=1, p=[], n=1, s=1, m=[(40 - i) * 10, 0, 0, 0, 0, 0]); await b.ask("ping")
+        a.events.clear(); self.s.tell_map(); await a.ask("ping")
+        seen = [r["m"][0] for r in [e for e in a.events if e["ev"] == "map"][-1]["c"]]
+        self.assertEqual(seen, [(40 - i) * 10 for i in range(29, 29 - cs.MAP_MOST, -1)])
 
     def test_limits_count_a_whole_ipv6_network(self):
         self.assertEqual(cs.network("2001:db8:1:2::5"), cs.network("2001:db8:1:2:ffff::1"))

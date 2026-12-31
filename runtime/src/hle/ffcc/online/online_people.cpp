@@ -1,6 +1,10 @@
+#include "../ffcc_rate.h"
 #include "../ffcc_smooth.h"
 #include "online_people.h"
+
+#include "../ffcc_wide.h"
 #include "../ffcc_menus.h"
+#include "online_ghosts.h"
 #include "online_map.h"
 #include "online_talk.h"
 
@@ -115,7 +119,8 @@ struct Person {
     std::string id, key, caravan;
     struct Sample { int64_t time; Actor actor; };
     std::deque<Sample> samples;
-    double clock = 0;
+    double clock = 0;                  // in game frames of theirs
+    int rate = 25;
     uint64_t seen = 0;                 // the last update it was part of
 
     uint32_t body = 0, weapon = 0, shield = 0;
@@ -273,7 +278,9 @@ void Pose(CpuContext* ctx, Person& p, const Actor& a, const Lens& lens, uint32_t
 
     p.headWasX = p.headX; p.headWasY = p.headY; p.wasVisible = p.visible; p.posedAt = FfccSmooth::Tick();
     float x = 0, y = 0, depth = 1e6f;
-    p.visible = Project(lens, a.x, a.y + 10, a.z, x, y, depth) && x > -120 && x < 760 && y > -140 && y < 620 && depth < 1500;
+    p.visible = Project(lens, a.x, a.y + 10, a.z, x, y, depth) && depth < 1500;
+    const float size = 30 * 320 * std::abs(lens.proj[0]) / depth;       // close to the camera they reach far into the picture
+    p.visible = p.visible && std::abs(x - 320) < 320 * FfccWide::Factor() + size && std::abs(y - 224) < 224 + 2 * size;
     if (!Project(lens, a.x, a.y + 28 * a.scale, a.z, p.headX, p.headY, p.headDepth)) p.visible = false;
     p.alpha += std::clamp((ghost ? 0.5f : 1.0f) - p.alpha, -0.05f, 0.05f);
     Call(ctx, kCalcMatrix, {model});
@@ -339,6 +346,7 @@ void Meet(const Scene& scene) {
         for (const Actor& a : t.actors) {
             std::unique_ptr<Person>& p = g_people[t.id + "/" + std::to_string(a.slot)];
             if (!p) { p = std::make_unique<Person>(); p->id = t.id; p->key = t.id + "/" + std::to_string(a.slot); p->clock = double(t.time) - kBehind; }
+            p->rate = t.rate;
             p->caravan = t.caravan;
             p->seen = scene.serial;
             if (!p->samples.empty() && t.time <= p->samples.back().time) continue;
@@ -372,6 +380,42 @@ void Revive(CpuContext* ctx, const Scene& scene, const std::vector<Actor>& mine)
 
 } // namespace
 
+uint32_t FigureLoad(CpuContext* ctx, int kind, int number) { return Load(ctx, kind, number, 0, 0, false); }
+bool FigureMotion(CpuContext* ctx, uint32_t body, int slot, const char* name, int kind, int number) {
+    FromOurPool pool(ctx);
+    return Call(ctx, kLoadAnim, {body, Text(name), uint32_t(slot), 1, uint32_t(kind), uint32_t(number), 0xFFFFFFFFu, 0}) != 0;
+}
+void FigureDrop(CpuContext* ctx, uint32_t& body) { Delete(ctx, body); }
+void FigureLens(float (&view)[12], float (&proj)[16]) { const Lens l = Look3D(); std::copy(std::begin(l.view), std::end(l.view), view); std::copy(std::begin(l.proj), std::end(l.proj), proj); }
+bool FigureOnScreen(float x, float y, float z, float& sx, float& sy, float& depth) { return Project(Look3D(), x, y, z, sx, sy, depth); }
+
+extern uint32_t g_poseBlocks;
+static size_t g_figures = 0;
+void FiguresPose(CpuContext* ctx, const std::vector<Figure>& figures, uint32_t sceneFlags, float shade) {
+    g_figures = figures.size();
+    if (figures.empty()) return;
+    OurPoses poses;
+    for (const Figure& f : figures) {
+        const uint32_t model = Model(f.body);
+        if (!Ram(model)) continue;
+        poses.Room();
+        if (int32_t(Mem::Read32(f.body + 0x110)) != f.motion) { Call(ctx, kSetAnim, {f.body, uint32_t(f.motion), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0}); *f.frame = 0; }
+        if (const float end = ReadFloat(model + 0xC0); end > 0 && *f.frame >= end) *f.frame = std::fmod(*f.frame, end);
+        ctx->fpr[1].d = double(*f.frame);
+        Call(ctx, kSetFrame, {model});
+        for (uint32_t i = 0; i < 12; ++i) WriteFloat(Scratch() + kMatrixAt + i * 4, f.matrix[i]);
+        Call(ctx, kSetMatrix, {model, Scratch() + kMatrixAt});
+        Call(ctx, kCalcMatrix, {model});
+        if (f.visible) Call(ctx, kCalcSkin, {model});
+        WriteFloat(model + 0x9C, f.alpha);
+        Mem::Write8(model + 0xA0, uint8_t((Mem::Read8(model + 0xA0) & ~0x20) | (f.visible ? 0x20 : 0)));
+        Mem::Write32(f.body + 8, f.visible ? sceneFlags | 1u : sceneFlags & ~1u);
+        WriteFloat(f.body + 0xC, f.depth);
+        WriteFloat(f.body + 0x11C, shade);
+        g_poseBlocks = poses.block;
+    }
+}
+
 bool g_shown = false;                                    // the server knows us in some scene
 
 bool FriendStanding(const std::string& name) {
@@ -394,6 +438,8 @@ bool IsTown(const std::string& scene) {
 }
 
 void PeopleGone(CpuContext* ctx) {
+    GhostsGone(ctx);
+    g_figures = 0;
     StandsGone(ctx);
     for (auto& [key, p] : g_people) Undress(ctx, *p);
     g_people.clear();
@@ -419,8 +465,8 @@ static void MakeRoom(Person& p, Actor& a, std::vector<std::pair<float, float>>& 
     a.x += sideX * p.side; a.z += sideZ * p.side;
 }
 
-// Everybody also arrives on the same spot. The game has four places next to each other there, one for each of its own
-// players; we walk ours apart in the first seconds instead. One of two always stays where they are.
+// Whoever still arrives on a friend's spot (Places in online_scale.cpp gives most a place of their own) walks away from it in the
+// first seconds. One of two always stays where they are.
 static void Spread(const Scene& around, const std::vector<Actor>& mine) {
     static bool scene = true;
     static int since = 0;
@@ -445,9 +491,9 @@ static void Spread(const Scene& around, const std::vector<Actor>& mine) {
 }
 
 extern uint32_t g_poseBlocks;
-void PeopleFrame(CpuContext* ctx, bool travelling) {
+void PeopleFrame(CpuContext* ctx, bool out) {
     ++g_time;
-    const std::string scene = travelling ? SceneName() : std::string();
+    const std::string scene = out ? SceneName() : std::string();
     static std::string before;                                         // the last level has no prizes; the story's ending follows it
     if (std::exchange(before, scene) != scene && scene == "ff44_2") Tell(Json().Set("a", g_area).Set("L", "done"));
     // Not on the world map, and not in scenes that only tell a story.
@@ -458,7 +504,13 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
         static const std::string map = "world/0";
         g_shown = true;
         if (g_area != map) { PeopleGone(ctx); g_area = map; ShowMyself(map, g_time, {}, LocalPlayers(), LevelPlayers()); RT_LOG(RT_TAG_OS) << "online: scene " << map << std::endl; }
-        else if (g_time % 25 == 0) ShowMyself(map, g_time, {}, LocalPlayers(), LevelPlayers());
+        else {
+            static Cart told;
+            const std::optional<Cart> cart = MapCart();
+            const bool news = cart && (cart->stop != told.stop || cart->ship != told.ship || std::hypot(cart->x - told.x, cart->y - told.y, cart->z - told.z) > 0.5f);
+            if (cart && (g_time % 25 == 0 || (news && g_time % 4 == 0))) { ShowCart(map, g_time, LocalPlayers(), LevelPlayers(), *cart); told = *cart; }
+            else if (g_time % 25 == 0) ShowMyself(map, g_time, {}, LocalPlayers(), LevelPlayers());
+        }
         const Scene around = Around();
         if (around.area == map && around.friends < 2) TalkApart();
         MapFrame(ctx, around, map, true);
@@ -511,7 +563,7 @@ void PeopleFrame(CpuContext* ctx, bool travelling) {
         if (p.seen != g_serial || ++count > kMostPeople) { Undress(ctx, p); it = g_people.erase(it); continue; }
         // The clock runs with ours and leans towards the newest update when the connection speeds up or slows down.
         const double want = double(p.samples.back().time) - kBehind;
-        p.clock += 1 + std::clamp((want - p.clock) * 0.08, -0.5, 0.5);
+        p.clock += double(p.rate) / kGameRate + std::clamp((want - p.clock) * 0.08, -0.5, 0.5);
         if (std::abs(want - p.clock) > 25) p.clock = want;
         Actor a = Now(p);
         MakeRoom(p, a, places);
@@ -533,7 +585,7 @@ void PeopleWaiting() {
 
 uint32_t g_poseBlocks = 0;             // used this game frame
 void PeopleMemory(FfccSmooth::Regions& used) {
-    if (g_people.empty() || !g_stage) return;
+    if ((g_people.empty() && !g_figures) || !g_stage) return;
     used.push_back(FfccSmooth::StageUsed(g_stage));
     for (uint32_t half = 0; half < 2; ++half) used.emplace_back(kPoseMemory + half * kPoseBlocks * kPoseSize, (g_poseBlocks + 1) * kPoseSize);
 }
@@ -563,9 +615,9 @@ void PeopleNames(CpuContext* ctx) {
 
 using namespace FfccOnline;
 
-bool FfccOnlineTravelling();
+bool FfccOnlineOut();
 
-extern "C" void online_chara_80079938(CpuContext* ctx) { PeopleFrame(ctx, FfccOnlineTravelling()); func_80079938(ctx); }
+extern "C" void online_chara_80079938(CpuContext* ctx) { PeopleFrame(ctx, FfccOnlineOut()); func_80079938(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x80079938, online_chara_80079938, "online_chara_80079938");
 
 // Both throw every model away: ours have to go first.

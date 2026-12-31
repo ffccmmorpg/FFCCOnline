@@ -81,7 +81,8 @@ void LookForUpdate() {
     asked = Clock::now();
     const char* const test = std::getenv("WIICOMPILED_LATEST");  // for tests: another address, or "off"
     const std::string address = test && *test ? test : kLatest;
-    if (address == "off") return;
+    const char* const launcher = std::getenv("RECOMPLAUNCHER");  // brings every release itself
+    if (address == "off" || (launcher && std::string(launcher) == "1" && !test)) return;
     std::thread([address] {
         const std::string to = LeadsTo(address), mark = "/releases/tag/v";
         const size_t at = to.find(mark);

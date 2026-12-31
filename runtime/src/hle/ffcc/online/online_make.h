@@ -13,6 +13,7 @@ struct MakeOrder { bool wanted = false, map = false; int slot = 0, player = 0; s
 MakeOrder MakeWanted();
 uint16_t TakeMakeButtons();
 void MakeDone(const Character* c);      // nothing: they stepped back
+std::string PlainName(const std::string& name);     // in the letters that may leave this PC
 void TypeName(bool on);                 // the keyboard types letters now
 std::vector<std::pair<int, uint32_t>> TakeKeys();
 

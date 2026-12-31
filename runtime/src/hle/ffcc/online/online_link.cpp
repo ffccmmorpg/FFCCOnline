@@ -89,6 +89,31 @@ void ShowWindow() {
     SDL_free(windows);
 }
 
+#if defined(_WIN32)
+// The setup registers the links for the game it installs or builds. With RecompLauncher the game does it as well, naming the
+// program the launcher starts (Setup.cs, Play), for a library that has been moved. Otherwise it only corrects links that lead to
+// another copy or a folder that has been moved: they open the game that was played last. Without any (/nolinks) it adds none.
+void RegisterLinks() {
+    if (_wgetenv(L"WIICOMPILED_NO_POPUP") || _wgetenv(L"WIICOMPILED_HOME")) return;        // tests
+    constexpr const wchar_t* kKey = L"Software\\Classes\\ffcconline";
+    const std::wstring command = std::wstring(kKey) + L"\\shell\\open\\command";
+    const wchar_t* const starter = _wgetenv(L"FFCC_STARTED_BY");
+    std::wstring program(32768, 0);
+    program.resize(GetModuleFileNameW(nullptr, program.data(), DWORD(program.size())));
+    if (starter && *starter) program = starter;
+    const std::wstring wanted = L"\"" + program + (starter && *starter ? L"\" /play \"%1\"" : L"\" \"%1\"");
+    std::wstring now(32768, 0);
+    DWORD size = DWORD(now.size() * sizeof(wchar_t));
+    const bool any = RegGetValueW(HKEY_CURRENT_USER, command.c_str(), nullptr, RRF_RT_REG_SZ, nullptr, now.data(), &size) == ERROR_SUCCESS;
+    if (any ? wanted == now.c_str() : !(starter && *starter)) return;
+    const auto set = [](const std::wstring& key, const wchar_t* name, const std::wstring& value) {
+        return RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), name, REG_SZ, value.c_str(), DWORD((value.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+    };
+    set(kKey, nullptr, L"URL:FFCC Online") && set(kKey, L"URL Protocol", L"") &&
+        set(std::wstring(kKey) + L"\\DefaultIcon", nullptr, L"\"" + program + L"\",0") && set(command, nullptr, wanted);
+}
+#endif
+
 } // namespace FfccOnline
 
 using namespace FfccOnline;
@@ -112,6 +137,7 @@ bool FfccLinkStart(int& argc, char** argv) {
     std::error_code ec;
     const fs::path file = LinkFile();
     if (!another) {
+        RegisterLinks();
         fs::remove(file, ec);                            // left behind
         if (!text.empty()) g_first = link;
         return true;

@@ -1,4 +1,4 @@
-// Two things about the files the game's sound comes from.
+// Three things about the files the game's sound comes from.
 //
 // Waiting for a file. The game has one read buffer. A finished file keeps it until its owner has taken the data out, and
 // no other file is read until then. Music streams from the disc in pieces, which CSound::loadWaveFrame takes out once per
@@ -10,6 +10,11 @@
 // The opening's sound memory. The scene "ff44_1" gives most of the sound memory to itself (CSound::Realloc(1)) and it is
 // given back (Realloc(0)) after its end. Whoever skips that has to give it back, or the sounds of every later level go
 // where there is no memory, and the opening's song streams on in the background.
+//
+// The orders to the sound driver. They wait in a ring of 256 until the driver's thread has its turn, every few
+// milliseconds. Here a level is loaded without a pause and gives several hundred at once: the oldest were written over
+// before anybody had read them, and those are the level's own sounds, its gates, bridges and floor plates. So the ring
+// is emptied whenever it is half full.
 #include "abi_bridge.h"
 #include "ffcc_sound_files.h"
 #include "hle_stubs.h"
@@ -25,6 +30,8 @@
 extern "C" void func_800134F4(CpuContext* ctx);   // CFile::kick
 extern "C" void func_80013258(CpuContext* ctx);   // CFile::CheckQueue
 extern "C" void func_800137B0(CpuContext* ctx);   // CFile::Read
+extern "C" void func_801BDB10(CpuContext* ctx);   // RedSound: _EntryExecCommand
+extern "C" void func_801BDBD0(CpuContext* ctx);   // RedSound: _ExecuteCommand
 extern "C" void func_800C7A28(CpuContext* ctx);   // CSound::Realloc
 
 namespace {
@@ -32,6 +39,8 @@ constexpr uint32_t kSound = 0x802F26D4u;
 constexpr uint32_t kPrevious = 0x4, kStatus = 0x58, kFirst = 0xC;        // CFile::CHandle, CFile
 enum : uint32_t { kIdle = 0, kQueued = 1, kDone = 3, kFailed = 4 };
 bool g_openingLayout = false;
+constexpr uint32_t kOrdersNext = 0x8032F3D8u, kOrdersDone = 0x8032F3DCu, kOrderSize = 0x20, kOrders = 256;
+bool g_obeying = false;          // the driver works through the orders right now
 
 uint32_t Status(uint32_t file) { return ::Memory::Read32(file + kStatus); }
 
@@ -91,5 +100,20 @@ extern "C" void sound_realloc_800c7a28(CpuContext* ctx) {
     func_800C7A28(ctx);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x800C7A28, sound_realloc_800c7a28, "sound_realloc_800c7a28");
+
+extern "C" void sound_orders_801bdbd0(CpuContext* ctx) { if (g_obeying) return; g_obeying = true; func_801BDBD0(ctx); g_obeying = false; }
+REGISTER_NATIVE_FUNCTION_AS(0x801BDBD0, sound_orders_801bdbd0, "sound_orders_801bdbd0");
+
+extern "C" void sound_order_801bdb10(CpuContext* ctx) {
+    const uint32_t waiting = (::Memory::Read32(kOrdersNext) - ::Memory::Read32(kOrdersDone)) / kOrderSize % kOrders;
+    if (waiting >= kOrders / 2 && !g_obeying) {
+        const CpuContext saved = *ctx;
+        ctx->gpr[1] -= 0x400;
+        sound_orders_801bdbd0(ctx);
+        *ctx = saved;
+    }
+    func_801BDB10(ctx);
+}
+REGISTER_NATIVE_FUNCTION_AS(0x801BDB10, sound_order_801bdb10, "sound_order_801bdb10");
 
 #endif // RECOMP_PROJECT_FFCC

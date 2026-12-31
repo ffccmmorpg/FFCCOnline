@@ -2,11 +2,15 @@
 #include "online_monsters.h"
 #include "online_level.h"
 
+#include "../ffcc_rate.h"
 #include "online_draw.h"
+#include "online_ghosts.h"
 #include "online_json.h"
 #include "online_people.h"
 #include "online_prizes.h"
+#include "online_scale.h"
 #include "online_share.h"
+#include "online_sound.h"
 #include "online_stand.h"
 
 #include "abi_bridge.h"
@@ -31,7 +35,7 @@ namespace MapCode {
 using Mem = ::Memory;
 
 // PAL addresses: FFCC-Decomp, config/GCCP01/symbols.txt; CGame::CGameWork in include/ffcc/game.h.
-constexpr uint32_t kWork = 0x8021EEC0u + 8, kShown = 0x80299F60u + 0x12A0, kAt = 0x15C;
+constexpr uint32_t kWork = 0x8021EEC0u + 8, kShown = 0x80299F60u + 0x12A0, kAt = 0x15C, kTurn = 0x1A8;
 // What a caravan shares: the year, the stages' states, the chalice's element, story flags and numbers.
 struct Part { uint32_t at, size; };
 constexpr Part kStory[] = {{0x08, 4}, {0x28, 0x78}, {0x10B4, 4}, {0x10B8, 0x314}};
@@ -39,22 +43,32 @@ constexpr Part kStory[] = {{0x08, 4}, {0x28, 0x78}, {0x10B4, 4}, {0x10B8, 0x314}
 constexpr int kCarry[] = {59, 60, 61, 62, 95, 96, 97, 98, 356, 357, 358, 361};
 constexpr int kNode = 61, kBefore = 62, kShip = 2014;
 constexpr uint32_t kEventWords = 0x9A4;
+constexpr uint32_t kNextAsked = 0x8021EEC0u + 0xCB28, kNextScene = 0x8021EEC0u + 0xCB30;      // CGame::m_newGameFlag, m_nextScript
 constexpr int kSettle = 50, kOwnWay = 125;
 
 struct Hop { int64_t serial = 0; int from = 0, pad = 0; };
 struct Driver { bool known = false, idle = false; int node = 0, before = 0; bool ship = false; };
 
 int g_now = 0, g_entered = 0, g_lost = 0, g_toldAt = -1000, g_fadeAt = 0, g_goAt = 0, g_hostSince = 0;
-int64_t g_serial = 0, g_heard = 0;
-std::string g_area, g_previous, g_me, g_host, g_hostNow, g_crown, g_crownName, g_next;
+int64_t g_serial = 0, g_heard = 0, g_storyAge = 0;    // g_storyAge: how far the story is; who comes late with an older one is told
+std::string g_area, g_previous, g_me, g_host, g_hostNow, g_crown, g_crownName, g_next, g_hostName;
+std::string g_journey;                                // the journey we are taken along on; empty: we set out ourselves
+std::deque<std::string> g_made;                       // journeys that lie behind us
 bool g_again = false;                                 // the scene we are in is loaded once more
 bool g_world = false, g_company = false, g_hadCompany = false, g_met = false, g_ride = false, g_wasIdle = false;
 int g_idleNode = 0, g_still = 0, g_pressing = 0, g_roundAt = -1000;
 uint32_t g_rounds = 0;
+int g_heldAt = 0;                                       // since then our own script waits to leave the map
+std::string g_held;                                     // for this scene
+bool g_asked = false;                                   // the hooks have asked for the next scene
 float g_x = 0, g_z = 0;
+std::optional<Cart> g_cart;                           // ours, for the others
+uint32_t g_cartObject = 0;
+bool g_open = false;                                  // the map without a menu over it
 std::deque<Hop> g_hops;
 Driver g_driver;
 std::vector<int64_t> g_carried;
+Json g_sound;                                         // the music for the scene we are taken to
 size_t g_storySaid = 0, g_seenBy = 0;
 
 float GetF(uint32_t a) { const uint32_t v = Mem::Read32(a); float f; std::memcpy(&f, &v, 4); return f; }
@@ -88,22 +102,28 @@ void TellStory(const Scene& around) {
     size_t story = 0;
     std::string text;
     if (g_world || who != g_seenBy) { text = Story(); story = std::hash<std::string>()(text); }
+    if (g_world && g_storySaid && story != g_storySaid) ++g_storyAge;
     if (who == g_seenBy && (!g_world || story == g_storySaid)) return;
     g_seenBy = who; g_storySaid = story;
-    Tell(Json().Set("a", g_area).Set("W", text));
+    Json m = Json().Set("a", g_area).Set("W", text).Set("Wn", g_storyAge);
+    if (!g_world) m.Set("B", SoundState());
+    Tell(m);
 }
 
 bool OwnScene(const std::string& name) {                // scenes that belong to one player, or to none
     return name.empty() || name == "world" || name == "title" || name == "startmap" || name.rfind("farewell", 0) == 0 || name.rfind("ff", 0) == 0;
 }
-void Go(const std::string& name, const std::vector<int64_t>& carried, int in) {
+void Go(const std::string& name, const std::vector<int64_t>& carried, int in, const Json& sound = Json()) {
     if (g_goAt) return;
-    g_next = name; g_carried = carried; g_goAt = g_now + in;
+    g_next = name; g_carried = carried; g_sound = sound; g_goAt = g_now + in;
 }
 
 void Settle(const Scene& around) {                      // the crown does not jump while everybody is still loading
     if (around.host != g_hostNow) { g_hostNow = around.host; g_hostSince = g_now; }
-    if (g_now - g_hostSince < kSettle || (!g_company && g_now - g_entered < 400)) return;     // friends may still be loading
+    if (g_goAt) return;                                 // nor for those who are only about to follow
+    int here = LocalPlayers();
+    for (const Traveller& t : around.others) if (t.caravan == around.caravan) here += std::max<int>(1, int(t.actors.size()));
+    if (g_now - g_hostSince < kSettle || ((!g_company || here < CaravanPlayers()) && g_now - g_entered < 400)) return;     // friends may still be loading
     g_crown = g_company ? around.host : std::string();
     if (around.hostName.empty() || around.hostName == g_crownName || (!g_company && !g_hadCompany)) return;
     g_crownName = around.hostName;
@@ -111,10 +131,37 @@ void Settle(const Scene& around) {                      // the crown does not ju
     RT_LOG(RT_TAG_OS) << "online: the host is " << g_crownName << (around.host == g_me ? " (this PC)" : "") << std::endl;
 }
 
+void ToHost() {                                         // opens the map again where they are
+    std::vector<int64_t> carried;
+    for (const int i : kCarry) carried.push_back(i == 59 ? 9 : i == 60 ? 1 : i == kNode ? g_driver.node : i == kBefore ? g_driver.before : int64_t(Mem::Read32(ScriptGlobal(i))));
+    Go("world", carried, 30);
+}
+
+// Only the host meets somebody on the road, or leads into a place. The scripts of those who ride along look for the story's
+// meetings as well, and may find another one: they ask for its scene, and wait here for where the host goes.
+void Hold() {
+    if (!g_world || g_asked) return;
+    if (Riding() && Mem::Read32(kNextAsked)) {
+        std::string next;
+        for (uint32_t i = 0; i < 15; ++i) { const char c = char(Mem::Read8(kNextScene + i)); if (!c) break; next += c; }
+        if (OwnScene(next)) return;
+        Mem::Write32(kNextAsked, 0);
+        g_held = next; g_heldAt = g_now;
+        Note("our own way to " + next + " waits for the host");
+    }
+    if (!g_heldAt || g_goAt) return;
+    if (!Riding()) {                                    // nobody to wait for any more
+        g_heldAt = 0;
+        PutString(kNextScene, g_held, 16);
+        Mem::Write32(kNextAsked, 1);
+    } else if (g_now - g_heldAt > 8 * kGameRate && g_driver.known) { g_heldAt = 0; Note("the host goes nowhere"); ToHost(); }
+}
+
 void World(const Scene& around) {
     const bool ship = Mem::Read32(ScriptGlobal(kShip)) != 0;
     const uint32_t cart = ScriptObject("Basha", ship ? 1 : 0);
     g_ride = false;
+    g_cartObject = cart;
     if (!cart) return;
     const bool map = Mem::Read32(ScriptVar(cart, 38)) != 0;
     const float x = GetF(cart + kAt), z = GetF(cart + kAt + 8);
@@ -125,7 +172,10 @@ void World(const Scene& around) {
     const uint32_t rounds = Mem::Read32(ScriptVar(cart, 6));
     if (std::exchange(g_rounds, rounds) != rounds) g_roundAt = g_now;
     const bool idle = map && !moves && g_still > 3 && Mem::Read32(ScriptVar(cart, 36)) == 0 && g_now - g_roundAt < 3;
+    g_open = map && Mem::Read32(ScriptVar(cart, 36)) == 0;
     const int node = int(Mem::Read32(ScriptGlobal(kNode))), before = int(Mem::Read32(ScriptGlobal(kBefore)));
+
+    if (map) g_cart = Cart{x, GetF(cart + kAt + 4), z, std::remainder(GetF(cart + kTurn), 6.2831853f), ship, idle ? node : g_cart && !moves && g_cart->stop == node ? node : -1};
 
     if (!Riding()) {
         g_hops.clear(); g_driver = Driver(); g_lost = 0;
@@ -165,18 +215,21 @@ void World(const Scene& around) {
     if (++g_lost < 40) return;
     g_lost = 0;
     Note("catches up from " + std::to_string(node) + " to " + std::to_string(g_driver.node));
-    std::vector<int64_t> carried;
-    for (const int i : kCarry) carried.push_back(i == 59 ? 9 : i == 60 ? 1 : i == kNode ? g_driver.node : i == kBefore ? g_driver.before : int64_t(Mem::Read32(ScriptGlobal(i))));
-    Go("world", carried, 30);
+    ToHost();
 }
 
 } // namespace MapCode
 
-void MapHear(CpuContext*, const Told& told, const Scene& around) {
+void MapHear(CpuContext* ctx, const Told& told) {
     using namespace MapCode;
     const Json& m = *told.what;
-    const bool host = told.from == around.host;
-    if (const std::string story = m["W"].Text(); host && !story.empty() && (g_world || g_now - g_entered < 150)) HearStory(story);
+    const bool host = told.host;
+    if (const std::string story = m["W"].Text(); !story.empty()) {
+        const int64_t age = m["Wn"].Int(g_storyAge);
+        if ((g_world || g_now - g_entered < 150) && (age > g_storyAge || (host && age == g_storyAge))) { HearStory(story); g_storyAge = age; }
+        else if (host && age < g_storyAge) { Tell(Json().Set("a", g_area).Set("W", Story()).Set("Wn", g_storyAge)); Note("the host's story is old"); }
+    }
+    if (host && !g_world && !m["B"].IsNull() && m["G"].IsNull() && g_now - g_entered < 150) SoundJoin(ctx, m["B"]);
     if (host && g_world) {
         if (const std::vector<Json>& v = m["M"].Items(); v.size() >= 4) g_driver = {true, v[0].Int() != 0, int(v[1].Int()), int(v[2].Int()), v[3].Int() != 0};
         for (const Json& row : m["H"].Items()) {
@@ -190,8 +243,12 @@ void MapHear(CpuContext*, const Told& told, const Scene& around) {
         if ((g_world && !host) || (name != "world" && OwnScene(name)) || (g_world && name == "world")) return;
         std::vector<int64_t> carried;
         for (size_t i = 1; i < v.size(); ++i) carried.push_back(v[i].Int());
+        // Who follows says so once more, for those who came in between. Whoever has made that journey already is not meant.
+        const std::string journey = m["Gi"].Text();
+        if (!journey.empty() && std::find(g_made.begin(), g_made.end(), journey) != g_made.end()) return;
         Note(told.from + " goes to " + name);
-        Go(name, carried, g_world ? 45 : kOwnWay);      // elsewhere our own scripts mostly do the same by themselves
+        if (!g_goAt) g_journey = journey;
+        Go(name, carried, g_world ? 45 : kOwnWay, m["B"]);      // elsewhere our own scripts mostly do the same by themselves
     }
 }
 
@@ -204,25 +261,31 @@ void MapFrame(CpuContext* ctx, const Scene& around, const std::string& area, boo
         g_again = false;
         g_area = area; g_world = world; g_entered = g_now;
         g_hops.clear(); g_driver = Driver(); g_lost = g_goAt = g_pressing = g_fadeAt = 0; g_still = 0;
+        g_asked = false; g_heldAt = 0;
         g_wasIdle = g_ride = g_company = false; g_seenBy = g_storySaid = 0; g_toldAt = -1000;
-        g_host.clear();
+        g_host.clear(); g_hostName.clear(); g_journey.clear();
+        g_cart.reset(); g_cartObject = 0; g_open = false;
     }
+    Hold();
     if (around.area != area) return;
-    g_me = around.me; g_host = around.host;
+    g_me = around.me; g_host = around.host; g_hostName = around.hostName;
     const bool company = around.friends > 1;
     if (company != g_company) { g_company = company; g_toldAt = -1000; g_seenBy = 0; }
     if (company) g_hadCompany = g_met = true;
     Settle(around);
     if (world) {
         const auto registers = *ctx;
-        for (const Told& t : TakeTold()) if ((*t.what)["a"].Text() == g_area) MapHear(ctx, t, around);
+        for (const Told& t : TakeTold()) if ((*t.what)["a"].Text() == g_area) MapHear(ctx, t);
         World(around);
         *ctx = registers;
+        GhostsFrame(ctx, g_cartObject, g_open);
     }
     TellStory(around);
+    static bool prizes = false;
+    if (std::exchange(prizes, PrizesOpen()) && !PrizesOpen()) ++g_storyAge;          // the level is done: who left it early does not know
     if (g_goAt && !g_world && !(Mem::Read32(kShown) & 1)) g_goAt = std::max(g_goAt, g_now + 10);      // never out of a scene that is still running here
     if (g_goAt && !g_world && PrizesOpen()) { g_goAt = std::max(g_goAt, g_now + kOwnWay); g_fadeAt = 0; }                       // nor before our players have their prizes
-    if (g_goAt && !g_fadeAt && g_now >= g_goAt - 45) { g_fadeAt = g_now; if (g_next != "world") ShowNotice("The caravan moves on...", 4); }
+    if (g_goAt && !g_fadeAt && g_now >= g_goAt - 45) { g_fadeAt = g_now; SoundFade(ctx, g_sound); if (g_next != "world") ShowNotice("The caravan moves on...", 4); }
 }
 
 bool TakeTravel(std::string& scene) {
@@ -230,11 +293,14 @@ bool TakeTravel(std::string& scene) {
     if (!g_goAt || g_now < g_goAt || !g_fadeAt) return false;
     for (size_t i = 0; i < std::size(kCarry) && i < g_carried.size(); ++i) Mem::Write32(ScriptGlobal(kCarry[i]), uint32_t(g_carried[i]));
     scene = g_next;
+    SoundTake(g_sound);
     g_goAt = 0;
     if (!g_world && scene.substr(0, scene.find('_')) != g_area.substr(0, g_area.find_first_of("_/"))) ForgetLevel();
     RT_LOG(RT_TAG_OS) << "online: going to " << scene << " with the caravan" << std::endl;
     return true;
 }
+
+void MapAsked() { MapCode::g_asked = true; }
 
 void MapLeaving(const std::string& next) {
     using namespace MapCode;
@@ -244,8 +310,12 @@ void MapLeaving(const std::string& next) {
     Json v = Json::List();
     v.Add(next);
     for (const int i : kCarry) v.Add(int64_t(Mem::Read32(ScriptGlobal(i))));
-    Json m = Json().Set("a", g_area).Set("G", std::move(v));
-    if (g_world) m.Set("W", Story());
+    static int journeys = 0;
+    if (g_journey.empty()) g_journey = g_me + "." + std::to_string(++journeys);
+    g_made.push_back(g_journey);
+    if (g_made.size() > 16) g_made.pop_front();
+    Json m = Json().Set("a", g_area).Set("G", std::move(v)).Set("Gi", std::exchange(g_journey, std::string())).Set("B", SoundState());
+    if (g_world) m.Set("W", Story()).Set("Wn", ++g_storyAge);
     Tell(m);
     Note("leads to " + next);
 }
@@ -264,34 +334,54 @@ void MapTest(int node) {
 }
 void MapAway(const std::string& scene) {
     using namespace MapCode;
-    if (!g_area.empty()) g_previous = g_met ? g_area : std::string();
-    if (OwnScene(scene) && scene != "world") g_previous.clear();
+    if (scene.rfind("farewell", 0) != 0) {              // that is told on the way: the caravan may be gone when it is over
+        if (!g_area.empty()) g_previous = g_met ? g_area : std::string();
+        if (OwnScene(scene) && scene != "world") g_previous.clear();
+    }
+    if (scene == "title" || scene == "startmap") g_storyAge = 0;
     g_met = false;
     g_area.clear(); g_crown.clear(); g_world = g_company = g_ride = false; g_goAt = g_fadeAt = 0;
 }
 
+// On the map after a scene with the others, but the caravan's host is somewhere else. Whoever is late goes after them.
+bool HostElsewhere() {
+    using namespace MapCode;
+    if (!g_world || g_previous.empty() || g_goAt || g_now - g_entered > 1000 || g_hostName.empty()) return false;
+    const Caravan caravan = Look().caravan;
+    return !caravan.where.empty() && !caravan.head.empty() && caravan.head != g_hostName;
+}
+bool Strayed() {
+    using namespace MapCode;
+    if (!g_world || g_previous.empty() || g_goAt || g_now - g_entered < 75 || g_now - g_entered > 1000) return false;
+    const std::string where = Look().caravan.where;
+    const bool there = where.empty() || g_previous.rfind(where + "/", 0) == 0;       // where we come from: they may only be slower
+    return HostElsewhere() ? !there || g_now - g_entered > 250 : !g_company && !there;
+}
+
 bool MapPads(uint16_t& buttons) {
     using namespace MapCode;
-    if (!g_ride) return false;
+    const bool unsettled = g_world && g_company && (g_now - g_hostSince < kSettle || HostElsewhere());       // the host may still be loading, or gone on
+    if (!g_ride && !unsettled) return false;
     buttons = uint16_t(buttons & 0x200);                // the caravan's menu stays our own
-    if (!g_hops.empty() && g_pressing > 0) buttons = uint16_t(g_hops.front().pad);
+    if (g_ride && !g_hops.empty() && g_pressing > 0) buttons = uint16_t(g_hops.front().pad);
     return true;
 }
 
 bool MapStray() {
     using namespace MapCode;
-    if (!g_world || g_company || g_previous.empty() || g_goAt || g_now - g_entered < 75 || g_now - g_entered > 1000) return false;
-    const std::string where = Look().caravan.where;
-    if (where.empty() || g_previous.rfind(where + "/", 0) == 0) return false;
-    g_previous.clear();
+    if (!Strayed()) return false;
+    g_previous.clear(); g_made.clear();
     return true;
 }
 
 float MapFade() { using namespace MapCode; return g_fadeAt ? std::clamp(float(g_now - g_fadeAt) / 40.0f, 0.0f, 1.0f) : 0.0f; }
 bool IsHost(const std::string& id) { return !id.empty() && MapCode::g_crown == id; }
 
+std::optional<Cart> MapCart() { return MapCode::g_cart; }
+
 void MapDraw(CpuContext* ctx) {
     using namespace MapCode;
+    if (g_world) GhostsDraw(ctx);
     if (g_crown.empty() || g_area.empty()) return;
     if (g_world) {
         if (!g_ride && g_host != g_me) return;

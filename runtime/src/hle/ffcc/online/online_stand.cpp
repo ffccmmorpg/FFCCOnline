@@ -4,6 +4,8 @@
 #include "online_draw.h"
 #include "online_json.h"
 #include "online_monsters.h"
+#include "online_scale.h"
+#include "online_share.h"
 
 #include "abi_bridge.h"
 #include "hle_stubs.h"
@@ -342,20 +344,19 @@ void Update(Friend& f, const FriendBody& b) {
     if (w.size() > 13) Mem::Write16(o + kCommandMode, uint16_t(w[13] & 9));
 }
 
-// Who keeps a colour that two players have: the host's before the others', then by name. The other one takes one that is free
+// Who keeps a colour that two players have goes by name, which is the same on every PC. The other one takes one that is free
 // or, with more than four players, one that fewer have. Every PC decides for its own players only and says what it chose.
 void ChooseColours(const Scene& around) {
     static std::string caravan;
     static int since[4] = {};
     if (caravan != around.caravan) { caravan = around.caravan; for (int i = 0; i < 4; ++i) g_colour[i] = i; }
-    const auto rank = [&](const std::string& id, const std::string& slot) { return (id == around.host ? "0" : "1") + id + "/" + slot; };
     for (int i = 0; i < 4; ++i) {
         if (!Player(uint32_t(i)) || (i && OnePlayer())) { since[i] = 0; continue; }
         int count[4] = {}, before = 0, after = 0;
-        const std::string me = rank(around.me, std::to_string(i));
+        const std::string me = around.me + "/" + std::to_string(i);
         const auto meet = [&](int colour, const std::string& other) { ++count[colour]; if (colour == g_colour[i]) ++(other < me ? before : after); };
-        for (int k = 0; k < 4; ++k) if (k != i && Player(uint32_t(k)) && !(k && OnePlayer())) meet(g_colour[k], rank(around.me, std::to_string(k)));
-        for (const auto& [key, f] : g_friends) if (f->colour >= 0) { const size_t at = key.rfind('/'); meet(f->colour, rank(key.substr(0, at), key.substr(at + 1))); }
+        for (int k = 0; k < 4; ++k) if (k != i && Player(uint32_t(k)) && !(k && OnePlayer())) meet(g_colour[k], around.me + "/" + std::to_string(k));
+        for (const auto& [key, f] : g_friends) if (f->colour >= 0) meet(f->colour, key);
         const int best = int(std::min_element(count, count + 4) - count);
         if (!before || after || count[best] >= count[g_colour[i]]) { since[i] = 0; continue; }
         if (++since[i] < 10) continue;                               // the other one may be moving already
@@ -543,13 +544,14 @@ void StandUndressed(CpuContext* ctx, const std::string& key) {
     const auto it = g_friends.find(key);
     if (it == g_friends.end()) return;
     Forget(ctx, Object(it->second->index));
+    ShareLetGo(ctx, Object(it->second->index));
     Mem::Write32(Object(it->second->index) + kModel, 0);
     it->second->dressed = false;
 }
 void StandsGone(CpuContext* ctx) {
     using namespace StandCode;
-    for (auto& [key, f] : g_friends) { Leave(*f); EndSlots(ctx, *f); Forget(ctx, Object(f->index)); }
-    g_rings.clear(); g_coloured = false;
+    for (auto& [key, f] : g_friends) { Leave(*f); EndSlots(ctx, *f); Forget(ctx, Object(f->index)); ShareLetGo(ctx, Object(f->index)); }
+    g_rings.clear(); g_coloured = g_coloured && CaravanPlayers() > 0;        // our own colour stays while the friends are out of sight
     g_friends.clear(); g_lasting.clear(); g_out = Json::List(); g_count = 0;
 }
 
@@ -650,6 +652,7 @@ extern "C" void online_panel_8009bedc(CpuContext* ctx) {
     StandCorner corner(place);
     g_frame = colour;
     const bool brush = place == 0 && (Mem::Read8(0x80299F60u + 0x12E4) & 2) != 0;      // painting the moogle: a pointer that goes everywhere
+    if (place > 3 && Mem::Read32(ctx->gpr[3] + 8)) ShareDark(ctx, true);
     FfccWide::Side side(place > 3 || brush ? 0 : place & 1 ? 1 : -1);
     func_8009BEDC(ctx);
     g_frame = -1;

@@ -7,6 +7,7 @@
 // - scenery, characters and shadows at the sides must not be left out as if nobody could see them.
 #if defined(RECOMP_PROJECT_FFCC)
 #include "ffcc_wide.h"
+#include "online/online_share.h"
 #include "abi_bridge.h"
 #include "hle_stubs.h"
 #include "memory.h"
@@ -18,13 +19,15 @@
 #include <bit>
 #include <cmath>
 #include <dolphin/vi.h>
+#include <utility>
+#include <vector>
 
 extern "C" {
 void func_800164C4(CpuContext*); void func_80016FB0(CpuContext*); void func_80023B4C(CpuContext*); void func_8002FDB0(CpuContext*);
 void func_80038050(CpuContext*); void func_80042010(CpuContext*); void func_800462B8(CpuContext*); void func_800771C4(CpuContext*);
 void func_80078ED4(CpuContext*); void func_8007D0E4(CpuContext*); void func_800D7FF8(CpuContext*); void func_800DE8C4(CpuContext*);
 void func_800E46DC(CpuContext*); void func_800F67E0(CpuContext*); void func_80107744(CpuContext*); void func_80109B6C(CpuContext*);
-void func_80023014(CpuContext*); void func_80095F58(CpuContext*); void func_800235C0(CpuContext*); void func_801432E0(CpuContext*); void func_801862A0(CpuContext*); void func_80104594(CpuContext*); void func_80054588(CpuContext*);
+void func_80023014(CpuContext*); void func_80095F58(CpuContext*); void func_800235C0(CpuContext*); void func_801432E0(CpuContext*); void func_801862A0(CpuContext*); void func_80104594(CpuContext*); void func_80054588(CpuContext*); void func_800D6110(CpuContext*);
 }
 
 namespace {
@@ -80,11 +83,25 @@ extern "C" void wide_texshadow_80078ed4(CpuContext* ctx) { FfccWide::Screen whol
 REGISTER_NATIVE_FUNCTION_AS(0x80078ED4, wide_texshadow_80078ed4, "wide_texshadow_80078ed4");
 extern "C" void wide_mana_800d7ff8(CpuContext* ctx) { FfccWide::Screen whole; func_800D7FF8(ctx); }          // SetEnvMap (pppYmMana)
 REGISTER_NATIVE_FUNCTION_AS(0x800D7FF8, wide_mana_800d7ff8, "wide_mana_800d7ff8");
+extern "C" void wide_mana1_800d6110(CpuContext* ctx) { FfccWide::Screen whole; func_800D6110(ctx); }          // Mana_BeforeDrawCallback: who carries it, mirrored in the myrrh
+REGISTER_NATIVE_FUNCTION_AS(0x800D6110, wide_mana1_800d6110, "wide_mana1_800d6110");
 extern "C" void wide_mana2_80107744(CpuContext* ctx) { FfccWide::Screen whole; func_80107744(ctx); }          // Mana2_BeforeDrawCallback
 REGISTER_NATIVE_FUNCTION_AS(0x80107744, wide_mana2_80107744, "wide_mana2_80107744");
 extern "C" void wide_mirror_800e46dc(CpuContext* ctx) { FfccWide::Screen whole; func_800E46DC(ctx); }          // drawParaboloidMap
 REGISTER_NATIVE_FUNCTION_AS(0x800E46DC, wide_mirror_800e46dc, "wide_mirror_800e46dc");
-extern "C" void wide_miasma_80109b6c(CpuContext* ctx) { FfccWide::Screen whole; func_80109B6C(ctx); }          // pppRenderMiasma
+// pppRenderMiasma: the chalice's circle. It also notes how far that reaches, which is what the game goes by.
+extern "C" void wide_miasma_80109b6c(CpuContext* ctx) {
+    FfccWide::Screen whole;
+    const float wider = FfccOnline::ChaliceCircle();
+    if (wider == 1) { func_80109B6C(ctx); return; }
+    const uint32_t object = ctx->gpr[3], size = object + 0x80 + ::Memory::Read32(::Memory::Read32(ctx->gpr[5] + 0xC) + 0xC);      // m_localMatrix is at 0x10
+    std::vector<std::pair<uint32_t, uint32_t>> before;
+    const auto grow = [&](uint32_t at) { const uint32_t v = ::Memory::Read32(at); before.emplace_back(at, v); ::Memory::Write32(at, std::bit_cast<uint32_t>(std::bit_cast<float>(v) * wider)); };
+    grow(size);
+    for (uint32_t row = 0; row < 3; ++row) for (uint32_t column = 0; column < 3; ++column) grow(object + 0x10 + row * 16 + column * 4);
+    func_80109B6C(ctx);
+    for (const auto& [at, v] : before) ::Memory::Write32(at, v);
+}
 REGISTER_NATIVE_FUNCTION_AS(0x80109B6C, wide_miasma_80109b6c, "wide_miasma_80109b6c");
 extern "C" void wide_filter_801432e0(CpuContext* ctx) { FfccWide::Screen whole; func_801432E0(ctx); }          // pppRenderFilter
 REGISTER_NATIVE_FUNCTION_AS(0x801432E0, wide_filter_801432e0, "wide_filter_801432e0");

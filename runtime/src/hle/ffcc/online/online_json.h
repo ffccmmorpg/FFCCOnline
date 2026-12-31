@@ -21,6 +21,7 @@ public:
     // Reading never fails: a missing or differently typed value reads as empty.
     const Json& operator[](const char* key) const;
     const std::vector<Json>& Items() const { return m_items; }
+    std::map<std::string, int> Numbers() const { std::map<std::string, int> out; for (const auto& [key, v] : m_fields) if (v.m_kind == Number) out[key] = int(v.Int()); return out; }
     std::string Text() const { return m_kind == String ? m_string : std::string(); }
     int64_t Int(int64_t fallback = 0) const;
     bool True() const { return m_kind == Bool && m_number != 0; }

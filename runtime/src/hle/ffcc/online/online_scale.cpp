@@ -1,4 +1,5 @@
 #include "online_scale.h"
+#include "online_menu.h"
 
 #include "abi_bridge.h"
 #include "hle_stubs.h"
@@ -15,6 +16,9 @@
 
 extern "C" void func_80068DF8(CpuContext* ctx);   // CFlatRuntime::Create(file): a level's scripts
 extern "C" void func_8009E678(CpuContext* ctx);   // CMonWork::Init(kind, values, 0): a monster's health
+
+bool FfccOnlineTravelling();
+bool FfccOnlineOut();
 
 namespace FfccOnline {
 namespace ScaleCode {
@@ -37,14 +41,6 @@ std::string g_scaledIn;
 bool Valid(uint32_t a) { return a >= 0x80000000u && a < 0x81800000u; }
 std::string Text(uint32_t at, uint32_t most) { std::string s; for (uint32_t i = 0; i < most; ++i) { const char c = char(Mem::Read8(at + i)); if (!c) break; s += c; } return s; }
 
-int Travelling() {                  // everybody who is out with the caravan
-    const View v = Look();
-    if (!v.joined) return 0;
-    int n = 0;
-    for (const Member& m : v.members) if (m.out) n += std::max(1, m.players);
-    return std::clamp(std::max(n, LocalPlayers()), 1, kMost);
-}
-
 uint32_t Find(uint32_t from, uint32_t end, const char* what, uint32_t size) {
     for (uint32_t p = from; p + size <= end; ++p) {
         uint32_t i = 0;
@@ -53,6 +49,7 @@ uint32_t Find(uint32_t from, uint32_t end, const char* what, uint32_t size) {
     }
     return 0;
 }
+void Number(uint32_t code, int n) { Mem::Write8(code, 3); Mem::Write32(code + 1, uint32_t(n)); }        // "push this number"
 // The script that places the monsters asks how many play. It gets the number put in the place of the question, in the
 // file: the game starts the script while it still takes the file in.
 bool Answer(uint32_t file, uint32_t end, int players) {
@@ -63,22 +60,47 @@ bool Answer(uint32_t file, uint32_t end, int players) {
     // Before that it asks for the one-player mode, which means one without asking further: not among friends.
     const uint32_t alone = code - 33;                                   // "push system value -118, go on below if it is 0"
     if (Mem::Read8(alone) == 0 && Mem::Read32(alone + 1) == 0xFFFF8A09u && Mem::Read8(alone + 5) == 8) {
-        Mem::Write8(alone, 3);
-        Mem::Write32(alone + 1, 0);
+        Number(alone, 0);
     }
-    Mem::Write8(code, 3);                                               // push a number
-    Mem::Write32(code + 1, uint32_t(players));
+    Number(code, players);
     return true;
+}
+// Everybody would arrive on the first player's spot. The script has places for up to four next to each other and asks how
+// many play and which of them this is: it gets the caravan's numbers. The PC with the most players comes first; only a second
+// PC with several has to walk them apart (Spread in online_people.cpp).
+void Places(uint32_t file, uint32_t end, int players) {
+    int before = 0, mine = LocalPlayers();
+    bool passed = false;
+    for (const Member& m : Look().members) {
+        if (Mine(m)) passed = true;
+        else if (m.out && (m.players > mine || (m.players == mine && !passed))) before += m.players;
+    }
+    if (players < 2 || before >= players || (before && mine > 1)) return;
+    const uint32_t code = Find(file, end, "Map_First_Pos_Set", 17);
+    if (!code) return;
+    const uint32_t most = std::min(end, code + 2000);
+    if (const uint32_t at = Find(code, most, "\x00\x00\x01\xCF\x09\x3A", 6)) Number(at, players);
+    if (mine == 1) for (uint32_t at = code; (at = Find(at, most, "\x00\x00\x01\xD1\x09\x3A", 6)); ) Number(at, before);
+    RT_LOG(RT_TAG_OS) << "online: start place " << before + 1 << " of " << players << std::endl;
 }
 
 } // namespace ScaleCode
 
 int LocalPlayers() {
     using namespace ScaleCode;
+    if (FfccOnlineOut() && !FfccOnlineTravelling()) return std::clamp(CurrentJourney().Players(), 1, kMost);      // the opening: the game knows nobody yet
     if (Mem::Read8(kGameWork)) return 1;            // one player; the moogle has a place in the list
     int n = 0;
     for (uint32_t i = 0; i < 4; ++i) n += int32_t(Mem::Read32(kPartyList + i * 4)) >= 0;
     return std::clamp(n, 1, kMost);
+}
+int CaravanPlayers() {              // everybody who is out with the caravan
+    using namespace ScaleCode;
+    const View v = Look();
+    if (!v.joined) return 0;
+    int n = 0;
+    for (const Member& m : v.members) if (m.out) n += std::max(1, m.players);
+    return std::clamp(std::max(n, LocalPlayers()), 1, kMost);
 }
 int LevelPlayers() { return ScaleCode::g_level; }
 
@@ -117,7 +139,7 @@ extern "C" void online_scripts_80068df8(CpuContext* ctx) {
     using namespace ScaleCode;
     const uint32_t file = ctx->gpr[4];
     g_level = 0;
-    const int out = Travelling();
+    const int out = CaravanPlayers();
     if (!out || !Valid(file)) { func_80068DF8(ctx); return; }
     const uint32_t end = file + std::min(Mem::Read32(file + kFileSize), 0x400000u);
     const uint32_t at = Find(file, std::min(end, file + 0x100), "NAME", 4);
@@ -131,6 +153,7 @@ extern "C" void online_scripts_80068df8(CpuContext* ctx) {
     g_now = out;
     g_health.clear();
     const bool placed = Answer(file, end, g_level);
+    Places(file, end, out);
     RT_LOG(RT_TAG_OS) << "online: " << name << " filled for " << g_level << ", " << out << " travel" << (placed ? "" : ", no monsters to place") << std::endl;
     func_80068DF8(ctx);
 }

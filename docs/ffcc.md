@@ -1,11 +1,11 @@
-# Final Fantasy Crystal Chronicles (GameCube, PAL) on WiiCompiled
+# Final Fantasy Crystal Chronicles (GameCube) on WiiCompiled
 
-This fork teaches WiiCompiled's translator and runtime to run the PAL GameCube release of
-Final Fantasy Crystal Chronicles (`GCCP01`) natively on PC, for one to four players on one screen and online. The game's
+This fork teaches WiiCompiled's translator and runtime to run the GameCube releases of
+Final Fantasy Crystal Chronicles (European, American and Japanese) natively on PC, for one to four players on one screen and online. The game's
 multiplayer mode was made for a Game Boy Advance per player. Nothing of that is needed here: everybody plays with a
 controller (or a share of the keyboard) and opens their own menu in their own quarter of the screen.
 
-Nothing from the game ships with this repository. You need your own dumped PAL disc; the translator reads the executable
+Nothing from the game ships with this repository. You need your own dumped disc; the translator reads the executable
 inside your disc and the runtime reads your extracted disc files.
 
 ## Status
@@ -35,7 +35,7 @@ Working:
 
 Known limits:
 
-- The PAL game renders one frame per two retraces (25 frames per second, as on hardware).
+- The game works out 25 steps a second in the European version and 30 in the others, as on hardware. High Framerates draws more.
 - The moogles' minigames, which ran on the handhelds, are not there. Neither is the handhelds' radar.
 - Some effects are not drawn as on the GameCube yet.
 
@@ -44,10 +44,25 @@ Known limits:
 Only for building it yourself; players need no more than the setup and their disc image.
 
 - .NET 8 SDK, CMake, Ninja and LLVM-MinGW, as in [WiiCompiled's own readme](wiicompiled.md#building-from-source), and Python.
-- Your own PAL disc image of Final Fantasy Crystal Chronicles (`GCCP01`) as a plain .iso/.gcm.
+- Your own disc image of Final Fantasy Crystal Chronicles as a plain .iso/.gcm: `GCCP01`, or see [below](#other-regions) for `GCCE01` and `GCCJGC`.
   `scripts/ffcc/extract_disc.py` extracts it into the folder layout the runtime reads (`sys/` and
   `files/`, the same as Dolphin's Extract Entire Disc) and puts the game executable inside it where the
   translator wants it (`projects/ffcc/main.dol`). Compressed images (RVZ, GCZ, CISO) must be converted to ISO first.
+
+## Other regions
+
+The setup takes the European (`GCCP01`), the American (`GCCE01`) and the Japanese disc (`GCCJGC`) and builds the game from the one
+it gets, in that disc's language. Players of all three can be in the same caravan. This project's own menus are in English in each,
+and names with Japanese letters are written in Latin ones for the other players.
+
+The sources name places in the game's program by their address in the European version. To build another one by hand, make its
+source tree first and follow [Build](#build) in there, with `-DFFCC_USA=1` or `-DFFCC_JAPAN=1` added to the C++ flags:
+
+    python scripts/ffcc/region_tree.py usa <empty folder> --dol <main.dol of the American disc>
+
+`projects/ffcc/regions/<region>/addresses.txt` has the address of everything in both versions (`make_table.py` there made it from the
+decompilation's symbol lists), and what differs in more than its address is under `#if FFCC_USA` or `#if FFCC_JAPAN`.
+A new hook whose place does not exist in another version stops this step with a message.
 
 ## The setup
 
@@ -66,6 +81,21 @@ To pass it on with a server of your own, any of these does:
 - change `projects/ffcc/servers.txt` in your copy of the repository; every setup built from it has that list;
 - start the **Installer** workflow by hand and fill in the servers there, for that one setup;
 - put a `servers.txt` in the same folder as the setup, for instance in one zip. It wins over the list inside.
+
+### RecompLauncher
+
+[RecompLauncher](https://github.com/elripalda/RecompLauncher) runs no setups. For it, every release has
+`FFCCOnline-<version>-Windows-x64.zip`: the same program, called `FFCCOnline.exe`, with [`recomplauncher.json`](../recomplauncher.json),
+which tells the launcher how to use it. Opened directly, it is the setup with its window, as always.
+
+- `FFCCOnline.exe /prepare [/iso=<image>] [/obb=<file>] [/nolinks]` builds the game into `app` in the launcher's data folder (`RECOMPLAUNCHER_DATA`,
+  or else `recompdata` beside the program). The launcher runs it after every new release. `built.txt` there says what the game
+  was made from; when that is still the same, it ends at once. The unpacked disc stays, so the image is needed only once.
+- `FFCCOnline.exe /play` starts that game and ends with it.
+- With the launcher (`RECOMPLAUNCHER=1`) the game does not look for updates, and it registers the `ffcconline://` links each time
+  it starts, as `/prepare` does when it has built it. They open the game that was built or played last, should there be several.
+
+`python installer/make_zip.py <setup> <folder>` makes the zip.
 
 Building the setup (no disc needed; the .NET 8 SDK, and Python with numpy):
 
@@ -182,7 +212,7 @@ a pack, or for a texture that is not in it, the game uses its own. Do not share 
 
 ### First start, and moving the game to another PC
 
-Without a disc folder the game looks for a `.iso`/`.gcm` of the PAL disc beside `FFCCOnline.exe`, or asks for one, and
+Without a disc folder the game looks for a `.iso`/`.gcm` of the disc it was built from beside `FFCCOnline.exe`, or asks for one, and
 unpacks it into a `game` folder next to the program. The image is only read and can be moved away afterwards. No Python or
 other tools are needed for this step; compressed images (RVZ, GCZ, CISO) have to be converted to ISO first (Dolphin can).
 
@@ -196,8 +226,9 @@ their own disc with the steps above.
 Moonbase, a private server without any promise that it stays up. The game never writes to the file. Servers a player adds are kept in `UserData/online/servers.json`.
 
 Caravans are kept in `UserData/online/caravans` on every member's PC, characters in `UserData/online/characters`. A server only
-lists the caravans that are being played and connects their players. A new caravan also has a rule for the prizes after a level:
-"One each", as in the original, or "Shared"; see [the server's guide](../server/README.md).
+lists the caravans that are being played and connects their players. A caravan also has options, such as the rule for the prizes after a level
+or the size of the chalice's circle. Its host changes them in camp (Y), on the world map or with the menu open in a level (Z); see
+[the server's guide](../server/README.md).
 
 Then edit `build-ffcc/UserData/Config.toml` (created on first start, or write it yourself):
 

@@ -11,7 +11,7 @@
 An unofficial fan project that runs the GameCube game natively on Windows, made for playing it together: one to four players on
 one screen, and caravans that travel together online. It can also use the upgraded textures of the mobile version. No Game Boy Advances, no link cables, no emulator.
 
-**You need your own dumped disc of the European version.** Nothing from the game is in this repository or in the setup.
+**You need your own dumped disc, European, American or Japanese.** Nothing from the game is in this repository or in the setup.
 
 ## Multiplayer
 
@@ -23,6 +23,8 @@ the screen, where the original needed a Game Boy Advance for everybody.
 - **Towns are shared.** You meet the players of other caravans there, with their names, up to 16 characters at a time.
 - **Ghosts in levels.** Other caravans in the same level appear see-through. You see them play, but nobody gets in anybody's way.
 - **Your caravan stays together.** Fights, bosses, loot, puzzles, conversations and the journey across the world map are shared.
+- **See who else is travelling.** The world map shows the other caravans on the road and beside the places they are in, and the
+  preview of a town or level says how many players are there.
 - **Drop in and out.** Join a level halfway, come back after a lost connection, and carry on when the host leaves.
 - **No waiting for the network.** Everybody's own PC moves their characters and decides what hits them.
 - **The caravan is yours.** Every member keeps a copy of its progress, so anybody can open it again. Whoever opens it is the host:
@@ -68,13 +70,13 @@ none are included here.
 
 | File | Where it goes |
 | --- | --- |
-| Your **European (PAL) disc image**, `GCCP01`, as `.iso` or `.gcm` | Anywhere. You pick it in the setup, and it is only read. |
+| Your **disc image** as `.iso` or `.gcm`: European (`GCCP01`), American (`GCCE01`) or Japanese (`GCCJGC`) | Anywhere. You pick it in the setup, and it is only read. |
 | *Optional:* the **`.obb`** of your own copy of the Android remaster | Anywhere. Pick it in the setup for sharper and seasonal textures. |
 | *Optional:* a **`servers.txt`** from a friend who runs a server | In the same folder as the setup, before you start it. |
 
 Simplest: put them all in one folder with the setup, and it fills them in by itself.
 
-RVZ, GCZ and CISO images have to be converted to ISO first (Dolphin can). American and Japanese discs do not work yet. Windows 10 or
+RVZ, GCZ and CISO images have to be converted to ISO first (Dolphin can). Windows 10 or
 11, 64-bit, on a processor with AVX2 (most since about 2015); about 6 GB of room while installing, about 1.5 GB afterwards.
 
 **Install**
@@ -86,6 +88,9 @@ RVZ, GCZ and CISO images have to be converted to ISO first (Dolphin can). Americ
 
 **Update** by running a newer setup over the same folder; saves and settings stay. **To add the textures later**, do the same and pick
 the `.obb`. If something fails, `setup.log` in that folder says why.
+
+`FFCCOnline-<version>-Windows-x64.zip` is for [RecompLauncher](https://recomplauncher.com): it needs no setup, asks for your disc image, builds
+the game and brings updates.
 
 Send friends the setup, never your installed folder or texture packs: those are made from the game.
 
@@ -104,7 +109,7 @@ the controls, **F10** the settings, **Start** or **Y** opens your own menu. More
 
 **Framerate**
 - High Framerates, up to 240 Hz. It replaces WiiCompiled's experimental interpolation: the game itself draws each extra picture, with
-  characters, camera, effects and menus placed for that moment. The rules still run at the original 25 steps a second.
+  characters, camera, effects and menus placed for that moment. The rules still run at the original 25 steps a second (30 with the American and Japanese versions).
 
 **Optimisations**
 - Scenery, fur and particles are drawn in few, large batches, unchanged shapes stay on the graphics card, and work nobody sees is skipped.
@@ -119,6 +124,8 @@ the controls, **F10** the settings, **Start** or **Y** opens your own menu. More
 **Quality of life**
 - Openings are skipped together, the game waits for everybody after scenes, and joint spells with online friends need no timing.
 - Enemies scale with the whole caravan, and it can choose how prizes are shared.
+- The host can change the caravan's options at any time: the number of players, prizes, shared or individual loot, whether the moogle comes along, how fast he is and how
+  wide the chalice's circle reaches. He keeps to the middle of the group.
 - Characters are made on the game's own screen, with typing on the keyboard, and button hints follow your controller.
 - Safer saves with daily backups.
 

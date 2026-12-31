@@ -300,7 +300,14 @@ def make_own(archive, name, area, a, tell):
     bundles = contents(archive, area)
     print("%s: %d textures..." % (area["title"], len(old)), flush=True)
     if a.learn:
-        looks = area["own"].learn(archive, old, tell)
+        looks = {}
+        if name not in stale():                         # made for another version of the game: only what is new is searched for
+            with open(os.path.join(KNOWN, name + ".json"), encoding="utf8") as f:
+                k = json.load(f)
+            looks = k["looks"] if k["bundles"] == bundles else {}
+        have = looks.get("", {})
+        found = area["own"].learn(archive, {f: t for f, t in old.items() if f not in have}, tell)
+        looks = {look: {**looks.get(look, {}), **found.get(look, {})} for look in {**looks, **found}}
         save(name, area, bundles, looks)
     else:
         looks = known(name, area["title"], bundles, old)["looks"]

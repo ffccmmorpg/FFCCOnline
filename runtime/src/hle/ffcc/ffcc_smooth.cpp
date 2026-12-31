@@ -1,11 +1,12 @@
-// Smooth motion: more pictures than game frames, while the game itself keeps its 25 frames a second.
+// Smooth motion: more pictures than game frames, while the game itself keeps its 25 frames a second (30 in the American version).
 //
 // Rules, scripts, enemies and hits count frames, so they stay exactly as they are. Once a game frame has been worked
-// out, its movement is played out over the 40 ms it lasts: before each picture in between, everything that moves is
+// out, its movement is played out over the time it lasts: before each picture in between, everything that moves is
 // taken to where it is at that moment, the game's own drawing functions run, and memory is put back as it was. The last
 // picture of a game frame is the original one, shown when the original showed it, and the game never notices the others.
 #include "guest_flat_memory.h"
 #include "ffcc_smooth.h"
+#include "ffcc_rate.h"
 #include "ffcc_wide.h"
 #include "ffcc_menus.h"
 #include "ffcc_stats.h"
@@ -60,7 +61,7 @@ namespace SmoothImpl {      // named: the FFCC sources are compiled as one
 using Clock = std::chrono::steady_clock;
 constexpr uint32_t kRam = 0x80000000u, kRamSize = 0x01800000u;
 constexpr uint32_t kSystem = 0x80244340u, kGraphic = 0x80230E48u, kGamePaused = 0x8021EEC0u + 0x8 + 0x13D4;
-constexpr double kTick = 0.040;
+constexpr double kTick = 1.0 / kGameRate;
 
 bool g_drawing = false, g_known = false;
 int g_picture = 0;
@@ -345,7 +346,7 @@ struct Slow {
 } g_slow;
 double ScreenRefresh() {
     static const char* const as = std::getenv("WIICOMPILED_SMOOTH_SCREEN");
-    if (as) return std::clamp(std::atof(as), 25.0, 240.0);
+    if (as) return std::clamp(std::atof(as), double(kGameRate), 240.0);
     static uint32_t checked = 0;
     if (g_refresh == 0 || g_tick - checked > 50) {
         checked = g_tick;
@@ -420,19 +421,19 @@ void AfterFlip(CpuContext* ctx) {
         if (g_measureAnew) { g_ours = kOurs; g_games = kGames; g_share = 1; g_tight = g_easy = 0; g_slower = g_drew = g_tick; late = 0; g_measureAnew = false; }
         late += (std::min(std::chrono::duration<double, std::milli>(before - start).count(), 20.0) - late) * 0.1;
         const double refresh = ScreenRefresh(), room = kTickMs - 2 - g_games - late;
-        const auto cost = [&](int share) { return refresh / share / 25 * g_ours; };
+        const auto cost = [&](int share) { return refresh / share / kGameRate * g_ours; };
         // A load costs a few pictures, left out below; only what goes on for a second is worth another rate.
         g_tight = cost(g_share) > room ? g_tight + 1 : 0;
         g_easy = g_share > 1 && cost(g_share - 1) < room * 0.93 ? g_easy + 1 : 0;
-        if (g_tight > 25 && refresh / g_share > 30) { ++g_share; g_slower = g_tick; g_tight = g_easy = 0; }
+        if (g_tight > 25 && refresh / g_share > kGameRate * 1.2) { ++g_share; g_slower = g_tick; g_tight = g_easy = 0; }
         else if (g_easy > 50 && g_tick - g_slower > 75) { --g_share; g_slower = g_tick; g_tight = g_easy = 0; }
-        const double rate = refresh / g_share, each = rate / 25;
+        const double rate = refresh / g_share, each = rate / kGameRate;
         const int whole = int(std::lround(each));
         // A heavy moment: leave pictures out, so that the game itself is never late.
         const auto time = [&] { return std::chrono::duration<double, std::milli>(Clock::now() - start).count() + g_ours + g_games < kTickMs - 1.5; };
         if (whole >= 1 && std::fabs(each - whole) < 0.02 * each) {      // the game's own pictures fit in
             for (int i = 1; i < whole && time(); ++i) Between(ctx, double(i) / whole, start + after(kTickMs * i / whole + kShown));
-        } else if (rate > 26) {
+        } else if (rate > kGameRate * 1.04) {
             const auto step = after(1000 / rate);
             const auto end = start + after(kTickMs);
             if (g_next <= start || g_next > start + 2 * step) g_next = start + step;
@@ -442,7 +443,7 @@ void AfterFlip(CpuContext* ctx) {
             }
         }
         // What a picture costs shows only by drawing one: after five seconds without, try, or it would never start again.
-        if (refresh > 30 && g_tick - g_drew > 125 && g_games + late + kOurs < kTickMs - 1.5) g_ours = Between(ctx, 0.5, start + after(kTickMs / 2 + kShown));
+        if (refresh > kGameRate * 1.2 && g_tick - g_drew > 125 && g_games + late + kOurs < kTickMs - 1.5) g_ours = Between(ctx, 0.5, start + after(kTickMs / 2 + kShown));
         static uint32_t told = 0;
         if (FfccStats::Enabled() && g_tick - told >= 125) {
             told = g_tick;

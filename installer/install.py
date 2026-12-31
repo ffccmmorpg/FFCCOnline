@@ -11,8 +11,7 @@ import argparse, hashlib, json, os, pathlib, re, shutil, struct, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 HERE = pathlib.Path(__file__).resolve().parent
-KNOWN = {"GCCP01": "Europe"}
-OTHERS = {"GCCE01": "American", "GCCJGC": "Japanese"}
+DISCS = {"GCCP01": "", "GCCE01": "usa", "GCCJGC": "japan"}   # and the folder of the kit with what is different for it
 NEEDED = 6_000_000_000                                      # bytes free: the unpacked disc and room to compile in
 QUIET = {"creationflags": 0x08000000} if os.name == "nt" else {}
 
@@ -37,12 +36,9 @@ def disc_id(iso):
 def check_disc(iso):
     if not iso.is_file(): raise Stop("The disc image was not found: %s" % iso)
     name = disc_id(iso)
-    if name in KNOWN: return
+    if name in DISCS: return
     if name is None:
         raise Stop("This is not a plain GameCube disc image. Compressed images (RVZ, GCZ, CISO, NKit) must be converted to ISO first, for example with Dolphin.")
-    for start, region in OTHERS.items():
-        if name[:4] == start[:4]:
-            raise Stop("This is the %s version of the game. The port only works with the European version (GCCP01) so far." % region)
     raise Stop("This is the disc of another game (%s)." % name)
 
 def running(exe):
@@ -80,11 +76,13 @@ def sources(work):
     rest = lists["MKW_BASE_REGISTRATION_SOURCES"] + [str(work / "generated" / n) for n in ("data_sections_init.cpp", "guest_symbol_table.cpp", "data_sections_init_blobs.S")]
     return game, rest
 
-def compile_all(kit, work, steps, log, jobs):
+def compile_all(kit, region, work, steps, log, jobs):
     facts = json.loads((kit / "kit.json").read_text(encoding="utf8"))
+    if region: facts.update(facts["regions"][region])
+    def pick(name): return kit / region / name if region and (kit / region / name).is_file() else kit / name
     clang, obj = kit / "clang/bin/clang++.exe", work / "obj"
     obj.mkdir(exist_ok=True)
-    places = ["-I%s" % (kit / d) for d in facts["includes"]] + ["-I%s" % work]
+    places = ["-I%s" % (kit / part / d) for part in ((region, "") if region else ("",)) for d in facts["includes"]] + ["-I%s" % work]
     header = obj / "game.h"; header.write_text('#include "mkw_pch.h"\n')
     run([clang, *facts["translated"], *places, "-x", "c++-header", header, "-o", obj / "game.h.pch"], log)
     game, rest = sources(work)
@@ -106,7 +104,7 @@ def compile_all(kit, work, steps, log, jobs):
             if f.result(): objects.append(f.result()[0]); done += f.result()[1]; steps.part(.95 * done / total)
     order = sorted(objects)
     quote = lambda p: '"%s"' % str(p).replace("\\", "/")
-    ours = [w if w.startswith("-") else quote(kit / w) for w in facts["link"]]
+    ours = [w if w.startswith("-") else quote(pick(w)) for w in facts["link"]]
     first = [w for w in ours if w.endswith('.obj"')]
     (obj / "link.rsp").write_text("\n".join([*first, *map(quote, order), *[w for w in ours if w not in first]]), encoding="utf8")
     exe = work / GAME
@@ -122,20 +120,21 @@ def main():
     kit, to = a.kit.resolve(), a.to.resolve()
     work, log = to / "setup.tmp", None
     try:
-        want = re.search(r"sha256:\s*([0-9a-f]{64})", (kit / "src/projects/ffcc/recomp.yml").read_text(encoding="utf8"))[1]
-        good = lambda d: (d / "sys/main.dol").is_file() and hashlib.sha256((d / "sys/main.dol").read_bytes()).hexdigest() == want
-        if not good(to / "game"):
+        want = {re.search(r"sha256:\s*([0-9a-f]{64})", (kit / r / "src/projects/ffcc/recomp.yml").read_text(encoding="utf8"))[1]: r for r in DISCS.values()}
+        version = lambda d: want.get(hashlib.sha256((d / "sys/main.dol").read_bytes()).hexdigest()) if (d / "sys/main.dol").is_file() else None
+        boot = to / "game/sys/boot.bin"
+        unpack = version(to / "game") is None or bool(a.iso and boot.is_file() and disc_id(a.iso) != boot.read_bytes()[:6].decode("ascii", "replace"))      # none there, or another version than the one given now
+        if unpack:
             if not a.iso: raise Stop("Please choose your disc image first.")
             check_disc(a.iso)
         if busy(to): raise Stop("The game is still running. Please close it first.")
         if a.obb and not a.obb.is_file(): raise Stop("The remaster's data file was not found: %s" % a.obb)
         ours = {"setup.kit", "setup.tmp", "setup.log", "game", "game.unpacking", "UserData"}
-        if to.exists() and not any((to / n).exists() for n in (GAME, OLD)) and any(f.name not in ours for f in to.iterdir()):
+        if to.exists() and not any((to / n).exists() for n in (GAME, OLD, "setup.log")) and any(f.name not in ours for f in to.iterdir()):
             raise Stop("The folder %s has other files in it. Please choose an empty or a new one." % to)
         to.mkdir(parents=True, exist_ok=True)
-        fresh = not (to / "game/sys/main.dol").exists()
         free = shutil.disk_usage(to).free
-        need = NEEDED - (0 if fresh else 2_000_000_000) + (1_000_000_000 if a.obb else 0)
+        need = NEEDED - (0 if unpack else 2_000_000_000) + (1_000_000_000 if a.obb else 0)
         if free < need: raise Stop("There is not enough room on this drive: about %d GB are needed, %.1f are free." % (need // 10**9, free / 1e9))
         if work.exists(): shutil.rmtree(work)
         log = open(to / "setup.log", "w", encoding="utf8", errors="replace")
@@ -147,7 +146,7 @@ def main():
         project = work / "projects/ffcc"
         shutil.copytree(kit / "src", work)
         game = to / "game"
-        if not good(game):
+        if unpack:
             part = to / "game.unpacking"
             shutil.rmtree(part, ignore_errors=True)
             size, stop = a.iso.stat().st_size, threading.Event()
@@ -158,13 +157,15 @@ def main():
             try: run([sys.executable, HERE / "extract_disc.py", a.iso, part], log)
             except Stop: raise Stop(damaged)
             finally: stop.set(); t.join()
-            if not good(part): raise Stop("The program on this disc is not the known European one. The image may be damaged or changed.")
+            if version(part) is None: raise Stop("The program on this disc is not one of the known ones. The image may be damaged or changed.")
             if game.exists(): shutil.rmtree(game)
             part.rename(game)
+        region = version(game)
+        if region: shutil.copytree(kit / region / "src", work, dirs_exist_ok=True)
         shutil.copy2(game / "sys/main.dol", project / "main.dol")
 
         steps.next(); translate(kit, work, steps, log, jobs)
-        steps.next(); exe = compile_all(kit, work, steps, log, jobs)
+        steps.next(); exe = compile_all(kit, region, work, steps, log, jobs)
 
         if busy(to):                                            # started again meanwhile
             say("@step", steps.at + 1, len(steps.titles), "Please close the game to finish")

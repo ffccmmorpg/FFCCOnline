@@ -621,8 +621,8 @@ void MoveMenus() {
     }
     for (uint32_t i = 0; i < 12; ++i) {
         const uint32_t w = Now(kMenuPcs + 0x10C + i * 4);     // CMesMenu
-        if (!In(w, 0x3D88) || Was(kMenuPcs + 0x10C + i * 4) != w || Now(w + 8) == 0 || !Same(w + 8, 4)) continue;
-        MixFloats(w + 0x3D6C, 7);
+        if (!In(w, 0x3D88 - kWindowShift) || Was(kMenuPcs + 0x10C + i * 4) != w || Now(w + 8) == 0 || !Same(w + 8, 4)) continue;
+        MixFloats(w + 0x3D6C - kFrameShift, 7 - (kWindowShift - kFrameShift) / 4);
         const int now = int(Now(w + 0x10)), all = int(Now(w + 0x14));
         if (int(Was(w + 0x10)) + 1 != now || !Same(w + 0xC, 4) || !Same(w + 0x14, 4) || all <= 0 || all > 1000) continue;
         ::Memory::Write32(w + 0x10, uint32_t(std::lround((float(now) - 1 + g_part) * 256))); ::Memory::Write32(w + 0x14, uint32_t(all * 256));

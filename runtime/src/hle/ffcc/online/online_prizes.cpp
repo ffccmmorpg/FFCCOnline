@@ -1,3 +1,4 @@
+#include "../ffcc_rate.h"
 #include "online_prizes.h"
 
 #include "online_draw.h"
@@ -37,13 +38,20 @@ using Mem = ::Memory;
 constexpr uint32_t kGameAt = 0x8021EEC0u, kParty = kGameAt + 0xC5B0, kWorks = kGameAt + 0xC5C0, kOnePlayer = kGameAt + 8;
 constexpr uint32_t kStageTable = kGameAt + 8 + 0x28, kStage = kGameAt + 8 + 0x13CC, kBossTable = kGameAt + 0xC7E4, kItemNames = kGameAt + 0xE17C;
 constexpr uint32_t kFound = 0x1F6, kName = 0x3CA, kScores = 0xBC4;                                         // CCaravanWork
-constexpr uint32_t kMenuPcs = 0x802EA1C0u, kStateAt = kMenuPcs + 0x82C, kWindowAt = kMenuPcs + 0x848, kSpritesAt = kMenuPcs + 0x84C, kLeaf = 0x19;
+constexpr uint32_t kMenuPcs = 0x802EA1C0u, kStateAt = kMenuPcs + 0x82C, kWindowAt = kMenuPcs + 0x848, kSpritesAt = kMenuPcs + 0x84C;
 constexpr uint32_t kSummaryAt = 0x8032EEA8u, kPlacesAt = 0x8032EEB0u;
 constexpr uint32_t kTakenMask = 8, kMissingMask = 9, kItemsAt = 0xA, kPeople = 0x1C, kPersonSize = 0x2C, kSlot = 0, kRank = 0x18, kPicked = 0x24;   // BonusSummaryData
-constexpr uint32_t kReady = 0xB, kTurn = 0xE, kDelay = 0x1A, kPhase = 0x1C, kPointer = 0x26;               // BonusMenuState
+constexpr uint32_t kReady = 0xB, kTurn = 0xE, kFinish = 0x18, kDelay = 0x1A, kPhase = 0x1C, kPointer = 0x26;               // BonusMenuState
 constexpr uint32_t kPads = 0x80244140u + 4, kPadSize = 0x54, kDown = 4, kRepeat = 0x10;
-constexpr int kNoWindow = 3, kChoosing = 4, kCheckMark = 0x23, kPrizes = 8;
-constexpr int kPatience = 40 * 25, kGoneAfter = 10 * 25, kNoSign = 75 * 25, kNoRing = 45 * 25;       // frames: a turn without a touch; a friend out of reach
+constexpr int kNoWindow = 3, kChoosing = 4, kPrizes = 8;
+#if FFCC_JAPAN
+constexpr int kNameForms = 1, kNameForm = 0;
+#else
+constexpr int kNameForms = 5, kNameForm = 4;       // each item has five: with an article, for several and so on
+#endif
+constexpr int kPatience = 40 * kGameRate, kGoneAfter = 10 * kGameRate;           // frames: a turn without a touch; a friend out of reach
+constexpr int kNoRing = 45 * kGameRate;                                   // a friend still has their mail open: the others choose first
+constexpr int kNoSign = 180 * kGameRate, kNoMail = 300 * kGameRate;              // nothing moves at a friend who chooses, or reads: the others may leave
 
 struct Card { int slot = 0, total = 0, artifact = 0, food = 0; std::string name; std::vector<int> found; };
 struct Side {                                    // one PC of the caravan
@@ -90,7 +98,7 @@ std::string TextAt(uint32_t at, size_t limit) {
     for (uint32_t i = 0; Valid(at) && i < limit; ++i) { const char c = char(Mem::Read8(at + i)); if (!c) break; out += c; }
     return out;
 }
-std::string ItemName(int item) { const uint32_t names = Mem::Read32(kItemNames); return Valid(names) && item > 0 ? TextAt(Mem::Read32(names + uint32_t(item * 5 + 4) * 4), 40) : ""; }
+std::string ItemName(int item) { const uint32_t names = Mem::Read32(kItemNames); return Valid(names) && item > 0 ? TextAt(Mem::Read32(names + uint32_t(item * kNameForms + kNameForm) * 4), 40) : ""; }
 std::string Clean(const std::string& s) { std::string out; for (const char c : s) if (out.size() < 16 && uint8_t(c) >= 0x20) out += c; return out; }
 bool Friend(const Traveller& t, const Scene& around) { return t.caravan == around.caravan; }
 
@@ -194,8 +202,8 @@ const Turn* Next(bool& mine, const Turn** after) {
         if (!here) {
             const auto it = g_friends.find(t.pc);
             if (it == g_friends.end() || it->second.picks.count(t.slot) || !InReach(it->second)) continue;
-            if (!it->second.ring && g_frames > kNoRing) continue;  // their choice never opened
-            left.emplace_back(it->second.late + (it->second.passed ? 100000 : 0), &t);
+            const bool reads = !it->second.ring && g_frames > kNoRing;      // still busy with the mail: the others choose first, but wait with leaving
+            left.emplace_back(it->second.late + (it->second.passed ? 100000 : reads ? 50000 : 0), &t);
         } else left.emplace_back(g_mine.late, &t);
     }
     std::stable_sort(left.begin(), left.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
@@ -227,7 +235,8 @@ void Choose(CpuContext* ctx) {
     bool mine = true;
     uint32_t answered = 0;
     const Turn* after = nullptr;
-    const Turn* const next = inTurn ? Next(mine, &after) : nullptr;
+    const bool through = started && turn >= count;                  // our players have chosen: nobody goes on before the others have, too
+    const Turn* const next = inTurn || (g_together && through) ? Next(mine, &after) : nullptr;
     if (!quiet && started) mine = true;                             // what has begun is finished
     if (started && turn < count && person) {
         const uint32_t slot = Mem::Read32(person + kSlot) & 3;
@@ -251,13 +260,14 @@ void Choose(CpuContext* ctx) {
             }
         }
     }
-    if (inTurn && next) {
+    if (next) {
         if (!mine) {
             Side& their = g_friends[next->pc];
             const std::string sign = next->pc + std::to_string(next->slot) + "," + std::to_string(their.pointer) + "," + std::to_string(their.late);
             if (sign != g_sign) { g_sign = sign; g_signAt = g_frames; }
-            if (g_frames - g_signAt > kNoSign) { their.passed = true; g_sign.clear(); }
-            g_line = next->name + " is choosing";
+            if (g_frames - g_signAt > (their.ring ? kNoSign : kNoMail)) { their.passed = true; g_sign.clear(); }
+            if (through && !their.passed) Mem::Write16(state + kFinish, 0);
+            g_line = their.ring ? next->name + " is choosing" : "Waiting for " + next->name;
             if (const int at = g_friends[next->pc].pointer; at >= 0 && started && Short(state + kPointer) != at) Mem::Write16(state + kPointer, uint16_t(at));
         } else if (turn < count) g_line = next->name + ", choose your prize!";
     } else if (inTurn && quiet && turn < count && person) {        // back after a lost line, and the others are through
@@ -396,7 +406,7 @@ void PrizesPlaces(bool common) {
     const auto number = [](uint32_t a) { const uint32_t v = Mem::Read32(a); float f; std::memcpy(&f, &v, 4); return f; };
     for (uint32_t i = 0; i < std::min<uint32_t>(Mem::Read16(list), 64); ++i) {
         const uint32_t at = list + 8 + i * 0x40;                   // Sprt2: a leaf with a number, 56 wide, one beside the other
-        if (Mem::Read32(at + 0x1C) != kLeaf || Mem::Read16(at + 4) != 0x38 || number(at + 0xC) != 0) continue;
+        if (Mem::Read32(at + 0x1C) != uint32_t(kArtLeaf) || Mem::Read16(at + 4) != 0x38 || number(at + 0xC) != 0) continue;
         const uint32_t person = Person(summary, int(number(at + 8) / 0x38));
         if (!person) continue;
         const auto it = std::find_if(g_plan.order.begin(), g_plan.order.end(), [&](const Turn& t) { return t.pc == g_me && t.slot == int(Mem::Read32(person + kSlot)); });
@@ -422,7 +432,7 @@ void PrizesDraw(Painter& p) {
     if (g_plan.rule == kOneEach && Valid(window) && Short(window + 10) == kNoWindow) for (const auto& [pc, side] : g_friends) for (const auto& [slot, prize] : side.picks) if (prize >= 0) {
         float at[2];
         for (uint32_t k = 0; k < 2; ++k) { const uint32_t v = Mem::Read32(places + 8 + uint32_t(prize) * 8 + k * 4); std::memcpy(&at[k], &v, 4); }
-        p.Image(kCheckMark, at[0] + 28, at[1] + 20, 56, 64, 0, 0);
+        p.Image(kArtTaken, at[0] + 28, at[1] + 20, 56, 64, 0, 0);
     }
     if (g_line.empty()) return;
     p.Text(-200, -200, " ", kCream, 0.8f);

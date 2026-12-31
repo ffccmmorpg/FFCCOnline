@@ -4,6 +4,10 @@
 //
 // Without windows:  Setup.exe /quiet /iso <image> /to <folder> [/obb <file>] [/servers <file>] [/noshortcut] [/nolinks]
 // An update needs no /iso, and no /to when this setup (or its shortcut) put the game there.
+//
+// The same program is FFCCOnline.exe in the zip for RecompLauncher (recomplauncher.json, "RecompLauncher" in docs/ffcc.md):
+//   /prepare [/iso=<image>] [/obb=<file>] [/nolinks]   builds the game in the launcher's data folder and says how far it is
+//   /play [ffcconline://...]                           starts that game
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -54,11 +58,13 @@ class Attached : Stream {
 }
 
 class Failure : Exception { public Failure(string m) : base(m) { } }
+class WrongDisc : Failure { public WrongDisc(string m) : base(m) { } }
 
 class Wishes {
     public string Iso = "", To = "", Obb = "", Servers = null;       // Servers: the text of the list, null: leave it as it is
     public bool Shortcut = true;
     public bool Links = true;                                        // "Join" on a server's web page opens this game
+    public bool Ours = true;                                         // false: a launcher looks after the folder, so only the links are noted in Windows
 }
 
 // The work itself, away from the window. Tell(title, 0..100)
@@ -89,6 +95,7 @@ class Work {
         try {
             if (!ours && !Installed.In(w.To) && !File.Exists(Path.Combine(w.To, "setup.log")) && Directory.GetFileSystemEntries(w.To).Length > 0 && !Directory.Exists(kit))
                 throw new Failure("The folder " + w.To + " has other files in it. Please choose an empty or a new one.");
+            foreach (string left in new string[] { kit, Path.Combine(w.To, "setup.tmp") }) Clear(left);        // of one that was cut short
             Directory.CreateDirectory(kit);
             Tell("Getting the tools ready", 0);
             Unpack(kit);
@@ -99,8 +106,9 @@ class Work {
             if (w.Obb != "") args += " --obb " + Quote(w.Obb);
             if (list != null) args += " --servers " + Quote(list);
             Python(Path.Combine(kit, "python\\python.exe"), args);
+            if (w.Links) { if (w.Ours) Installed.TakeLinks(Exe, ""); else Installed.TakeLinks(Application.ExecutablePath, " /play"); }
+            if (!w.Ours) return;
             Installed.Remember(w.To);
-            if (w.Links) Installed.TakeLinks(Exe);
             if (w.Shortcut || Installed.OldShortcut(w.To)) Link();
         } finally {
             Clear(kit);
@@ -143,6 +151,7 @@ class Work {
         i.EnvironmentVariables.Remove("PYTHONHOME"); i.EnvironmentVariables.Remove("PYTHONPATH");
         string title = "", fail = "", line;
         using (running = Process.Start(i)) {
+            Together.Add(running);
             while ((line = running.StandardOutput.ReadLine()) != null) {
                 if (line.StartsWith("@step ")) { string[] p = line.Split(new char[] { ' ' }, 4); title = p[3] + " (" + p[1] + " of " + p[2] + ")"; Tell(title, 0); }
                 else if (line.StartsWith("@part ")) Tell(title, int.Parse(line.Substring(6)));
@@ -158,14 +167,54 @@ class Work {
     }
 
     void Link() {
-        try {
-            Type t = Type.GetTypeFromProgID("WScript.Shell"); object shell = Activator.CreateInstance(t);
-            object link = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { Installed.Shortcut });
-            Type l = link.GetType();
-            l.InvokeMember("TargetPath", BindingFlags.SetProperty, null, link, new object[] { Exe });
-            l.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, link, new object[] { Path.GetDirectoryName(Exe) });
-            l.InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
-        } catch (Exception) { Note += (Note == "" ? "" : "\n") + "The desktop shortcut could not be made."; }
+        try { ShellLink.Write(Installed.Shortcut, Exe); } catch (Exception) { Note += (Note == "" ? "" : "\n") + "The desktop shortcut could not be made."; }
+    }
+}
+
+// What is in it (a browser that the game opens is not) ends when this program does, however that ends: a compiler that ran on would hold its files in the next try.
+static class Together {
+    [StructLayout(LayoutKind.Sequential)] struct Limits { public long A, B; public uint Flags; public UIntPtr C, D; public uint E; public UIntPtr F; public uint G, H; public ulong I, J, K, L, M, N; public UIntPtr O, P, Q, R; }       // JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateJobObject(IntPtr security, string name);
+    [DllImport("kernel32.dll")] static extern bool SetInformationJobObject(IntPtr job, int kind, ref Limits limits, int size);
+    [DllImport("kernel32.dll")] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    static IntPtr job;
+    public static void Add(Process p, bool itsChildren = true) {
+        if (job == IntPtr.Zero) {
+            job = CreateJobObject(IntPtr.Zero, null);
+            Limits l = new Limits(); l.Flags = itsChildren ? 0x2000u : 0x3000u;      // KILL_ON_JOB_CLOSE, SILENT_BREAKAWAY_OK
+            SetInformationJobObject(job, 9, ref l, Marshal.SizeOf(typeof(Limits)));
+        }
+        AssignProcessToJobObject(job, p.Handle);
+    }
+}
+
+// Shortcuts. The usual way, WScript.Shell, loses letters that are not in this Windows' own language.
+static class ShellLink {
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")] class Coclass { }
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214F9-0000-0000-C000-000000000046")]
+    interface IShellLinkW {                                          // in the order of shobjidl_core.h
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder file, int size, IntPtr data, uint flags);
+        void GetIDList(out IntPtr list); void SetIDList(IntPtr list);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int size); void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder folder, int size); void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string folder);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int size); void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string text);
+        void GetHotkey(out short key); void SetHotkey(short key);
+        void GetShowCmd(out int how); void SetShowCmd(int how);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder file, int size, out int index); void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string file, int index);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, uint none);
+        void Resolve(IntPtr window, uint flags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string file);
+    }
+    public static void Write(string at, string program) {
+        IShellLinkW link = (IShellLinkW)new Coclass();
+        link.SetPath(program); link.SetWorkingDirectory(Path.GetDirectoryName(program));
+        ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(at, true);
+    }
+    public static string Target(string at) {
+        IShellLinkW link = (IShellLinkW)new Coclass();
+        ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Load(at, 0);
+        StringBuilder path = new StringBuilder(1024); link.GetPath(path, path.Capacity, IntPtr.Zero, 0);
+        return path.ToString();
     }
 }
 
@@ -186,13 +235,13 @@ static class Installed {
         try { using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Key)) k.SetValue("Folder", folder); } catch (Exception) { }
     }
 
-    /// ffcconline:// links open the game, for this Windows user.
-    public static void TakeLinks(string exe) {
+    /// ffcconline:// links open the game, for this Windows user. The game writes the same (online_link.cpp).
+    public static void TakeLinks(string exe, string how) {
         try {
             using (RegistryKey k = Registry.CurrentUser.CreateSubKey("Software\\Classes\\ffcconline")) {
                 k.SetValue("", "URL:FFCC Online"); k.SetValue("URL Protocol", "");
                 using (RegistryKey i = k.CreateSubKey("DefaultIcon")) i.SetValue("", "\"" + exe + "\",0");
-                using (RegistryKey c = k.CreateSubKey("shell\\open\\command")) c.SetValue("", "\"" + exe + "\" \"%1\"");
+                using (RegistryKey c = k.CreateSubKey("shell\\open\\command")) c.SetValue("", "\"" + exe + "\"" + how + " \"%1\"");
             }
         } catch (Exception) { }
     }
@@ -210,10 +259,7 @@ static class Installed {
     }
 
     static string Target() {                                         // of the desktop shortcut
-        if (!File.Exists(Shortcut)) return null;
-        Type t = Type.GetTypeFromProgID("WScript.Shell"); object shell = Activator.CreateInstance(t);
-        object link = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { Shortcut });
-        return (string)link.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, link, null);
+        return File.Exists(Shortcut) ? ShellLink.Target(Shortcut) : null;
     }
 
     /// Whether the desktop shortcut still names the program as it was called before.
@@ -221,15 +267,16 @@ static class Installed {
         try { return string.Equals(Target(), Path.Combine(folder, Names[1]), StringComparison.OrdinalIgnoreCase); } catch (Exception) { return false; }
     }
 
-    static string wanted;
+    static string wanted;                                       // of every version we know
     /// Whether the disc is already unpacked there, so that no image is needed. install.py checks the same.
     public static bool HasDisc(string folder) {
         try {
             string program = Path.Combine(folder, "game\\sys\\main.dol");
             if (!File.Exists(program)) return false;
-            if (wanted == null) wanted = Regex.Match(Work.KitText("src/projects/ffcc/recomp.yml"), "sha256:\\s*([0-9a-f]{64})").Groups[1].Value;
+            if (wanted == null) foreach (string r in new string[] { "", "usa/", "japan/" })
+                wanted += Regex.Match(Work.KitText(r + "src/projects/ffcc/recomp.yml"), "sha256:\\s*([0-9a-f]{64})").Groups[1].Value + " ";
             using (SHA256 h = SHA256.Create()) using (FileStream f = File.OpenRead(program))
-                return BitConverter.ToString(h.ComputeHash(f)).Replace("-", "").ToLowerInvariant() == wanted;
+                return wanted.Contains(BitConverter.ToString(h.ComputeHash(f)).Replace("-", "").ToLowerInvariant());
         } catch (Exception) { return false; }
     }
 
@@ -302,7 +349,7 @@ class Window : Form {
         string folder = to.Text.Trim().Trim('"');
         bool there = Installed.In(folder);
         go.Text = there ? "Update" : "Install";
-        disc.Text = Installed.HasDisc(folder) ? "Your disc image: not needed, the disc is already unpacked in this folder" : "Your disc image (.iso, European version GCCP01)";
+        disc.Text = Installed.HasDisc(folder) ? "Your disc image: not needed, the disc is already unpacked in this folder" : "Your disc image (.iso, European, American or Japanese version)";
         state.Text = there ? "The game is in this folder. An update keeps your saves, settings and textures." : "";
         if (!given && !servers.Modified) {                           // an installed game's own list, else the one that comes along
             string own = there ? Path.Combine(folder, "servers.txt") : "";
@@ -370,33 +417,118 @@ class Window : Form {
 
 static class Program {
     public const string Folder = "Crystal Chronicles PC";
+    const int LongestFolder = 140;                                   // the longest name in the kit has 100 letters, and 259 are allowed
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
 
     public static string Check(Wishes w) {
         if (w.To == "") return "Please choose where the game goes.";
         try { w.To = Path.GetFullPath(w.To).TrimEnd('\\'); } catch (Exception) { return "This is not a folder: " + w.To; }
         if (w.To.Length < 3 || w.To.Length == 2) return "Please choose a folder, not a whole drive.";
-        foreach (char c in w.To) if (c > 126) return "Please choose a folder with plain letters only (A to Z). The compiler cannot work in:\n" + w.To;
+        if (w.To.Length > LongestFolder) return "Please choose a folder with a shorter path. Windows does not allow the long names the game would get in:\n" + w.To;
         if (w.Obb != "" && !File.Exists(w.Obb)) return "The remaster's data file was not found:\n" + w.Obb;
         if (Installed.Running(w.To)) return "The game is still running. Please close it first.";
         if (Installed.HasDisc(w.To)) { w.Iso = ""; return null; }
         if (w.Iso == "") return "Please choose your disc image first.";
+        return CheckDisc(w);
+    }
+
+    static string CheckDisc(Wishes w) {
         if (!File.Exists(w.Iso)) return "The disc image was not found:\n" + w.Iso;
         byte[] head = new byte[32];
         using (FileStream f = new FileStream(w.Iso, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) f.Read(head, 0, 32);
         if (head[0x1C] != 0xC2 || head[0x1D] != 0x33 || head[0x1E] != 0x9F || head[0x1F] != 0x3D)
             return "This is not a plain GameCube disc image. Compressed images (RVZ, GCZ, CISO, NKit) must be converted to ISO first, for example with Dolphin.";
         string id = Encoding.ASCII.GetString(head, 0, 6);
-        if (id == "GCCE01" || id == "GCCJGC") return "This is the " + (id == "GCCE01" ? "American" : "Japanese") + " version of the game. The port only works with the European version (GCCP01) so far.";
-        if (id != "GCCP01") return "This is the disc of another game (" + id + ").";
+        if (id != "GCCP01" && id != "GCCE01" && id != "GCCJGC") return "This is the disc of another game (" + id + ").";
         return null;
     }
 
+    // ---- for RecompLauncher
+
+    /// Where the launcher wants everything the game writes. The game is in a folder of its own there, laid out like any other installation.
+    static string LaunchersFolder() {
+        string data = Environment.GetEnvironmentVariable("RECOMPLAUNCHER_DATA");
+        return Path.Combine(string.IsNullOrEmpty(data) ? Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "recompdata") : Path.GetFullPath(data), "app");
+    }
+
+    static string Hash(Stream s) { using (SHA256 h = SHA256.Create()) return BitConverter.ToString(h.ComputeHash(s)).Replace("-", ""); }
+    static string DiscOf(string file) {
+        byte[] id = new byte[6];
+        try { using (FileStream f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) f.Read(id, 0, 6); } catch (Exception) { return ""; }
+        return Encoding.ASCII.GetString(id);
+    }
+    static string TextureTools() {
+        StringBuilder all = new StringBuilder();
+        using (Attached a = Attached.Open(Application.ExecutablePath)) using (ZipArchive z = new ZipArchive(a, ZipArchiveMode.Read))
+            foreach (ZipArchiveEntry e in z.Entries) if (e.FullName.StartsWith("tools/remaster")) using (Stream s = e.Open()) all.Append(e.FullName + Hash(s));
+        return Hash(new MemoryStream(Encoding.UTF8.GetBytes(all.ToString())));
+    }
+    static string About(string file) { FileInfo f = new FileInfo(file); return f.Length + " " + f.LastWriteTimeUtc.Ticks; }
+
+    /// The launcher runs this after every new release, so it looks first whether there is anything to do.
+    static int Prepare(Wishes w) {
+        StreamWriter say = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)); say.AutoFlush = true;
+        try {
+            say.WriteLine("progress 0.01 Checking the game");
+            w.To = LaunchersFolder(); w.Shortcut = w.Ours = false;
+            string built = Path.Combine(w.To, "built.txt"), disc = Path.Combine(w.To, "game\\sys\\boot.bin");
+            string wrong = w.Iso == "" ? null : CheckDisc(w);
+            if (wrong != null) throw new WrongDisc(wrong);
+            string kit; using (Attached a = Attached.Open(Application.ExecutablePath)) kit = Hash(a);
+            string list = w.Servers == null ? "" : Hash(new MemoryStream(Encoding.UTF8.GetBytes(w.Servers)));
+            string textures = w.Obb != "" && File.Exists(w.Obb) ? About(w.Obb) + " " + TextureTools() : "";
+            string[] was = File.Exists(built) ? File.ReadAllLines(built) : new string[0];
+            string id = w.Iso != "" ? DiscOf(w.Iso) : DiscOf(disc);
+            string[] now = { kit, id, list, textures };
+            bool there = Installed.In(w.To) && Installed.HasDisc(w.To);
+            if (there && was.Length == 4 && was[0] == now[0] && was[1] == now[1] && was[2] == now[2] && (was[3] == now[3] || textures == "")) { say.WriteLine("progress 1 Already built"); return 0; }
+            if (there && id == DiscOf(disc)) w.Iso = "";             // the unpacked files do
+            else if (w.Iso == "") throw new WrongDisc("Please choose your disc image.");
+            wrong = w.To.Length > LongestFolder ? "The game's folder has too long a path for Windows. Please move your library to a folder with a shorter one: " + w.To
+                  : w.Obb != "" && !File.Exists(w.Obb) ? "The remaster's data file was not found: " + w.Obb
+                  : Installed.Running(w.To) ? "The game is still running. Please close it first." : null;
+            if (wrong != null) throw new Failure(wrong);
+            if (there && was.Length == 4 && was[1] == now[1] && was[3] == now[3]) w.Obb = "";        // the textures made before stay
+            if (File.Exists(built)) File.Delete(built);
+            Work job = new Work(); double at = .02;
+            job.Tell = delegate(string title, int part) {
+                Match m = Regex.Match(title, "^(.*) \\((\\d) of (\\d)\\)$");
+                double[] ends = m.Success && m.Groups[3].Value == "5" ? new double[] { .05, .1, .2, .5, .52, .99 } : new double[] { .05, .15, .35, .95, .99 };
+                int step = m.Success ? int.Parse(m.Groups[2].Value) : 0; double from = step == 0 ? .02 : ends[step - 1];
+                at = Math.Max(at, from + (ends[step] - from) * part / 100);
+                say.WriteLine("progress " + at.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) + " " + (m.Success ? m.Groups[1].Value : title));
+            };
+            job.Run(w);
+            if (job.Note != "") { say.WriteLine(job.Note); now[3] = ""; }          // tried again the next time
+            File.WriteAllLines(built, now);
+            say.WriteLine("progress 1 Done");
+            return 0;
+        } catch (WrongDisc e) { say.WriteLine("wrong-input game " + e.Message.Replace('\n', ' ')); }
+        catch (Exception e) { say.WriteLine(e.Message); }
+        return 1;
+    }
+
+    /// Stays until the game ends, so that the launcher knows how long it was played.
+    static int Play(string link) {
+        string folder = LaunchersFolder(), game = Path.Combine(folder, "FFCCOnline.exe");
+        if (!File.Exists(game)) { MessageBox.Show("The game is not set up yet. Please set it up in RecompLauncher first.", "FFCC Online", MessageBoxButtons.OK, MessageBoxIcon.Information); return 1; }
+        ProcessStartInfo i = new ProcessStartInfo(game, link == null ? "" : "\"" + link + "\"");
+        i.UseShellExecute = false; i.WorkingDirectory = folder;
+        i.EnvironmentVariables["RECOMPLAUNCHER"] = "1";              // also when a web page started us
+        i.EnvironmentVariables["FFCC_STARTED_BY"] = Application.ExecutablePath;
+        using (Process p = Process.Start(i)) { Together.Add(p, false); p.WaitForExit(); return p.ExitCode; }
+    }
+
     [STAThread] static int Main(string[] args) {
-        Wishes w = new Wishes(); bool quiet = false;
+        // A link comes from a web page: whatever is with it, it only ever starts the game that is here.
+        if (args.Length > 0 && args[0].ToLowerInvariant() == "/play") return Play(args.Length == 2 && args[1].StartsWith("ffcconline:", StringComparison.OrdinalIgnoreCase) && args[1].IndexOf('"') < 0 && !args[1].EndsWith("\\") ? args[1] : null);
+        Wishes w = new Wishes(); bool quiet = false, prepare = false;
         for (int i = 0; i < args.Length; ++i) {
             string a = args[i].ToLowerInvariant(), next = i + 1 < args.Length ? args[i + 1] : "";
             if (a == "/quiet") quiet = true;
+            else if (a == "/prepare") prepare = true;
+            else if (a.StartsWith("/iso=")) w.Iso = args[i].Substring(5);
+            else if (a.StartsWith("/obb=")) w.Obb = args[i].Substring(5);
             else if (a == "/noshortcut") w.Shortcut = false;
             else if (a == "/nolinks") w.Links = false;
             else if (a == "/iso") { w.Iso = next; ++i; }
@@ -405,14 +537,13 @@ static class Program {
             else if (a == "/servers") { w.Servers = File.ReadAllText(next); ++i; }
         }
         string here = Path.GetDirectoryName(Application.ExecutablePath);
-        if (w.To == "") w.To = Installed.Find() ?? "";
-        if (w.To == "") {
-            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            foreach (char c in home) if (c > 126) { home = Path.GetPathRoot(home); break; }       // see Check
-            w.To = Path.Combine(home, "Games\\" + Folder);
-        }
         // A list beside the setup wins over the one that comes with it, so that it can be passed on with another server.
         if (w.Servers == null && File.Exists(Path.Combine(here, "servers.txt"))) w.Servers = File.ReadAllText(Path.Combine(here, "servers.txt"));
+        if (prepare) return Prepare(w);
+        if (w.To == "") w.To = Installed.Find() ?? "";
+        if (w.To == "") {
+            w.To = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Games\\" + Folder);
+        }
         if (quiet) {
             int code = 1; string text;
             try {

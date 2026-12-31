@@ -35,6 +35,7 @@ void FfccDumpGuestBackchain(const CpuContext* cpu);
 #include <aurora/aurora.h>
 #if defined(RECOMP_PROJECT_FFCC)
 #include "hle/ffcc/ffcc_stall.h"
+#include "hle/ffcc/ffcc_rate.h"
 #endif
 #if defined(RECOMP_PROJECT_FFCC)
 namespace FfccSoundMode { void ForceStereoPlayMode(); }
@@ -615,7 +616,7 @@ void VI_HLE_PresentAt(uint64_t nanos) {
         return;
     }
     // Aurora shows a frame 6.5 ms after the boundary before its anchor.
-    constexpr uint64_t kInterval = 20'000'000, kOffset = 6'500'000;
+    constexpr uint64_t kInterval = 500'000'000 / kGameRate, kOffset = 6'500'000;     // two retraces to a game frame
     aurora_set_present_schedule(nanos + kInterval - kOffset, kInterval);
     aurora_end_frame();
     settings_overlay::AdvancePresentedFrame();
