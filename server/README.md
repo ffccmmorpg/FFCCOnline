@@ -215,7 +215,8 @@ the chalice is seen moving by itself while he carries it. A caravan that hides h
 A caravan has one chalice (and one moogle), one set of treasure and one boss: whoever touched a thing last decides where it is,
 and what is opened, unlocked, broken or cast is told to the others. The host keeps the list of what lies on the ground: somebody
 who arrives later sees it too, and when two players pick up the same thing, only the first keeps it. With `loot` set to 1 ("One each") every
-PC keeps its own copy of what monsters and chests drop, and players on one PC share that. What a player puts down is always a single thing. Leaving an area takes everybody along; whoever leads the way
+PC keeps its own copy of what monsters and chests drop, and players on one PC share that. Artefacts, quest items (Worn Bandana, Shella
+Mark, Kilanda Sulphur, Cactus Flower) and what a player puts down are always single things. Leaving an area takes everybody along; whoever leads the way
 answers "World Map or back?".
 
 In camp, "Join Your Friends" goes straight to the area the travellers are in and puts the newcomer beside them. When somebody

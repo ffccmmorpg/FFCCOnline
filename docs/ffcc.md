@@ -264,7 +264,7 @@ world map or with the menu open in a level (Z), and they count for everybody at 
 | --- | --- |
 | Players | 2, up to 3 or up to 4, those on one PC included |
 | Prizes | **One each:** after a level you choose in turn, and each prize goes to one player. **Shared:** several may choose the same one |
-| Loot | **Shared:** what monsters and chests drop goes to whoever is first. **One each:** every PC gets its own |
+| Loot | **Shared:** what monsters and chests drop goes to whoever is first. **One each:** every PC gets its own, except for artefacts and quest items, which go to whoever is first |
 | Moogle | **Off:** one of you carries the chalice. **Standard:** he follows the host. **Fast:** he keeps up with the group and stops in its middle |
 | Chalice's circle | Original, 125%, 150% or 200% |
 

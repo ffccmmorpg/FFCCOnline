@@ -298,7 +298,8 @@ void HeavyFrame(CpuContext* ctx, const Scene& around) {
 
 // ---- loot: the host's list counts. Things fall everywhere at once and are picked up without waiting; the host says
 // who was first, and whoever was not gives it back. Now and then, and to everybody who arrives, it sends the list.
-// With "One each" every PC keeps what fell there, whatever friends pick up. What a player puts down stays a single thing.
+// With "One each" every PC keeps what fell there, whatever friends pick up. Artefacts, quest items and what a player
+// puts down stay single things.
 struct Loot { std::string key; uint32_t id; int mode, item, born; bool own; };
 struct Grab { int mode, item, when; uint32_t player; };      // player: which of ours has it
 std::map<uint32_t, Loot> g_loot;                // by object
@@ -313,6 +314,8 @@ std::map<std::string, int> g_hadOwn;            // by area and name, also after 
 size_t g_lootTo = 0;
 int g_lootAt = 0;
 
+// Artefacts, and what somebody in the story asks for: Worn Bandana, Shella Mark, Kilanda Sulphur, Cactus Flower.
+bool OnlyOne(int mode, int item) { return mode == 0 && ((item >= 0x9F && item <= 0xFF) || (item >= 364 && item <= 367)); }
 std::string ChestKey(uint32_t o) { return "c" + std::to_string(std::lround(GetF(o + kAt))) + "," + std::to_string(std::lround(GetF(o + kAt + 8))); }
 std::string SourceKey(uint32_t o) {
     for (uint32_t i = 0; i < 64; ++i) if (Mem::Read32(kMonsters + i * 4) == o) return "m" + std::to_string(MonsterName(int(i)));
@@ -1258,8 +1261,10 @@ void ShareTest(CpuContext* ctx) {
                 if (mode == 2) Call(ctx, 0x800A1B5C, {work, uint32_t(item)}); else Call(ctx, item >= 0x9F && item <= 0xFF ? 0x800A1BE8 : 0x800A1F08, {work, uint32_t(item), slot});
             }
         }
-        if (what == "fill" && in >> n && n >= 0 && n < 64) if (const uint32_t o = Mem::Read32(kMonsters + uint32_t(n) * 4); Valid(o) && Alive(o)) {       // 50 gil and two items
-            for (uint32_t i = 0; i < 4; ++i) Mem::Write16(o + kDrops + i * 2, uint16_t(i == 0 ? 0x4032 : i < 3 ? 380 + i : 0));
+        if (what == "fill" && in >> n && n >= 0 && n < 64) if (const uint32_t o = Mem::Read32(kMonsters + uint32_t(n) * 4); Valid(o) && Alive(o)) {       // 50 gil and two items; fill <monster> <item> <item>: these
+            int items[2] = {381, 382};
+            for (int& item : items) if (int wanted = 0; in >> wanted) item = wanted; else in.clear();
+            for (uint32_t i = 0; i < 4; ++i) Mem::Write16(o + kDrops + i * 2, uint16_t(i == 0 ? 0x4032 : i < 3 ? items[i - 1] : 0));
         }
         if (what == "found" && in >> n) for (uint32_t i = 0; i < 4; ++i) if (const uint32_t at = Mem::Read32(Player(0) + kWorkOf) + 0x1F6 + i * 2; int16_t(Mem::Read16(at)) <= 0) { Mem::Write16(at, uint16_t(n)); break; }       // an artifact, in hand
         if (what == "score" && in >> n) for (uint32_t i = 0; i < 4; ++i, n -= 10) if (Player(i)) Mem::Write16(Mem::Read32(Player(i) + kWorkOf) + 0xBC4, uint16_t(std::max(n, 0)));
@@ -1658,7 +1663,7 @@ extern "C" void online_newitem_801259e4(CpuContext* ctx) {
     const uint32_t object = ctx->gpr[3];
     const auto registers = std::make_unique<CpuContext>(*ctx);
     ctx->gpr[1] -= 0x100;
-    if (!g_source.empty()) Remember(ctx, object, g_source + ":" + std::to_string(g_dropped++), mode, item, OptionsNow().loot == 1);
+    if (!g_source.empty()) Remember(ctx, object, g_source + ":" + std::to_string(g_dropped++), mode, item, OptionsNow().loot == 1 && !OnlyOne(mode, item));
     else if (put && g_shared) {
         const std::string key = "p" + g_me + "-" + std::to_string(++g_putDown);
         Remember(ctx, object, key, mode, item, false);

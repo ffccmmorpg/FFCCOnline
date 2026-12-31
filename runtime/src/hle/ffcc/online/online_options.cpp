@@ -96,7 +96,7 @@ std::string OptionHelp(const Caravan& c, int row) {
     switch (row) {
     case kLimit: return "How many may play together, those on one PC included.";
     case kPrizes: return c.prizes == kShared ? "After a level, several players may choose the same prize." : "After a level you choose in turn. Each prize goes to one player.";
-    case kLootRow: return c.loot ? "Every PC gets its own of all that monsters and chests drop." : "What monsters and chests drop goes to whoever is first.";
+    case kLootRow: return c.loot ? "Every PC gets its own. Artefacts and quest items go to whoever is first." : "What monsters and chests drop goes to whoever is first.";
     case kMoogleRow: return !c.moogle ? "He stays away. One of you has to carry the chalice." : FastMoogle(c) ? "He carries the chalice, keeps up with your group and stops right in its middle." : "He carries the chalice and follows the host, as in the original game.";
     default: return "How far the chalice keeps the miasma away.";
     }
