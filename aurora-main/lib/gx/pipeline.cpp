@@ -44,7 +44,7 @@ wgpu::ShaderModule cached_shader_module(const ShaderConfig& config) {
     }
   }
 
-  auto module = is_general_config(config) ? build_general_shader() : build_shader(config);
+  auto module = is_general_config(config) ? build_general_shader(config) : build_shader(config);
   {
     std::lock_guard lock{sShaderModuleCacheMutex};
     entry->module = module;

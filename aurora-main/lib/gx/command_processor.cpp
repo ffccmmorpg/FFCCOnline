@@ -1990,16 +1990,37 @@ struct CachedPipelineState {
   mutable bool ready = false;
   bool generalCovers = false;
   gfx::PipelineRef generalRef = 0;
+  // Leaner versions of the general shader that will do, the leanest first; not all of them have been built.
+  std::array<gfx::PipelineRef, kGeneralVariants> leanRefs{};
+  u32 leanCount = 0;
   ShaderInfo generalInfo{};
   GeneralSetup generalSetup{};
 };
 
-// WIICOMPILED_SHADERS=general draws everything with the general shader, to compare the two.
-static bool draw_with_general_shader(const CachedPipelineState& state) {
-  static const bool always = [] {
+// WIICOMPILED_SHADERS=general draws everything with the general shader, to compare the two; =whole leaves its leaner versions out.
+static std::string_view shaders_asked_for() {
+  static const std::string_view asked = [] {
     const char* const e = std::getenv("WIICOMPILED_SHADERS");
-    return e != nullptr && std::string_view{e} == "general";
+    return e != nullptr ? std::string_view{e} : std::string_view{};
   }();
+  return asked;
+}
+
+static gfx::PipelineRef general_pipeline_for(const CachedPipelineState& state) {
+  static const bool whole = shaders_asked_for() == "whole";
+  if (whole) {
+    return state.generalRef;
+  }
+  for (u32 i = 0; i < state.leanCount; ++i) {
+    if (gfx::pipeline_ready(state.leanRefs[i])) {
+      return state.leanRefs[i];
+    }
+  }
+  return state.generalRef;
+}
+
+static bool draw_with_general_shader(const CachedPipelineState& state) {
+  static const bool always = shaders_asked_for() == "general" || shaders_asked_for() == "whole";
   if (state.ready && !always) LIKELY {
     return false;
   }
@@ -2007,7 +2028,7 @@ static bool draw_with_general_shader(const CachedPipelineState& state) {
     state.ready = gfx::pipeline_ready(state.ref);
   }
   if (!state.generalCovers || (!always && (state.ready || !gfx::skip_unready_pipelines())) ||
-      !gfx::pipeline_ready(state.generalRef)) {
+      !gfx::pipeline_ready(general_pipeline_for(state))) {
     return false;
   }
   // Its settings are large, and the room for them in one frame is fixed.
@@ -2058,6 +2079,9 @@ static const CachedPipelineState& cached_pipeline_state(const PipelineConfig& co
   }
   if (state.generalCovers) {
     state.generalRef = gfx::pipeline_ref(general_pipeline_config(simple));
+    for (const auto& lean : lean_general_configs(simple)) {
+      state.leanRefs[state.leanCount++] = xxh3_hash(lean, static_cast<HashType>(gfx::ShaderType::GX));
+    }
     state.generalInfo = general_shader_info(state.shaderInfo);
     state.generalSetup = pack_general_setup(simple.shaderConfig);
   }
@@ -2346,7 +2370,7 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u32 vtxCount, A
   const auto bindGroups = build_bind_groups(info);
 
   const bool general = draw_with_general_shader(pipelineState);
-  const auto pipeline = general ? pipelineState.generalRef : pipelineState.ref;
+  const auto pipeline = general ? general_pipeline_for(pipelineState) : pipelineState.ref;
 
   const auto uniformRange =
       build_uniform(general ? pipelineState.generalInfo : info, vertRange.offset, ranges, pipelineState.attrScales,

@@ -362,7 +362,11 @@ back to that page from the map still allows a change. "Bring a Friend" is closed
 
 **Shaders** are built by each player's own game when it starts: in the background, about ten seconds the first time and half a
 second after that. Until one is ready, or when a combination turns up that nobody has seen before, one general shader draws in
-its place with the same result (`WIICOMPILED_SHADERS=general` uses it for everything).
+its place with the same result. It comes in 16 versions: the whole one, and leaner ones for draws with few stages, without
+indirect textures or without an alpha test, of which the leanest that will do is taken. `WIICOMPILED_SHADERS=general` uses it for
+everything, `WIICOMPILED_SHADERS=whole` only the whole version. "Stand-in shader while shaders compile" in the F10 menu turns it
+off; the game then waits for each shader. The list of known combinations is `runtime/assets/pipeline/ffcc_pipeline_cache.db`;
+what a game comes across beyond that is kept in its `UserData/Cache/pipeline_cache.db`.
 
 **Dungeon starts.** Everybody presses A when they are ready and can open their menu before that. Dialogue choices addressed
 to a player by name ("BBB, how do you reply?") are answered only by that player's controller; the others cannot move the

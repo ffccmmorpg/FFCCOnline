@@ -1051,7 +1051,7 @@ void DrawGraphicsSettings() {
         ImGui::Checkbox("Sharper textures (no pack installed)", &none);
         ImGui::EndDisabled();
     }
-    if (ImGui::Checkbox("Skip draws while shaders compile", &g_skipUnreadyPipelines)) {
+    if (ImGui::Checkbox("Stand-in shader while shaders compile (off: the game waits)", &g_skipUnreadyPipelines)) {
         aurora_set_skip_unready_pipelines(g_skipUnreadyPipelines);
         RuntimeConfigFile::SetSkipUnreadyPipelines(g_skipUnreadyPipelines);
     }

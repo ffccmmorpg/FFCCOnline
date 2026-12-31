@@ -11,6 +11,41 @@ namespace aurora::gx {
 namespace {
 constexpr u8 kGeneralMark = 0xFF; // as the fog type, which no draw can have
 
+// The same shader with less in it, for the many draws that need less. Kept in the config's vertex stride; 0 is the whole
+// shader. A shader that can throw pixels away also makes the GPU test depth late, so that alone is worth a variant.
+struct Variant {
+  u32 stages = MaxTevStages;
+  bool discards = true;
+  bool indirect = true;
+
+  bool covers(const Variant& need) const noexcept {
+    return stages >= need.stages && (discards || !need.discards) && (indirect || !need.indirect);
+  }
+};
+constexpr std::array<u32, 4> kStageLimits{MaxTevStages, 4, 2, 1};
+
+constexpr Variant variant_of(u32 id) noexcept { return {kStageLimits[id >> 2 & 3], (id & 1) == 0, (id & 2) == 0}; }
+
+Variant needed_variant(const ShaderConfig& config) noexcept {
+  const auto setup = pack_general_setup(config);
+  Variant need{.stages = config.tevStageCount, .discards = true, .indirect = false};
+  const u32 test = setup[102];
+  need.discards = (test & 0xFF) != (GX_ALWAYS | GX_ALWAYS << 4) || (test >> 8 & 3) > GX_AOP_OR;
+  for (u32 i = 0; i < config.tevStageCount && i < MaxTevStages; ++i) {
+    const u32 channel = setup[i * 4 + 1] >> 22 & 7;
+    need.indirect = need.indirect || (setup[i * 4 + 3] & 1u << 10) != 0 || channel == 2 || channel == 3;
+  }
+  return need;
+}
+
+PipelineConfig general_config(const PipelineConfig& config, u32 variant) noexcept {
+  PipelineConfig general = config;
+  general.shaderConfig = {};
+  general.shaderConfig.fogType = kGeneralMark;
+  general.shaderConfig.vtxStride = static_cast<u8>(variant);
+  return general;
+}
+
 u32 ind_scale_shift(GXIndTexScale scale) noexcept {
   return std::min<u32>(underlying(scale) - underlying(GX_ITS_1), 8u);
 }
@@ -361,16 +396,58 @@ fn vs_main(@builtin(vertex_index) vidx: u32, @builtin(instance_index) iidx: u32)
   return out;
 }
 
-var<private> uv_fixed: array<vec2i, 8>;
+var<private> frag: VertexOutput;
 var<private> ind_coord: array<vec3i, 4>;
 var<private> tev_coord: vec2i;
-var<private> sampled: array<vec4f, 16>;
-var<private> reg: array<vec4f, 4>;
+// The four registers by name: an array indexed by the setup would live in memory instead of registers.
+var<private> reg0: vec4f;
+var<private> reg1: vec4f;
+var<private> reg2: vec4f;
+var<private> reg3: vec4f;
 
-fn set_uv(i: u32, t: vec3f) {
+fn get_reg(i: u32) -> vec4f {
+  switch (i) {
+    case 0u: { return reg0; }
+    case 1u: { return reg1; }
+    case 2u: { return reg2; }
+    default: { return reg3; }
+  }
+}
+
+fn set_reg_color(i: u32, v: vec3f) {
+  switch (i) {
+    case 0u: { reg0 = vec4f(v, reg0.a); }
+    case 1u: { reg1 = vec4f(v, reg1.a); }
+    case 2u: { reg2 = vec4f(v, reg2.a); }
+    default: { reg3 = vec4f(v, reg3.a); }
+  }
+}
+
+fn set_reg_alpha(i: u32, v: f32) {
+  switch (i) {
+    case 0u: { reg0.a = v; }
+    case 1u: { reg1.a = v; }
+    case 2u: { reg2.a = v; }
+    default: { reg3.a = v; }
+  }
+}
+
+fn fixed_uv(i: u32) -> vec2i {
+  if ((ubuf.gen[25].x & 0xFF00u) == 0u) { return vec2i(0); }
+  var t: vec3f;
+  switch (i) {
+    case 0u: { t = frag.t0; }
+    case 1u: { t = frag.t1; }
+    case 2u: { t = frag.t2; }
+    case 3u: { t = frag.t3; }
+    case 4u: { t = frag.t4; }
+    case 5u: { t = frag.t5; }
+    case 6u: { t = frag.t6; }
+    default: { t = frag.t7; }
+  }
   var uv = t.xy;
   if ((tcg_word(i) & 15u) == 0u && t.z != 0.0) { uv = t.xy / t.z; }
-  uv_fixed[i] = vec2i(uv * ubuf.texcoord_scale[i].xy * 128.0);
+  return vec2i(uv * ubuf.texcoord_scale[i].xy * 128.0);
 }
 
 // Only ever called with values every pixel of the draw shares.
@@ -392,7 +469,7 @@ fn indirect_stage(k: u32) {
   let w = ubuf.gen[26][k];
   if ((w & (1u << 16u)) == 0u) { return; }
   var uv = vec2i(0);
-  if ((w & 15u) < 8u) { uv = uv_fixed[w & 7u]; }
+  if ((w & 15u) < 8u) { uv = fixed_uv(w & 7u); }
   let map = (w >> 4u) & 7u;
   uv = uv >> vec2u((w >> 8u) & 15u, (w >> 12u) & 15u);
   ind_coord[k] = tev_byte_vec3f(sample_map(map, vec2f(uv) / (ubuf.tex_size_bias[map].xy * 128.0)).abg);
@@ -404,13 +481,13 @@ fn wrap_coord(wrap: u32, value: i32) -> i32 {
   return value & (((256 << 7u) >> (wrap - 1u)) - 1);
 }
 
-fn stage_texture(k: u32) {
+fn stage_texture(k: u32) -> vec4f {
   let w = ubuf.gen[k].w;
   let coord = w & 15u;
   let map = (w >> 4u) & 15u;
   var base = vec2i(0);
-  if (coord < 8u) { base = uv_fixed[coord]; }
-  if ((w & (1u << 10u)) != 0u) {
+  if (coord < 8u) { base = fixed_uv(coord); }
+  if (INDIRECT && (w & (1u << 10u)) != 0u) {
     var moved = vec2i(0);
     let mtx = (w >> 21u) & 15u;
     if (mtx != 0u && (w & (1u << 13u)) != 0u) {
@@ -435,22 +512,28 @@ fn stage_texture(k: u32) {
   } else {
     base = tev_s24_fixed_vec2i(base);
   }
-  if ((w & (1u << 9u)) != 0u) { sampled[k] = sample_map(map, vec2f(base) / (ubuf.tex_size_bias[map & 7u].xy * 128.0)); }
+  if ((w & (1u << 9u)) != 0u) { return sample_map(map, vec2f(base) / (ubuf.tex_size_bias[map & 7u].xy * 128.0)); }
+  return vec4f(select(0.0, 1.0, (ubuf.gen[25].x & 0xFF00u) != 0u));
 }
 
-fn swizzle(v: vec4f, s: u32) -> vec4f { return vec4f(v[s & 3u], v[(s >> 2u) & 3u], v[(s >> 4u) & 3u], v[(s >> 6u) & 3u]); }
+fn pick(v: vec4f, i: u32) -> f32 { return select(select(v.x, v.y, i == 1u), select(v.z, v.w, i == 3u), i >= 2u); }
+
+fn swizzle(v: vec4f, s: u32) -> vec4f {
+  if (s == 0xE4u) { return v; }
+  return vec4f(pick(v, s & 3u), pick(v, (s >> 2u) & 3u), pick(v, (s >> 4u) & 3u), pick(v, (s >> 6u) & 3u));
+}
 
 fn konst(sel: u32) -> vec4f {
   if (sel < 8u) { return vec4f(f32(8u - sel) / 8.0); }
   let k = ubuf.kcolor[sel & 3u];
   if (sel < 16u) { return k; }
-  return vec4f(k[(sel - 16u) >> 2u]);
+  return vec4f(pick(k, (sel - 16u) >> 2u));
 }
 
 fn color_arg(arg: u32, tex: vec4f, ras: vec4f, k: vec3f) -> vec3f {
   switch (arg) {
-    case 0u, 2u, 4u, 6u: { return reg[arg >> 1u].rgb; }
-    case 1u, 3u, 5u, 7u: { return vec3f(reg[arg >> 1u].a); }
+    case 0u, 2u, 4u, 6u: { return get_reg(arg >> 1u).rgb; }
+    case 1u, 3u, 5u, 7u: { return vec3f(get_reg(arg >> 1u).a); }
     case 8u: { return tex.rgb; }
     case 9u: { return vec3f(tex.a); }
     case 10u: { return ras.rgb; }
@@ -463,7 +546,7 @@ fn color_arg(arg: u32, tex: vec4f, ras: vec4f, k: vec3f) -> vec3f {
 }
 
 fn alpha_arg(arg: u32, tex: f32, ras: f32, k: f32) -> f32 {
-  if (arg < 4u) { return reg[arg].a; }
+  if (arg < 4u) { return get_reg(arg).a; }
   if (arg == 4u) { return tex; }
   if (arg == 5u) { return ras; }
   return select(0.0, k, arg == 6u);
@@ -484,14 +567,14 @@ fn compare_wide(op: u32, a: vec3f, b: vec3f) -> bool {
   return select(x > y, x == y, (op & 1u) != 0u);
 }
 
-fn stage_combine(k: u32) {
+fn stage_combine(k: u32, texel: vec4f) {
   let g = ubuf.gen[k];
-  let tex = swizzle(sampled[k], (g.z >> 18u) & 0xFFu);
+  let tex = swizzle(texel, (g.z >> 18u) & 0xFFu);
   var ras = vec4f(0.0);
   let chan = (g.y >> 22u) & 7u;
   if (chan < 2u) {
-    ras = swizzle(reg_ras[chan], (g.z >> 10u) & 0xFFu);
-  } else if (chan < 4u) {
+    ras = swizzle(select(frag.cc0, frag.cc1, chan == 1u), (g.z >> 10u) & 0xFFu);
+  } else if (INDIRECT && chan < 4u) {
     let sel = (g.w >> 19u) & 3u;
     if (sel != 0u && (g.w & (1u << 13u)) != 0u) {
       var masks = array<u32, 4>(0xF8u, 0xE0u, 0xF0u, 0xF8u);
@@ -539,13 +622,9 @@ fn stage_combine(k: u32) {
   else { color = clamp(color, vec3f(-1024.0 / 255.0), vec3f(1023.0 / 255.0)); }
   if ((ao & 0x100u) != 0u) { alpha = clamp(alpha, 0.0, 1.0); }
   else { alpha = clamp(alpha, -1024.0 / 255.0, 1023.0 / 255.0); }
-  let color_out = (co >> 9u) & 3u;
-  reg[color_out] = vec4f(color, reg[color_out].a);
-  let alpha_out = (ao >> 9u) & 3u;
-  reg[alpha_out].a = alpha;
+  set_reg_color((co >> 9u) & 3u, color);
+  set_reg_alpha((ao >> 9u) & 3u, alpha);
 }
-
-var<private> reg_ras: array<vec4f, 2>;
 
 fn alpha_test(comp: u32, ref_value: u32, value: u32) -> bool {
   switch (comp) {
@@ -564,30 +643,21 @@ fn alpha_test(comp: u32, ref_value: u32, value: u32) -> bool {
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
   let counts = ubuf.gen[25].x;
   let stages = counts & 0xFFu;
-  sampled = array<vec4f, 16>();
-  if ((counts & 0xFF00u) != 0u) {
-    for (var i = 0u; i < 16u; i++) { sampled[i] = vec4f(1.0); }
-    set_uv(0u, in.t0);
-    set_uv(1u, in.t1);
-    set_uv(2u, in.t2);
-    set_uv(3u, in.t3);
-    set_uv(4u, in.t4);
-    set_uv(5u, in.t5);
-    set_uv(6u, in.t6);
-    set_uv(7u, in.t7);
+  frag = in;
+  if (INDIRECT) {
+    indirect_stage(0u);
+    indirect_stage(1u);
+    indirect_stage(2u);
+    indirect_stage(3u);
   }
-  indirect_stage(0u);
-  indirect_stage(1u);
-  indirect_stage(2u);
-  indirect_stage(3u);
   tev_coord = vec2i(0);
+  reg0 = ubuf.regs[0];
+  reg1 = ubuf.regs[1];
+  reg2 = ubuf.regs[2];
+  reg3 = ubuf.regs[3];
   //STAGES
-  reg = ubuf.regs;
-  reg_ras[0] = in.cc0;
-  reg_ras[1] = in.cc1;
-  for (var k = 0u; k < min(stages, 16u); k++) { stage_combine(k); }
   let last = ubuf.gen[max(stages, 1u) - 1u].y;
-  var prev = vec4f(reg[(last >> 9u) & 3u].rgb, reg[(last >> 20u) & 3u].a);
+  var prev = vec4f(get_reg((last >> 9u) & 3u).rgb, get_reg((last >> 20u) & 3u).a);
 
   let fog_type = (ubuf.gen[25].y >> 8u) & 15u;
   if (fog_type != 0u) {
@@ -618,6 +688,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     prev = vec4f(mix(prev.rgb, ubuf.fog.color.rgb, clamp(fogZ, 0.0, 1.0)), prev.a);
   }
   prev = tev_overflow_vec4f(prev);
+  if (!DISCARDS) { return prev; }
   let test = ubuf.gen[25].z;
   let value = u32(round(clamp(prev.a, 0.0, 1.0) * 255.0));
   let pass0 = alpha_test(test & 15u, (test >> 16u) & 0xFFu, value);
@@ -814,22 +885,32 @@ bool is_general_config(const ShaderConfig& config) noexcept { return config.fogT
 bool general_shader_covers(const ShaderConfig& config) noexcept { return !tev_z_texture_enabled(config); }
 
 PipelineConfig general_pipeline_config(const PipelineConfig& config) noexcept {
-  PipelineConfig general = config;
-  general.shaderConfig = {};
-  general.shaderConfig.fogType = kGeneralMark;
-  return general;
+  return general_config(config, 0);
 }
 
-wgpu::ShaderModule build_general_shader() noexcept {
+std::vector<PipelineConfig> lean_general_configs(const PipelineConfig& config) noexcept {
+  std::vector<PipelineConfig> out;
+  const Variant need = needed_variant(config.shaderConfig);
+  for (u32 id = kGeneralVariants; id-- > 1;) { // leanest first
+    if (variant_of(id).covers(need)) {
+      out.push_back(general_config(config, id));
+    }
+  }
+  return out;
+}
+
+wgpu::ShaderModule build_general_shader(const ShaderConfig& config) noexcept {
+  const Variant variant = variant_of(config.vtxStride);
   std::string source{shader_maths()};
+  source += fmt::format("const DISCARDS = {};\nconst INDIRECT = {};\n", variant.discards, variant.indirect);
   source += kGeneralSource;
   const auto replace = [&](std::string_view what, const std::string& with) {
     source.replace(source.find(what), what.size(), with);
   };
   // Written out one by one: a texture lookup inside a loop is not allowed everywhere.
   std::string stages;
-  for (u32 i = 0; i < MaxTevStages; ++i) {
-    stages += fmt::format("if ({0}u < stages) {{ stage_texture({0}u); }}\n  ", i);
+  for (u32 i = 0; i < variant.stages; ++i) {
+    stages += fmt::format("if ({0}u < stages) {{ stage_combine({0}u, stage_texture({0}u)); }}\n  ", i);
   }
   replace("//STAGES", stages);
   replace("FOG_DEPTH", UseReversedZ ? "1.0 - in.pos.z" : "in.pos.z");

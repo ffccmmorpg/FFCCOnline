@@ -1070,6 +1070,7 @@ static void load_pipeline_cache_entries(ShaderType type, uint32_t configVersion,
     return;
   }
 
+  std::vector<std::pair<PipelineConfig, uint32_t>> configs;
   while ((ret = sqlite3_step(g_pipelineCacheLoadStmt)) == SQLITE_ROW) {
     const auto storedHash = static_cast<PipelineRef>(sqlite3_column_int64(g_pipelineCacheLoadStmt, 0));
     const auto* configBlob = static_cast<const uint8_t*>(sqlite3_column_blob(g_pipelineCacheLoadStmt, 1));
@@ -1094,7 +1095,18 @@ static void load_pipeline_cache_entries(ShaderType type, uint32_t configVersion,
       }
     }
 
-    find_pipeline_impl(type, config, [=] { return create(config); }, false, firstFrameUsed);
+    if constexpr (std::is_same_v<PipelineConfig, gx::PipelineConfig>) {
+      // The version of the general shader that suits this setup comes before all shaders of their own.
+      if (gx::general_shader_covers(config.shaderConfig)) {
+        if (const auto lean = gx::lean_general_configs(config); !lean.empty()) {
+          find_pipeline_impl(type, lean.front(), [=, own = lean.front()] { return create(own); }, false, 0);
+        }
+      }
+    }
+    configs.emplace_back(config, firstFrameUsed);
+  }
+  for (const auto& [config, firstFrameUsed] : configs) {
+    find_pipeline_impl(type, config, [=, own = config] { return create(own); }, false, firstFrameUsed);
   }
 
   if (ret != SQLITE_DONE) {
