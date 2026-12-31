@@ -59,6 +59,7 @@ class Attached : Stream {
 
 class Failure : Exception { public Failure(string m) : base(m) { } }
 class WrongDisc : Failure { public WrongDisc(string m) : base(m) { } }
+class WrongObb : Failure { public WrongObb(string m) : base(m) { } }
 
 class Wishes {
     public string Iso = "", To = "", Obb = "", Servers = null;       // Servers: the text of the list, null: leave it as it is
@@ -509,6 +510,18 @@ static class Program {
         try { if (w.Obb != "" && !Installed.HasPictures(w.To)) File.WriteAllText(Tried(w.To), About(w.Obb)); else File.Delete(Tried(w.To)); } catch (Exception) { }
     }
 
+    /// What is wrong with the .obb, null when nothing is. One that has gone since its pictures were kept is not missed.
+    static string CheckObb(Wishes w) {
+        if (w.Obb != "" && !File.Exists(w.Obb)) {
+            if (!Installed.HasPictures(w.To)) return "The remaster's data file was not found: " + w.Obb;
+            w.Obb = "";
+        }
+        if (w.Obb == "") return null;
+        byte[] start = new byte[4];
+        using (FileStream f = new FileStream(w.Obb, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) f.Read(start, 0, 4);
+        return start[0] == 'P' && start[1] == 'K' && start[2] == 3 && start[3] == 4 ? null : "This is not the remaster's data file. It should be the large .obb file of the Android version (its name starts with \"main.\").";
+    }
+
     /// The launcher runs this after every new release, so it looks first whether there is anything to do.
     static int Prepare(Wishes w) {
         StreamWriter say = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)); say.AutoFlush = true;
@@ -518,9 +531,11 @@ static class Program {
             string built = Path.Combine(w.To, "built.txt"), disc = Path.Combine(w.To, "game\\sys\\boot.bin");
             string wrong = w.Iso == "" ? null : CheckDisc(w);
             if (wrong != null) throw new WrongDisc(wrong);
+            wrong = CheckObb(w);
+            if (wrong != null) throw new WrongObb(wrong);
             string kit; using (Attached a = Attached.Open(Application.ExecutablePath)) kit = Hash(a);
             string list = w.Servers == null ? "" : Hash(new MemoryStream(Encoding.UTF8.GetBytes(w.Servers)));
-            string textures = w.Obb != "" && File.Exists(w.Obb) ? About(w.Obb) : "";
+            string textures = w.Obb != "" ? About(w.Obb) : "";
             string[] was = File.Exists(built) ? File.ReadAllLines(built) : new string[0];
             string id = w.Iso != "" ? DiscOf(w.Iso) : DiscOf(disc);
             string[] now = { kit, id, list, textures };
@@ -531,7 +546,6 @@ static class Program {
             if (unpacked && id == DiscOf(disc)) w.Iso = "";          // the unpacked files do, also in a folder copied from elsewhere
             else if (w.Iso == "") throw new WrongDisc("Please choose your disc image.");
             wrong = w.To.Length > LongestFolder ? "The game's folder has too long a path for Windows. Please move your library to a folder with a shorter one: " + w.To
-                  : w.Obb != "" && !File.Exists(w.Obb) ? "The remaster's data file was not found: " + w.Obb
                   : Installed.Running(w.To) ? "The game is still running. Please close it first." : null;
             if (wrong != null) throw new Failure(wrong);
             if (File.Exists(built) && !same) File.Delete(built);
@@ -552,6 +566,7 @@ static class Program {
             say.WriteLine("progress 1 Done");
             return 0;
         } catch (WrongDisc e) { say.WriteLine("wrong-input game " + e.Message.Replace('\n', ' ')); }
+        catch (WrongObb e) { say.WriteLine("wrong-input remaster " + e.Message.Replace('\n', ' ')); }
         catch (Exception e) { say.WriteLine(e.Message); }
         return 1;
     }
@@ -559,7 +574,7 @@ static class Program {
     /// Stays until the game ends, so that the launcher knows how long it was played.
     static int Play(string link, string obb) {
         string folder = LaunchersFolder(), game = Path.Combine(folder, "FFCCOnline.exe");
-        if (!File.Exists(game)) { MessageBox.Show("The game is not set up yet. Please set it up in RecompLauncher first.", "FFCC Online", MessageBoxButtons.OK, MessageBoxIcon.Information); return 1; }
+        if (!File.Exists(game)) { MessageBox.Show("The game is not set up yet. Please set it up in your launcher first.", "FFCC Online", MessageBoxButtons.OK, MessageBoxIcon.Information); return 1; }
         if (obb != "" && !Installed.HasPictures(folder) && !Installed.Running(folder)) KeepPictures(folder, obb);
         ProcessStartInfo i = new ProcessStartInfo(game, link == null ? "" : "\"" + link + "\"");
         i.UseShellExecute = false; i.WorkingDirectory = folder;

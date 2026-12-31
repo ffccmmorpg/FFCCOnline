@@ -14,7 +14,7 @@
     },
     {
       "id": "remaster",
-      "label": "The .obb of your Android remaster",
+      "label": "Android remaster (.obb)",
       "help": "For sharper and seasonal textures. Its pictures are kept with the game, so updates do not need it again.",
       "role": "other",
       "optional": true,
