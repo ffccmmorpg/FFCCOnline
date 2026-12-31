@@ -8,7 +8,7 @@ body:
       value: "Do not attach game data (DOL, disc files, saves). Logs are fine."
   - type: input
     id: commit
-    attributes: { label: "Version (shown at the title) and region of your disc", placeholder: "0.4.0, European. Built it yourself: the commit" }
+    attributes: { label: "Version (shown at the title) and region of your disc", placeholder: "0.4.1, European. Built it yourself: the commit" }
     validations: { required: true }
   - type: input
     id: machine

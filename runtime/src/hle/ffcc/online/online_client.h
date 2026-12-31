@@ -13,7 +13,7 @@
 namespace FfccOnline {
 
 constexpr int kDefaultPort = 27440;
-constexpr const char* kVersion = "0.4.0";          // of this game: the release and its tag. Goes up with every release
+constexpr const char* kVersion = "0.4.1";          // of this game: the release and its tag. Goes up with every release
 constexpr const char* kServerVersion = "0.4.0";    // of the servers it plays on (VERSION in caravan_server.py), which let in nobody else. Goes up only when games or
                                                    // servers from before could no longer play with these; see "Versions" in server/README.md
 
