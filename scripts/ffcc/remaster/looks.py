@@ -763,6 +763,7 @@ def make(obb, disc_folder, user, threads, tell=lambda share: None, only=None):
     """Writes <user>/looks (a disc-shaped folder the game reads beside the disc) and the pictures' sharp versions; returns how many."""
     out = os.path.join(user, FOLDER, "dvd", "char", "pc")
     sharp = os.path.join(user, "texture_replacements", FOLDER)
+    os.makedirs(out, exist_ok=True)
     os.makedirs(sharp, exist_ok=True)
     if not only:
         for f in os.listdir(sharp):

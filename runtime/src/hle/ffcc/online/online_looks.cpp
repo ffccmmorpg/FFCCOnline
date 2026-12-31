@@ -377,9 +377,9 @@ struct Question { int text, choices, line; };    // how many answers it has, and
 constexpr Question kQuestions[] = {{5, 4, 2}, {26, 3, 2}, {27, 2, 1}, {67, 3, 1}, {68, 2, 1}, {69, 4, 2}, {70, 3, 1}};
 constexpr int kMatched = 23, kOnlyOne = 72;      // what they say to a complete set of stamps; the next page is ours
 constexpr const char* kCrystal = "\xFF\xC4" "And here's a free \xFF\xD2" "memory\xFF\xB3\xFF\xA0\xFF\xD2" "crystal\xFF\xB3, kupo! If you want\xFF\xA0to mimic, come ask me!";
-struct Asked { uint32_t window = 0; int line = 0, choices = 0, last = -1; bool stop = false, closing = false; };
+struct Asked { uint32_t window = 0; int line = 0, choices = 0, last = -1; bool stop = false; };
 std::array<Asked, 4> g_asked;
-constexpr uint32_t kIndex = 0x18, kActive = 8, kState = 0xC, kText = 0x1C;
+constexpr uint32_t kIndex = 0x18, kState = 0xC, kText = 0x1C;
 constexpr uint32_t kAnswer = kText + 0x3CC0 - kTextShift, kChoices = kText + 0x3D14 - kChoiceShift, kChoice = kChoices + 4, kNone = kChoices + 8;
 std::string OurLine(bool stop) {                // the remaster's words
     switch (Mem::Read8(kGameAt + 8 + 6)) {
@@ -503,8 +503,7 @@ void LooksAsked(CpuContext* ctx, uint32_t window) {
         const bool none = a->last == a->line || a->last == int32_t(Mem::Read32(window + kNone));
         Mem::Write32(window + kAnswer, uint32_t(none ? -1 : a->last > a->line ? a->last - 1 : a->last));
     }
-    if (Mem::Read32(window + kState) >= 2) a->closing = true;    // they have decided
-    if (!a->closing || Mem::Read32(window + kActive)) return;    // the page comes when it is gone
+    if (Mem::Read32(window + kState) < 2) return;               // it closes: they have decided
     const Asked was = std::exchange(*a, {});
     const uint32_t work = PlayersWork(player);
     if (was.last != was.line || !work) return;
