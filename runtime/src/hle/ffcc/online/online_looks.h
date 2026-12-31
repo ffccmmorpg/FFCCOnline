@@ -16,12 +16,16 @@ int LookOn(uint32_t body);                  // what a character handle shows ins
 void LookMoves(uint32_t body, int as);       // a character handle with another look moves like this model
 void LooksFit(uint32_t model);              // after a model's bones were placed: one with another look keeps its own proportions
 
-void LooksPads(CpuContext* ctx, bool map, bool options);    // after the controllers were read; map: the world map; options: player 1's Z opens the caravan's options
+void LooksPads(CpuContext* ctx, bool map, bool options);    // after the controllers were read; map: the world map, before setting out; options: player 1's Z opens the caravan's options
 void LooksLoot();                           // a level is done and the prizes are laid out: some levels have a crystal among them
 void LooksOpen(CpuContext* ctx, uint32_t player);
 bool LooksOpen();
 bool LooksOpen(uint32_t player);
 bool LooksHold();                           // the world is to stand still for the page, but for the moment that a new look needs to appear
-void LooksDraw(CpuContext* ctx, bool options);
+void LooksDraw(CpuContext* ctx, bool map, bool options);
+
+// The moogles in their nests turn people into others, as in the remaster: what they ask has one line more.
+uint32_t LooksAsk(uint32_t window, uint32_t text, int number);      // a window is about to open; returns the text it should show
+void LooksAsked(CpuContext* ctx, uint32_t window);                  // after a window was worked out
 
 } // namespace FfccOnline

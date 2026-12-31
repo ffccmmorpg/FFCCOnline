@@ -7,7 +7,7 @@ from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 
-from . import astc, crop, disc, unity
+from . import astc, crop, disc, etc2, unity
 
 FIFTH = tuple(range(104, 805, 100))
 MIMICS = (110, 111, 120, 121, 130, 140, 150, 210, 211, 220, 310, 311, 320, 321, 322, 323, 324, 330, 340, 350, 410, 510, 511,
@@ -708,6 +708,57 @@ def _make(job):
     return number
 
 
+# The window in which one is chosen: (bundle, sprite, x, y, width, height) on the first of two sheets of 1024 x 1024. The second has the
+# portraits, eleven in a row of 88 each: the players' own looks, the fifth ones, then MIMICS; and the crescent below them.
+SHEET, FACE, ACROSS = 1024, 88, 11
+WINDOW = (("world27_0", 0, 0, 856, 411), ("world27_1", 0, 420, 719, 82), ("world28", 750, 420, 252, 126), ("btn_decision", 0, 510, 362, 98),
+          ("btn_filter_on", 370, 510, 186, 90), ("btn_filter_off", 560, 510, 186, 90), ("frame_deco01_on", 0, 612, 198, 194),
+          ("frame_deco01_off", 200, 612, 198, 194), ("solo5_0", 0, 820, 150, 150), ("solo5_1", 160, 820, 150, 150),
+          ("solo5_2", 320, 820, 150, 150), ("solo5_3", 480, 820, 150, 150), ("world22", 640, 820, 108, 90), ("world27_2", 760, 820, 91, 83),
+          ("kasoru_0", 860, 820, 96, 96))
+CRESCENT = ("world9a_0", 0, 630, 240, 382)
+FACES = tuple(range(32)) + tuple(range(112, 120)) + (79, 79, 36, 71, 104, 105, 106, 80, 80, 107, 81, 81, 50, 50, 50, 50, 50, 51, 53, 89, 82, 83,
+                                                   83, 84, 84, 62, 85, 87, 86, 45, 46, 108, 109, 110, 111)
+
+
+def _sized(picture, w, h):
+    """In another size, colours weighed by how visible they are."""
+    a = picture[..., 3:] / 255
+    x = np.dstack([picture[..., :3] * a, picture[..., 3:]])
+    while x.shape[0] >= 2 * h and x.shape[1] >= 2 * w:
+        x = x[:x.shape[0] // 2 * 2, :x.shape[1] // 2 * 2]
+        x = (x[::2, ::2] + x[1::2, ::2] + x[::2, 1::2] + x[1::2, 1::2]) / 4
+    x = np.clip(crop.resample(x, 0, 0, x.shape[1], x.shape[0], w, h), 0, 255)
+    return np.dstack([x[..., :3] / np.maximum(x[..., 3:] / 255, 1 / 255), x[..., 3:]])
+
+
+def _window(archive):
+    """The pictures of the remaster's own window for it, as the disc's game keeps pictures: RGBA8, in tiles of 4 x 4."""
+    common, own = (archive.read("assets/Android/ui/" + n) for n in ("monomaneui_common_tex", "monomaneui"))
+    sheets = {t[0]: etc2.decode(t[4], t[1], t[2], True)[::-1].astype(float)
+              for b in (common, own) for t in unity.textures(b) if t[3] == 47}
+    whole = {}
+    for name, (w, h), sheet, (x, y, pw, ph), (ox, oy) in unity.sprites(common):
+        picture, part = np.zeros((round(h), round(w), 4)), sheets[sheet]
+        left, top = int(x), len(part) - int(y) - round(ph)
+        part = part[top:top + round(ph), left:left + round(pw)]
+        down, across = round(h) - int(oy) - len(part), int(ox)
+        down = max(0, down)
+        part = part[:len(picture) - down, :picture.shape[1] - across]
+        picture[down:down + len(part), across:across + part.shape[1]] = part
+        whole[name] = picture
+    out = np.zeros((2, SHEET, SHEET, 4))
+    for page, (name, x, y, w, h) in [(0, s) for s in WINDOW] + [(1, CRESCENT)]:
+        out[page, y:y + h, x:x + w] = _sized(whole[name], w, h)
+    faces = next(sheets[t[0]] for t in unity.textures(own) if t[0] == "face_a")
+    for i, face in enumerate(FACES):
+        x, y = int(face % 8 * 136.5), int(face // 8 * 136.5)
+        at, to = i // ACROSS * FACE, i % ACROSS * FACE
+        out[1, at:at + FACE, to:to + FACE] = _sized(faces[y:y + 136, x:x + 136], FACE, FACE)
+    q = np.clip(out + 0.5, 0, 255).astype("u1").reshape(2, SHEET // 4, 4, SHEET // 4, 4, 4).transpose(0, 1, 3, 2, 4, 5).reshape(-1, 16, 4)
+    return b"MIMICUI1" + np.concatenate([q[:, :, [3, 0]].reshape(-1, 32), q[:, :, [1, 2]].reshape(-1, 32)], 1).tobytes()
+
+
 def make(obb, disc_folder, user, threads, tell=lambda share: None, only=None):
     """Writes <user>/looks (a disc-shaped folder the game reads beside the disc) and the pictures' sharp versions; returns how many."""
     out = os.path.join(user, FOLDER, "dvd", "char", "pc")
@@ -720,6 +771,10 @@ def make(obb, disc_folder, user, threads, tell=lambda share: None, only=None):
     characters = os.path.join(disc_folder, "files", "dvd", "char", "pc")
     with zipfile.ZipFile(obb) as archive:
         inside = set(archive.namelist())
+        path = os.path.join(user, FOLDER, "window.bin")
+        with open(path + ".new", "wb") as f:
+            f.write(_window(archive))
+        os.replace(path + ".new", path)
     numbers = [n for n in (only or FIFTH + MIMICS) if "assets/Android/c%03d" % n in inside]
     with ProcessPoolExecutor(threads) as pool:
         for i, _ in enumerate(pool.map(_make, [(obb, characters, out, sharp, n) for n in numbers])):

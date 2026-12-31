@@ -47,7 +47,7 @@ uint16_t PadNow() {
     return uint16_t(::Memory::Read16(kFirstPad) | (x < -40 ? kLeft : x > 40 ? kRight : 0) | (y < -40 ? kDown : y > 40 ? kUp : 0));
 }
 void ClosePage() { g_page.open = false; g_page.letGo = true; g_page.sound = 3; }
-int Rows() { return kOptions + (LooksThere() ? 1 : 0); }      // the last one leads to the looks, which are not the caravan's
+int Rows() { return kOptions + (LooksThere() && OnMap() ? 1 : 0); }      // the last one leads to the looks, which are not the caravan's
 
 void PageInput(uint16_t p) {
     if (g_page.pending) {
@@ -184,14 +184,14 @@ void OptionsDraw(CpuContext* ctx, bool invite) {
         const float y = 144 + float(i) * 28;
         const bool here = i == g_page.cursor;
         if (here) p.Shade(84, y - 13, 472, 26, 0.6f);
-        p.Line(100, y, i < kOptions ? OptionName(i) : "Your looks", here ? kGold : kCream, 0.8f);
+        p.Line(100, y, i < kOptions ? OptionName(i) : "Mimic", here ? kGold : kCream, 0.8f);
         if (i == kOptions) { p.Line(420, y, "Choose", kCream, 0.8f, 0.5f); continue; }
         const std::string value = OptionValue(g_page.draft, i);
         p.Line(420, y, here && g_page.mine ? "< " + value + " >" : value, g_page.mine ? kCream : kGrey, 0.8f, 0.5f);
     }
     const auto fit = [&](float y, const std::string& s, int tint) { p.Line(320, y, s, tint, std::min(0.65f, 0.65f * 476 / std::max(1.0f, p.Width(s, 0.65f))), 0.5f); };
     if (g_page.cursor == kOptions) {
-        fit(314 + more, "Another look for your character, or somebody else's.", kCream);
+        fit(314 + more, "Another look for your character, or somebody else's. Moogles know how, too.", kCream);
         fit(342 + more, FfccControls::Hint("A: Choose   B: Back", 0), kGold);
         return;
     }

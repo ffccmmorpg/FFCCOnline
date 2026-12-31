@@ -4,6 +4,7 @@
 #include "../ffcc_controls.h"
 #include "online_draw.h"
 #include "online_json.h"
+#include "online_looks.h"
 #include "online_people.h"
 
 #include "abi_bridge.h"
@@ -367,6 +368,7 @@ extern "C" void online_windowopen_8009b5fc(CpuContext* ctx) {
     const bool speaker = int32_t(ctx->gpr[9]) >= 0 || int32_t(ctx->gpr[10]) >= 0;
     if (const uint32_t index = Mem::Read32(window + kIndex); index < uint32_t(kWindowCount)) Closed(g_windows[index]);
     ctx->gpr[7] &= ~0x2000u;                               // a picture of a handheld beside the text
+    ctx->gpr[4] = LooksAsk(window, text, TextNumber(text));
     func_8009B5FC(ctx);
     Opened(window, text, buttons, speaker);
 }

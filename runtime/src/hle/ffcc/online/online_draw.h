@@ -25,6 +25,8 @@ public:
     explicit Painter(CpuContext* ctx);
     void Image(int slot, float x, float y, float w, float h, float u, float v, float sx = 1, float sy = 1, float alpha = 1,
                uint32_t rgb = 0xFFFFFF, int flags = 0);
+    // A part of a picture of our own (a CTexture in the console's memory), in any size.
+    void Picture(uint32_t texture, float x, float y, float w, float h, float u, float v, float pw, float ph, float alpha = 1, uint32_t rgb = 0xFFFFFF, int flags = 0);
     void Shade(float x, float y, float w, float h, float alpha);
     void Text(float x, float y, const std::string& text, int tint = kCream, float scale = 1, float alpha = 1);
     void Centered(float x, float y, const std::string& text, int tint = kCream, float scale = 1, float alpha = 1);

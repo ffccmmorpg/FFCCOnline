@@ -92,6 +92,15 @@ void Painter::Image(int slot, float x, float y, float w, float h, float u, float
     GameCall(m_ctx, kDrawRect, kMenuPcs, uint32_t(flags));
 }
 
+void Painter::Picture(uint32_t texture, float x, float y, float w, float h, float u, float v, float pw, float ph, float alpha, uint32_t rgb, int flags) {
+    if (!texture) return;
+    constexpr uint32_t first = kMenuPcs + 0x18Cu;          // lent to it for the moment
+    const uint32_t was = ::Memory::Read32(first);
+    ::Memory::Write32(first, texture);
+    Image(0, x, y, pw, ph, u, v, w / pw, h / ph, alpha, rgb, flags);
+    ::Memory::Write32(first, was);
+}
+
 void Painter::Shade(float x, float y, float w, float h, float alpha) { Image(-1, x, y, w, h, 0, 0, 1, 1, alpha, 0x000000); }
 
 void Painter::Text(float x, float y, const std::string& text, int tint, float scale, float alpha) {

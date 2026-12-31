@@ -579,12 +579,15 @@ void KeepProgress(CpuContext* ctx) {
     RT_LOG(RT_TAG_OS) << "online: progress handed over, year " << year << std::endl;
 }
 
+} // namespace
+
 // Where Z opens the caravan's options: on the map, and with player 1's menu open.
 bool OnMap() {
     uint32_t world = 0;
     return ::Memory::Read32(kMenuPcs + 0x740) == 1 && ::Memory::TryRead32(kWorldState, world) && world >= 0x80000000u && ::Memory::Read8(kMenuPcs + 0xD) != 0 &&
            ::Memory::Read16(world + 0x1C) == 4 && ::Memory::Read16(world + 0x10) == 2 && ::Memory::Read8(kMenuPcs + 0x13) == 0;      // m_wmMenuRequest, m_menuMode, m_mainState, m_wmMoveExit
 }
+namespace {
 bool OptionsHere() { return g_travelling && g_loaded && !PrizesOpen() && (FfccMenus::Open(0) || OnMap()); }
 
 // On the map: who plays on this PC, and how to get to where that is changed ("Set Out" on the wheel). The game never says.
@@ -699,7 +702,7 @@ extern "C" void online_draw_8009631c(CpuContext* ctx) {
     DrawVersion(ctx);
     DrawUpdate(ctx);
     OptionsDraw(ctx, OptionsHere() && !LooksOpen());
-    LooksDraw(ctx, OptionsHere());
+    LooksDraw(ctx, OnMap(), OptionsHere());
     FfccControls::Draw(ctx, ModeScreen() && !MenuOpen());
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8009631C, online_draw_8009631c, "online_draw_8009631c");

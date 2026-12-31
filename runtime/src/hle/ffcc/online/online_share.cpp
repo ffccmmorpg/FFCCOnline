@@ -4,6 +4,7 @@
 #include "online_draw.h"
 #include "online_stand.h"
 #include "online_json.h"
+#include "online_looks.h"
 #include "online_monsters.h"
 #include "online_map.h"
 #include "online_options.h"
@@ -1514,7 +1515,7 @@ REGISTER_NATIVE_FUNCTION_AS(0x801259E4, online_newitem_801259e4, "online_newitem
 extern "C" void online_combi_8010b9b8(CpuContext* ctx) { ShareCode::Search(ctx); }
 REGISTER_NATIVE_FUNCTION_AS(0x8010B9B8, online_combi_8010b9b8, "online_combi_8010b9b8");
 
-extern "C" void online_window_8009d69c(CpuContext* ctx) {
+static void WindowStep(CpuContext* ctx) {
     using namespace ShareCode;
     const uint32_t window = ctx->gpr[3];
     if (Mem::Read32(window + kWindowIndex) < 4) { StandCorner corner(Mem::Read32(window + kWindowIndex)); TalkWindow(ctx); return; }
@@ -1541,6 +1542,11 @@ extern "C" void online_window_8009d69c(CpuContext* ctx) {
     Mem::Write32(window + kWindowButtons, 0);
     func_8009D69C(ctx);
     Mem::Write32(window + kWindowButtons, buttons);
+}
+extern "C" void online_window_8009d69c(CpuContext* ctx) {
+    const uint32_t window = ctx->gpr[3];
+    WindowStep(ctx);
+    LooksAsked(ctx, window);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8009D69C, online_window_8009d69c, "online_window_8009d69c");
 

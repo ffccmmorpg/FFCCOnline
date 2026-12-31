@@ -52,7 +52,7 @@ constexpr uint16_t kZ = 0x10;
 
 // How the remaster gives its characters away. Nine for the moogles' stamps, which are those of the original game, in the same groups.
 // Eighteen were loot in six dungeons it added for the time after the end; the original has only the places those were made from, so here
-// they are loot there, from the third cycle on. Eight were sold apart from the game and have nothing to be done for them.
+// they are loot there, from the third cycle on. Eight were sold apart from the game; here they are for those who have finished it.
 struct Stamps { int number, first, count; const char* where; };
 constexpr Stamps kStamps[] = {                                                // the story flags: EVsF_MOGSTAMP_A1 is 20
     {311, 20, 1, "Marr's Pass"}, {210, 21, 2, "Tipa, Fields of Fum"}, {511, 23, 2, "Alfitaria, Shella"},
@@ -63,6 +63,8 @@ struct Loot { int stage; const char* where; std::initializer_list<int> numbers; 
 const Loot kLoot[] = {                                                        // the scripts' numbers for the levels
     {1, "Goblin Wall", {111, 121, 330, 410, 510, 810, 821}}, {2, "the Mine of Cathuriges", {310}}, {6, "Mt. Kilanda", {340}},
     {10, "the Lynari Desert", {322}}, {11, "Conall Curach", {324}}, {12, "Rebena Te Ra", {120, 211, 320, 350, 610, 720, 820}}};
+constexpr int kAfterTheEnd[] = {130, 140, 150, 220, 830, 840, 850, 860};
+constexpr const char* kEnding = "ff44_2";                                     // the scene after the last fight; the story itself keeps no note of it
 constexpr uint32_t kStoryFlags = kGameAt + 8 + 0x10CC, kStageNow = kGameAt + 8 + 0x13CC, kCycles = kGameAt + 8 + 0x28;
 
 struct Mimic { int number; const char* name; };
@@ -144,13 +146,13 @@ bool Open(int number) {
     if (Worn().count(Crystal(number))) return true;
     for (const Stamps& s : kStamps) if (s.number == number) return false;
     for (const Loot& l : kLoot) if (std::find(l.numbers.begin(), l.numbers.end(), number) != l.numbers.end()) return false;
-    return true;
+    return std::find(std::begin(kAfterTheEnd), std::end(kAfterTheEnd), number) == std::end(kAfterTheEnd);
 }
 std::array<std::string, 2> HowTo(int number) {
     for (const Stamps& s : kStamps) if (s.number == number) return {"Mog stamps: " + std::to_string(StampsOf(s)) + " of " + std::to_string(s.count), s.where};
     for (const Loot& l : kLoot) if (std::find(l.numbers.begin(), l.numbers.end(), number) != l.numbers.end())
         return {std::string("Loot from ") + l.where, "in its third cycle or later"};
-    return {};
+    return {"Finish the game", "with any caravan"};
 }
 void Find(const std::vector<int>& numbers) {
     std::string names;
@@ -161,11 +163,13 @@ void Find(const std::vector<int>& numbers) {
     }
     if (names.empty()) return;
     Keep();
-    ShowNotice((numbers.size() > 1 ? "Memory crystals: " : "Memory crystal: ") + names + ". Wear it under Looks.", 8);
+    ShowNotice((numbers.size() > 1 ? "Memory crystals: " : "Memory crystal: ") + names + (numbers.size() > 1 ? "" : ". A moogle in its nest lets you mimic them."), 8);
 }
-void CountStamps() {
+uint32_t PlayersWork(uint32_t i);
+void Reached() {
     std::vector<int> full;
-    for (const Stamps& s : kStamps) if (LookThere(s.number) && !Open(s.number) && StampsOf(s) == s.count) full.push_back(s.number);
+    if (SceneName() == kEnding) for (const int n : kAfterTheEnd) if (LookThere(n) && !Open(n)) full.push_back(n);
+    if (PlayersWork(0)) for (const Stamps& s : kStamps) if (LookThere(s.number) && !Open(s.number) && StampsOf(s) == s.count) full.push_back(s.number);
     Find(full);
 }
 
@@ -264,12 +268,13 @@ void Redress(CpuContext* ctx, uint32_t object) {
 }
 
 // ---- the page: one player at a time, with their character beside it
-struct Entry { int number; std::string name, people; };
+struct Entry { int number; std::string name; int people; };
 struct {
     bool open = false;
     uint32_t player = 0;
     std::string who;
-    int cursor = 0, before = 0, still = 0, heldFor = 0;
+    int cursor = 0, before = 0, still = 0, heldFor = 0, own = 0;
+    bool tribes = false;                        // in the peoples' order, not by name
     int sound = 0;
     std::vector<Entry> list;
 } g_page;
@@ -277,7 +282,7 @@ std::array<uint16_t, 4> g_held{};
 std::array<bool, 4> g_letGo{};
 std::array<bool, 4> g_due{};                    // to be dressed anew as soon as the world moves
 int g_moves = 0;                                // for so many frames it does, page or not: bodies are bent into shape by what moves them
-constexpr int kRows = 10;
+constexpr int kAcross = 3, kCards = 6;
 
 uint32_t PlayersWork(uint32_t i) {
     const uint32_t work = Mem::Read32(kPartyWorks + i * 4);
@@ -293,26 +298,97 @@ uint16_t Held(uint32_t i) {
 void PadOff(uint32_t i) {
     for (const uint32_t pad : {Pad(i), Pad(i) + 4 * kPadStep}) for (uint32_t at = 0; at < 0x34; at += 2) Mem::Write16(pad + at, 0);
 }
-void Wear(uint32_t work, int number) {
+void Wear(uint32_t player, uint32_t work, int number) {
     if (WornBy(work) == number) return;
     if (number) Worn()[Who(work)] = number; else Worn().erase(Who(work));
-    g_due[g_page.player] = true;
+    g_due[player] = true;
     g_moves = 4;
 }
 void Shut(int sound) { g_page.open = false; g_letGo[g_page.player] = true; g_page.sound = sound; }
 
+void Sort() {                                   // the player's own come first, whatever the order
+    const int here = g_page.list.empty() ? g_page.before : g_page.list[size_t(g_page.cursor)].number;
+    std::stable_sort(g_page.list.begin(), g_page.list.end(), [](const Entry& a, const Entry& b) {
+        const auto rank = [](const Entry& e) { return e.number == 0 ? 0 : e.number % 100 == 4 ? 1 : 2; };
+        if (rank(a) != rank(b)) return rank(a) < rank(b);
+        return g_page.tribes ? a.number < b.number : a.name < b.name;
+    });
+    for (size_t i = 0; i < g_page.list.size(); ++i) if (g_page.list[i].number == here) g_page.cursor = int(i);
+}
+
 void Input(uint16_t p) {
     const uint32_t work = PlayersWork(g_page.player);
     if (!work || Who(work) != g_page.who) { Shut(0); return; }
-    const int n = int(g_page.list.size());
-    if (p & (kUp | kDown | kLeft | kRight | kTriggerL | kTriggerR)) {
-        if (p & (kUp | kDown)) g_page.cursor = (g_page.cursor + (p & kDown ? 1 : n - 1)) % n;
-        else g_page.cursor = std::clamp(g_page.cursor + (p & (kRight | kTriggerR) ? kRows - 1 : 1 - kRows), 0, n - 1);
+    const int n = int(g_page.list.size()), pages = (n + kCards - 1) / kCards;
+    if (p & kY) { g_page.tribes = !g_page.tribes; Sort(); g_page.still = 0; g_page.sound = 1; }
+    else if (p & (kUp | kDown | kLeft | kRight | kTriggerL | kTriggerR)) {
+        int page = g_page.cursor / kCards, row = g_page.cursor % kCards / kAcross, column = g_page.cursor % kAcross;
+        if (p & (kUp | kDown)) row ^= 1;
+        else if (p & (kTriggerL | kTriggerR)) page += p & kTriggerR ? 1 : -1;
+        else if (column += p & kRight ? 1 : -1; column < 0 || column >= kAcross) { page += column < 0 ? -1 : 1; column = column < 0 ? kAcross - 1 : 0; }
+        g_page.cursor = std::min((page + pages) % pages * kCards + row * kAcross + column, n - 1);
         g_page.still = 0; g_page.sound = 1;
-    } else if (++g_page.still == 6) { const int number = g_page.list[size_t(g_page.cursor)].number; Wear(work, Open(number) ? number : g_page.before); }
+    } else if (++g_page.still == 6) { const int number = g_page.list[size_t(g_page.cursor)].number; Wear(g_page.player, work, Open(number) ? number : g_page.before); }
     if ((p & kA) && !Open(g_page.list[size_t(g_page.cursor)].number)) g_page.sound = 4;
-    else if (p & kA) { Wear(work, g_page.list[size_t(g_page.cursor)].number); Keep(); Shut(2); }
-    else if (p & (kB | kStart | kZ)) { Wear(work, g_page.before); Shut(3); }
+    else if (p & kA) { Wear(g_page.player, work, g_page.list[size_t(g_page.cursor)].number); Keep(); Shut(2); }
+    else if (p & (kB | kStart | kZ)) { Wear(g_page.player, work, g_page.before); Shut(3); }
+}
+
+// ---- the remaster's pictures for the page, which looks.py has put into tiles already
+constexpr uint32_t kSheetBytes = 1024 * 1024 * 4;
+uint32_t Sheet(CpuContext* ctx, int which) {     // a CTexture; 0 without the file
+    static int state = 0;
+    const uint32_t data = Scratch() - 0x1000000u, texture = Scratch() + 0x7000;
+    if (state == 0) {
+        state = -1;
+        std::ifstream f(Folder() / "looks" / "window.bin", std::ios::binary);
+        std::vector<char> all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        if (all.size() == 8 + 2 * kSheetBytes && std::memcmp(all.data(), "MIMICUI1", 8) == 0 && Mem::Contains(data, 2 * kSheetBytes)) {
+            for (uint32_t i = 0; i < 2 * kSheetBytes; i += 4) {
+                const auto* b = reinterpret_cast<const uint8_t*>(all.data()) + 8 + i;
+                Mem::Write32(data + i, uint32_t(b[0]) << 24 | uint32_t(b[1]) << 16 | uint32_t(b[2]) << 8 | b[3]);
+            }
+            for (uint32_t s = 0; s < 2; ++s) {
+                const uint32_t t = texture + s * 0x100;
+                for (uint32_t i = 0; i < 0x100; i += 4) Mem::Write32(t + i, 0);
+                Mem::Write32(t + 0x60, 6); Mem::Write32(t + 0x64, 1024); Mem::Write32(t + 0x68, 1024);      // format, size
+                Mem::Write16(t + 0x72, 0xFFFF); Mem::Write8(t + 0x74, 1); Mem::Write32(t + 0x78, data + s * kSheetBytes);
+                ctx->gpr[8] = 0; ctx->gpr[9] = 0; ctx->gpr[10] = 0;
+                Call(ctx, 0x801A3D9C, {t + 0x28, data + s * kSheetBytes, 1024, 1024, 6, 0, 0, 0});
+            }
+            state = 1;
+        }
+    }
+    return state > 0 ? texture + uint32_t(which) * 0x100 : 0;
+}
+int FaceOf(int number, int own) {               // its place on the second sheet
+    if (number == 0) return (own / 100 - 1) * 4 + own % 100 % 4;
+    if (number % 100 == 4) return 32 + number / 100 - 1;
+    for (size_t i = 0; i < std::size(kMimics); ++i) if (kMimics[i].number == number) return 40 + int(i);
+    return 0;
+}
+bool Known(int number) {                        // their name is no secret any more
+    for (const Stamps& s : kStamps) if (s.number == number) for (int i = 0; i < s.count; ++i) if (Flag(s.first + i)) return true;
+    return Open(number);
+}
+
+// ---- what the moogles ask. One line more, and the scripts must not notice: they get the answer as if it was not there.
+struct Question { int text, choices, line; };    // how many answers it has, and before which of them ours goes
+constexpr Question kQuestions[] = {{5, 4, 2}, {26, 3, 2}, {27, 2, 1}, {67, 3, 1}, {68, 2, 1}, {69, 4, 2}, {70, 3, 1}};
+constexpr int kMatched = 23, kOnlyOne = 72;      // what they say to a complete set of stamps; the next page is ours
+constexpr const char* kCrystal = "\xFF\xC4" "And here's a free \xFF\xD2" "memory\xFF\xB3\xFF\xA0\xFF\xD2" "crystal\xFF\xB3, kupo! If you want\xFF\xA0to mimic, come ask me!";
+struct Asked { uint32_t window = 0; int line = 0, choices = 0, last = -1; bool stop = false, closing = false; };
+std::array<Asked, 4> g_asked;
+constexpr uint32_t kIndex = 0x18, kActive = 8, kState = 0xC, kText = 0x1C;
+constexpr uint32_t kAnswer = kText + 0x3CC0 - kTextShift, kChoices = kText + 0x3D14 - kChoiceShift, kChoice = kChoices + 4, kNone = kChoices + 8;
+std::string OurLine(bool stop) {                // the remaster's words
+    switch (Mem::Read8(kGameAt + 8 + 6)) {
+        case 2: return stop ? "Imitieren beenden" : "Imitieren";
+        case 3: return stop ? "Annulla mimik" : "Mimik";
+        case 4: return stop ? "Annuler le mime" : "Mimic";
+        case 5: return stop ? "Cancelar imitaci\xF3n" : "Imitar";
+        default: return stop ? "I'll stop mimicking now." : "I want to mimic.";
+    }
 }
 
 } // namespace LooksCode
@@ -376,12 +452,66 @@ void LooksOpen(CpuContext* ctx, uint32_t player) {
     if (!work || !LooksThere()) { PlaySound(ctx, 4); return; }
     g_page = {};
     g_page.open = true; g_page.player = player; g_page.who = Who(work); g_page.before = WornBy(work); g_page.sound = 2;
-    const int own = OwnModel(work), fifth = own / 100 * 100 + 4;
-    g_page.list.push_back({0, "Own look", ""});
-    if (LookThere(fifth)) g_page.list.push_back({fifth, "New look", kPeoples[(own / 100 - 1) / 2]});
-    for (const Mimic& m : kMimics) if (LookThere(m.number)) g_page.list.push_back({m.number, m.name, kPeoples[(m.number / 100 - 1) / 2]});
+    g_page.own = OwnModel(work);
+    const int people = (g_page.own / 100 - 1) / 2, fifth = g_page.own / 100 * 100 + 4;
+    g_page.list.push_back({0, "Your own look", people});
+    if (LookThere(fifth)) g_page.list.push_back({fifth, "New look", people});
+    for (const Mimic& m : kMimics) if (LookThere(m.number)) g_page.list.push_back({m.number, m.name, (m.number / 100 - 1) / 2});
     for (size_t i = 0; i < g_page.list.size(); ++i) if (g_page.list[i].number == g_page.before) g_page.cursor = int(i);
+    Sort();
     FfccMenus::Close(player);
+}
+
+uint32_t LooksAsk(uint32_t window, uint32_t text, int number) {
+    using namespace LooksCode;
+    const uint32_t index = Mem::Read32(window + kIndex);
+    if (index >= 4) return text;
+    g_asked[index] = {};
+    const auto q = std::find_if(std::begin(kQuestions), std::end(kQuestions), [&](const Question& k) { return k.text == number; });
+    const bool match = number == kMatched || number == kOnlyOne;
+    if ((q == std::end(kQuestions) && !match) || !SceneName().starts_with("mog_") || !LooksThere()) return text;
+    const uint32_t work = PlayersWork(index);
+    if (!work) return text;
+    std::string s;
+    while (s.size() < 400) if (const char c = char(Mem::Read8(text + uint32_t(s.size()))); c) s += c; else break;
+    const uint32_t ours = Scratch() + 0x6000 + index * 0x200;
+    if (match) {                                    // the stamps have earned them somebody
+        const size_t end = s.rfind("\xFF\xA1");
+        if (s.size() >= 340 || end == std::string::npos) return text;
+        PutString(ours, s.insert(end, kCrystal), 0x200);
+        return ours;
+    }
+    const size_t list = s.find("\xFF\xA7");
+    if (s.size() >= 400 || list == std::string::npos || list + 6 > s.size() || (s[list + 5] & 15) != q->choices - 1) return text;
+    size_t at = list + 6;
+    for (int i = 0; i < q->line; ++i) { at = s.find("\xFF\xA0", at); if (at == std::string::npos) return text; at += 2; }
+    const bool stop = WornBy(work) != 0;
+    s.insert(at, OurLine(stop) + "\xFF\xA0");
+    s[list + 5] = char(s[list + 5] + 1);
+    PutString(ours, s, 0x200);
+    g_asked[index] = {window, q->line, q->choices + 1, -1, stop};
+    return ours;
+}
+
+void LooksAsked(CpuContext* ctx, uint32_t window) {
+    using namespace LooksCode;
+    const auto a = std::find_if(g_asked.begin(), g_asked.end(), [&](const Asked& q) { return q.window == window; });
+    if (window == 0 || a == g_asked.end()) return;
+    const uint32_t player = uint32_t(a - g_asked.begin());
+    if (int(Mem::Read32(window + kChoices)) == a->choices) {
+        a->last = int32_t(Mem::Read32(window + kChoice));
+        const bool none = a->last == a->line || a->last == int32_t(Mem::Read32(window + kNone));
+        Mem::Write32(window + kAnswer, uint32_t(none ? -1 : a->last > a->line ? a->last - 1 : a->last));
+    }
+    if (Mem::Read32(window + kState) >= 2) a->closing = true;    // they have decided
+    if (!a->closing || Mem::Read32(window + kActive)) return;    // the page comes when it is gone
+    const Asked was = std::exchange(*a, {});
+    const uint32_t work = PlayersWork(player);
+    if (was.last != was.line || !work) return;
+    const auto registers = std::make_unique<CpuContext>(*ctx);
+    ctx->gpr[1] -= 0x100;
+    if (was.stop) { Wear(player, work, 0); Keep(); } else LooksOpen(ctx, player);
+    *ctx = *registers;
 }
 
 void LooksPads(CpuContext* ctx, bool map, bool options) {
@@ -391,7 +521,7 @@ void LooksPads(CpuContext* ctx, bool map, bool options) {
     ctx->gpr[1] -= 0x400;
     if (g_moves > 0 && !FfccMenus::Paused()) --g_moves;
     static int clock = 0;
-    if (++clock % 32 == 0 && PlayersWork(0)) CountStamps();
+    if (++clock % 32 == 0) Reached();
     for (uint32_t i = 0; i < 4; ++i) {
         const uint16_t held = Held(i), down = uint16_t(held & ~std::exchange(g_held[i], held));
         if (g_letGo[i]) { if (held) PadOff(i); else g_letGo[i] = false; continue; }
@@ -399,7 +529,7 @@ void LooksPads(CpuContext* ctx, bool map, bool options) {
             g_page.heldFor = held && !down ? g_page.heldFor + 1 : 0;
             Input(uint16_t(down | (g_page.heldFor > 8 && g_page.heldFor % 3 == 0 ? held & (kUp | kDown) : 0)));
             PadOff(i);
-        } else if (!g_page.open && (down & kZ) && !(i == 0 && options) && (FfccMenus::Open(i) || (i == 0 && map))) {
+        } else if (!g_page.open && (down & kZ) && i == 0 && map && !options) {
             LooksOpen(ctx, i);
             PadOff(i);
         }
@@ -410,42 +540,60 @@ void LooksPads(CpuContext* ctx, bool map, bool options) {
     *ctx = *registers;
 }
 
-void LooksDraw(CpuContext* ctx, bool options) {
+void LooksDraw(CpuContext* ctx, bool map, bool options) {
     using namespace LooksCode;
     if (g_page.sound && !FfccSmooth::Drawing()) PlaySound(ctx, std::exchange(g_page.sound, 0));
-    const bool invite = !options && FfccMenus::AnyOpen() && LooksThere();
+    const bool invite = map && !options && LooksThere();
     if (!g_page.open && !invite) return;
     Painter p(ctx);
     p.Text(-200, -200, " ", kCream, 0.7f);                 // the game leaves its font in another mode; measure in ours
     if (!g_page.open) {
-        const std::string words = FfccControls::Hint("Z: Looks", -1);
+        const std::string words = FfccControls::Hint("Z: Mimic", 0);
         const float w = p.Width(words, 0.6f) + 20;
         p.Shade(320 - w / 2, 426, w, 20, 0.6f);
         p.Line(320, 436, words, kCream, 0.6f, 0.5f);
         return;
     }
-    // Only our own shapes: the menus' artwork is not loaded in a level.
-    constexpr float left = 20, top = 52, wide = 236, row = 24;
-    const int n = int(g_page.list.size()), first = std::clamp(g_page.cursor - kRows / 2, 0, std::max(0, n - kRows));
-    p.Shade(left, top, wide, 344, 0.8f);
-    p.Line(left + 14, top + 20, "Looks", kGold, 0.95f);
-    for (int i = first; i < std::min(n, first + kRows); ++i) {
-        const float y = top + 52 + float(i - first) * row;
-        const bool here = i == g_page.cursor;
-        if (here) p.Shade(left + 6, y - 11, wide - 12, 22, 0.6f);
-        const bool open = Open(g_page.list[size_t(i)].number);
-        p.Line(left + 14, y, g_page.list[size_t(i)].name, !open ? kGrey : here ? kGold : kCream, 0.75f);
-        p.Line(left + wide - 14, y, g_page.list[size_t(i)].people, kGrey, 0.6f, 1);
+    // As in the remaster: six cards on a parchment. The menus' own artwork is not loaded in a level.
+    const uint32_t art = Sheet(ctx, 0), faces = Sheet(ctx, 1);
+    constexpr float left = 26, top = 62, wide = 420, high = 340, middle = left + wide / 2;
+    const auto fit = [&](float x, float y, const std::string& s, int tint, float size, float room, float alpha = 1) {
+        p.Line(x, y, s, tint, std::min(size, size * room / std::max(1.0f, p.Width(s, size))), 0.5f, alpha);
+    };
+    if (art) {
+        p.Picture(faces, 462, 48, 164, 352, 0, 630, 240, 382, 1, 0xFFFFFF, 8);
+        p.Picture(art, left, top, wide, high, 0, 0, 856, 411);
+        p.Picture(art, 52, 24, 96, 48, 750, 420, 252, 126);
+        p.Picture(art, 324, 24, 96, 48, 750, 420, 252, 126, 1, 0xFFFFFF, 8);
+        p.Picture(art, middle - 125, 30, 250, 38, 0, 420, 719, 82);
+        for (int i = 0; i < 2; ++i) p.Picture(art, middle - 68 + float(i) * 70, 74, 66, 30, g_page.tribes == (i == 1) ? 370.0f : 560.0f, 510, 186, 90);
+        p.Picture(art, middle - 80, 378, 160, 42, 0, 510, 362, 98);
+        for (int i = 0; i < 2; ++i) {
+            p.Picture(art, i ? left + wide - 20 : left - 20, 212, 38, 36, 760, 820, 91, 83);
+            p.Picture(art, i ? left + wide - 22 : left - 22, 212, 44, 36, 640, 820, 108, 90, 1, 0xFFFFFF, i ? 0 : 8);
+        }
+    } else { p.Shade(left, top, wide, high, 0.85f); p.Shade(middle - 125, 30, 250, 38, 0.85f); }
+    p.Line(middle, 49, "Mimic", kGold, 0.95f, 0.5f);
+    for (int i = 0; i < 2; ++i) fit(middle - 35 + float(i) * 70, 89, i ? "By Tribe" : "By Name", g_page.tribes == (i == 1) ? kGold : kGrey, 0.55f, 56);
+    const int n = int(g_page.list.size()), first = g_page.cursor / kCards * kCards;
+    for (int i = first; i < std::min(n, first + kCards); ++i) {
+        const Entry& e = g_page.list[size_t(i)];
+        const float x = left + 34 + float(i % kAcross) * 119, y = 108 + float((i - first) / kAcross) * 113;
+        const bool here = i == g_page.cursor, open = Open(e.number), known = Known(e.number);
+        if (art) p.Picture(art, x, y, 114, 108, here ? 0.0f : 200.0f, 612, 198, 194); else p.Shade(x, y, 114, 108, here ? 0.8f : 0.4f);
+        if (const int face = FaceOf(e.number, g_page.own); known) p.Picture(faces, x + 22, y + 9, 70, 70, float(face % 11 * 88), float(face / 11 * 88), 88, 88, open ? 1.0f : 0.5f, open ? 0xFFFFFF : 0x504838);
+        else p.Picture(art, x + 24, y + 10, 66, 66, float(e.people * 160), 820, 150, 150, 0.55f);
+        fit(x + 57, y + 90, known ? e.name : "??????", open ? (here ? kGold : kCream) : kGrey, 0.65f, 100);
+        if (here) p.Picture(art, x - 22, y + 8, 38, 38, 860, 820, 96, 96);
     }
-    p.Line(left + wide - 14, top + 20, std::to_string(g_page.cursor + 1) + "/" + std::to_string(n), kGrey, 0.6f, 1);
     const int number = g_page.list[size_t(g_page.cursor)].number;
     const bool open = Open(number);
-    if (!open) {
-        const auto how = HowTo(number);
-        for (int i = 0; i < 2; ++i) p.Line(left + wide / 2, top + 290 + float(i) * 17, how[size_t(i)], kCream, std::min(0.6f, 0.6f * (wide - 16) / std::max(1.0f, p.Width(how[size_t(i)], 0.6f))), 0.5f);
-    }
-    const std::string words = FfccControls::Hint(open ? "A: Wear it   B: Back" : "B: Back", int(g_page.player));
-    p.Line(left + wide / 2, top + 328, words, kGold, std::min(0.65f, 0.65f * (wide - 20) / std::max(1.0f, p.Width(words, 0.65f))), 0.5f);
+    p.Line(left + wide - 40, 89, std::to_string(first / kCards + 1) + "/" + std::to_string((n + kCards - 1) / kCards), kGrey, 0.55f, 1);
+    fit(middle, 398, open ? "Confirm" : "Locked", open ? kGold : kGrey, 0.8f, 130);
+    std::string words = FfccControls::Hint(open ? "A: Confirm   B: Back   Y: Order   L, R: Page" : "B: Back   Y: Order   L, R: Page", int(g_page.player));
+    if (!open) { const auto how = HowTo(number); words = how[0] + (how[1].empty() ? "" : ", ") + how[1]; }
+    p.Shade(0, 424, 640, 24, 0.7f);
+    fit(320, 436, words, open ? kCream : kGold, 0.65f, 600);
 }
 
 } // namespace FfccOnline

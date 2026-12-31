@@ -30,6 +30,7 @@ void FiguresPose(CpuContext* ctx, const std::vector<Figure>& figures, uint32_t f
 void FigureLens(float (&view)[12], float (&proj)[16]);
 bool FigureOnScreen(float x, float y, float z, float& sx, float& sy, float& depth);       // in the menus' 640x448 space
 void PeopleGone(CpuContext* ctx);                       // the scene is about to be thrown away
+bool OnMap();                                           // the world map is there, and play goes on
 std::string SceneName();                                // the running script, e.g. "village_0"
 bool FriendStanding(const std::string& scene);           // somebody of the caravan is here and on their feet
 void ShowNotice(const std::string& text, int seconds);  // in online_hooks.cpp
