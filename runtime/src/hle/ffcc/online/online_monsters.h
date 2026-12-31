@@ -12,7 +12,7 @@ struct CpuContext;
 namespace FfccOnline {
 
 void MonstersFrame(CpuContext* ctx, const Scene& around, const std::string& area);
-void MonstersGone();
+void MonstersGone(bool prizesStay = false);
 // What a monster is called on every PC. A level holds more monsters for several local players, so their numbers differ
 // from PC to PC; where they stood at first does not.
 int64_t MonsterName(int slot);

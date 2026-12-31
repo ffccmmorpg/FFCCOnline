@@ -203,6 +203,9 @@ void FollowFriends() {
     if (g_detour == Detour::Back && SceneName() == "world") g_detour = Detour::None;
     if (g_detour != Detour::None) return;
     if (std::string scene; g_loaded && !g_newcomers && TakeTravel(scene)) { g_following = false; Load(scene); return; }
+    // Whoever is through with a level waits on the map for those who still choose their prizes there.
+    const bool choosing = [] { const std::string from = PrizesFrom(SceneName()); return !from.empty() && from == Look().caravan.where; }();
+    if (choosing && SceneName() == "world") return;
     if (!g_following && g_loaded && !g_newcomers && MapStray()) { g_following = true; g_followed = 0; }
     if (!g_following || !g_loaded || g_newcomers) { g_mapSince = 0; return; }
     const std::string now = SceneName(), where = Look().caravan.where;
@@ -481,7 +484,12 @@ void LoadJourney(CpuContext* ctx) {
     GameCall(ctx, 0x800C4738, kCardMan);                         // CreateMcBuff
     const uint32_t save = ::Memory::Read32(kCardMan + 0x14);
     if (fresh) { ctx->gpr[3] = kCardMan; func_800C369C(ctx); GameCall(ctx, 0x800C1F20, kCardMan); }   // MakeSaveData, DecodeData
-    else WriteGuest(save, j.progress.data(), j.progress.size());
+    else {
+        WriteGuest(save, j.progress.data(), j.progress.size());
+        // Friends may play another version of the game, and theirs may have saved last.
+        for (uint32_t i = 0; i < 4; ++i) ::Memory::Write8(save + 0xC + i, uint8_t(kSaveVersion[i]));
+        ::Memory::Write8(save + 0x10, uint8_t(kSaveRegion)); ::Memory::Write8(save + 0x12, kSaveFlags);
+    }
 
     const bool known = j.who.data.size() == kCharsSize + 16;
     if (known) {
@@ -599,10 +607,12 @@ void DrawParty(CpuContext* ctx) {
     std::vector<uint32_t> works;
     for (uint32_t i = 0; i < 4; ++i)
         if (const uint32_t slot = ::Memory::Read32(kPartySlots + i * 4); slot < 8) works.push_back(kCaravanWork + slot * 0xC30);
-    const float x = 495 - p.Width(words, 0.7f), faces = float(works.size()) * 28;        // in the bar at the bottom, before the chalice
+    // Below the bar, whose own line is long in Japanese, and before the hint in the middle (OptionsDraw).
+    const float size = p.Width(words, 0.6f) + 20 + float(works.size()) * 22, x = 232 - size;
+    p.Shade(x, 426, size, 20, 0.6f);
     for (size_t i = 0; i < works.size(); ++i)
-        p.Face(::Memory::Read16(works[i] + 0x3E0) & 3, ::Memory::Read16(works[i] + 0x3E2) & 1, ::Memory::Read16(works[i] + 0x3E4) & 3, x - 6 - faces + float(i) * 28, 390, 26);
-    p.Line(x, 404, words, kCream, 0.7f);
+        p.Face(::Memory::Read16(works[i] + 0x3E0) & 3, ::Memory::Read16(works[i] + 0x3E2) & 1, ::Memory::Read16(works[i] + 0x3E4) & 3, x + 8 + float(i) * 22, 426, 20);
+    p.Line(x + 10 + float(works.size()) * 22, 436, words, kCream, 0.6f);
 }
 
 // What is wrong with the connection, for as long as it is; short hiccups are nobody's business.
@@ -681,6 +691,12 @@ bool FfccOnlineTravelling() { return g_travelling && g_loaded; }
 bool FfccOnlineOut() { return g_travelling && (g_loaded || Opening()); }      // the opening included
 void FfccOnlineSceneChange(CpuContext* ctx, uint32_t name) { SceneChange(ctx, name); }
 
+// The scripts or a friend's leaving have made the whole picture dark: CGraphicPcs::m_screenFade, all but the second, which is a blur.
+static bool PictureBlack() {
+    for (const uint32_t i : {0u, 2u, 3u}) if (const uint32_t at = 0x80268E90u + 4 + i * 0x2C; ::Memory::Read32(at + 0x10) && !::Memory::Read32(at)) return true;
+    return ShareFade() >= 1;
+}
+
 extern "C" void online_draw_8009631c(CpuContext* ctx) {
     constexpr uint32_t kStep = 0x80244340u + 0x1254;
     const uint32_t step = ::Memory::Read32(kStep);
@@ -688,9 +704,10 @@ extern "C" void online_draw_8009631c(CpuContext* ctx) {
     PrizesPlaces(true);
     func_8009631C(ctx);
     ::Memory::Write32(kStep, step);
-    if (PrizesOpen()) { Painter p(ctx); PrizesDraw(p); } else PeopleNames(ctx);
+    const bool black = PictureBlack();
+    if (PrizesOpen()) { Painter p(ctx); PrizesDraw(p); } else if (!black) PeopleNames(ctx);
     PrizesPlaces(false);
-    if (g_travelling && g_loaded && !PrizesOpen()) MapDraw(ctx);
+    if (g_travelling && g_loaded && !PrizesOpen() && !black) MapDraw(ctx);
     FfccMenus::Draw(ctx);
     DrawParty(ctx);
     if (CreatingLocal()) DrawMenu(ctx);
@@ -895,7 +912,10 @@ REGISTER_NATIVE_FUNCTION_AS(0x800C369C, online_makesave_800c369c, "online_makesa
 extern "C" void online_gameover_8011C9C8(CpuContext* ctx) {
     func_8011C9C8(ctx);
     if (!FfccOnlineTravelling() || ::Memory::Read8(kGameWork + 0x13D2) == 0) return;
-    if (FriendStanding(SceneName())) ::Memory::Write8(kGameWork + 0x13D2, 0);      // it is over when everyone is down
+    // It is over when everyone is down. Nor for somebody who fell and is taken along by friends who have already gone ahead.
+    static int stood = -1000;
+    if (FriendStanding(SceneName())) stood = g_frame;
+    if (stood == g_frame || (g_frame >= stood && g_frame - stood < 50) || MapGoing() || ShareFade() > 0) ::Memory::Write8(kGameWork + 0x13D2, 0);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8011C9C8, online_gameover_8011C9C8, "online_gameover_8011C9C8");
 

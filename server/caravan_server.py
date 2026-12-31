@@ -264,7 +264,7 @@ class Client:
         self.over = False                # more play there than the caravan has room for (games before build 9 do not ask)
         self.grant = (0, 0.0)            # places asked for, until when
         self.wants = None                # (door, since when): chooses a character for that caravan
-        self.brought = (None, {})        # door and progress of the copy that this player opened a caravan with
+        self.brought = (None, {})        # door, progress and options of the copy that this player opened a caravan with
         self.level = 0                   # for how many the level was filled with monsters
         self.welcome = False             # has said the right version
         self.came = self.joined = time.time()
@@ -455,9 +455,9 @@ class Server:
     def members(self, cid):
         here = {c.uid for c in self.online(cid)}
         out = {c.uid for c in self.travelling.get(cid, [])}
-        players = {c.uid: (c.players, c.mates, c.ready) for c in self.online(cid)}
+        players = {c.uid: (c.players, c.mates, c.ready, c.id) for c in self.online(cid)}
         return [{"name": m["name"], "tribe": m["tribe"], "gender": m["gender"], "look": m["look"], "trade": m["trade"],
-                 "online": m["uid"] in here, "out": m["uid"] in out, "head": m["uid"] in here and m["uid"] == self.heads.get(cid), **dict(zip(("n", "mates", "b"), players.get(m["uid"], (1, [], 0))))}
+                 "online": m["uid"] in here, "out": m["uid"] in out, "head": m["uid"] in here and m["uid"] == self.heads.get(cid), **dict(zip(("n", "mates", "b", "id"), players.get(m["uid"], (1, [], 0, ""))))}
                 for m in sorted(self.caravan(cid)["members"], key=lambda m: (m["uid"] not in here, -m["seen"]))]
 
     def new_progress(self, cid, got, client):
@@ -590,7 +590,7 @@ class Server:
             self.caravans[cid] = copy
             self.empty[cid] = time.monotonic()
             self.record("caravan", "opened the caravan", client, cid)
-        client.brought = cid, {k: copy[k] for k in PROGRESS}
+        client.brought = cid, {k: copy[k] for k in PROGRESS + tuple(k for k in RULES if k in m["copy"])}      # an older game leaves the options out
         return {"id": cid}
 
     def let_in(self, client, copy, cid, proof, who=""):
@@ -674,7 +674,7 @@ class Server:
         self.empty.pop(cid, None)
         self.record("join", "joined", client)
         self.on_join(client)
-        reply = {"joined": True, "caravan": self.summary(cid), "members": self.members(cid), "copy": copy}
+        reply = {"joined": True, "me": client.id, "caravan": self.summary(cid), "members": self.members(cid), "copy": copy}
         for other in self.online(cid):
             if other is not client:
                 other.send({"ev": "members", "members": reply["members"], "caravan": reply["caravan"]})

@@ -17,6 +17,7 @@ void MapTest(int node);                                   // for tests: to this 
 void MapAway(const std::string& scene);                                          // nowhere others can see
 bool MapPads(uint16_t& buttons);                          // riding along: what the game gets instead of the controller
 bool MapStray();                                          // the friends have moved on while this PC was loading
+bool MapGoing();                                          // the others have left this scene, and we are to follow
 float MapFade();
 std::optional<Cart> MapCart();                            // where our caravan stands on the world map
 void MapDraw(CpuContext* ctx);                            // who drives, and the host's crown

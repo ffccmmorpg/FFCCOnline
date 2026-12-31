@@ -1,6 +1,7 @@
 #include "../ffcc_rate.h"
 #include "../ffcc_smooth.h"
 #include "online_people.h"
+#include "online_prizes.h"
 
 #include "../ffcc_wide.h"
 #include "../ffcc_menus.h"
@@ -441,14 +442,16 @@ bool IsTown(const std::string& scene) {
     return std::any_of(std::begin(towns), std::end(towns), [&](const char* t) { return scene == t; });
 }
 
-void PeopleGone(CpuContext* ctx) {
+static std::string g_apart;                                // the level whose prizes we still choose, although our bodies are gone
+void PeopleGone(CpuContext* ctx, bool prizesStay) {
     GhostsGone(ctx);
     g_figures = 0;
     StandsGone(ctx);
     for (auto& [key, p] : g_people) Undress(ctx, *p);
     g_people.clear();
+    g_apart = prizesStay ? g_area : std::string();
     g_area.clear();
-    MonstersGone();
+    MonstersGone(prizesStay);
     TalkGone();
 }
 
@@ -521,7 +524,17 @@ void PeopleFrame(CpuContext* ctx, bool out) {
         return;
     }
     if (area.empty()) {
-        if (!g_area.empty()) PeopleGone(ctx);
+        const std::string here = scene + "/" + std::to_string(Mem::Read32(kMapId));
+        if (!g_area.empty()) {
+            PeopleGone(ctx, !alone && g_area == here && PrizesKnown());
+            if (!g_apart.empty()) { ShowMyself(g_apart, g_time, {}, LocalPlayers(), LevelPlayers()); RT_LOG(RT_TAG_OS) << "online: the players are put away, the prizes stay" << std::endl; }
+        }
+        if (!g_apart.empty() && g_apart == here) {
+            if (g_time % 25 == 0) ShowMyself(g_apart, g_time, {}, LocalPlayers(), LevelPlayers());
+            PrizesApart(Around(), g_apart);
+            return;
+        }
+        if (!std::exchange(g_apart, std::string()).empty()) PrizesGone();
         if (std::exchange(g_shown, false)) { ShowMyself("", g_time, {}, LocalPlayers(), LevelPlayers()); MapAway(scene); return; }
         static std::string intro;                                        // the flight over the level: nobody stands there yet
         const std::string flight = scene.empty() ? std::string() : SkipArea(scene);
@@ -532,7 +545,7 @@ void PeopleFrame(CpuContext* ctx, bool out) {
     g_shown = true;
     if (area != g_area && !g_area.empty()) PeopleGone(ctx);            // its last news go out before we do
     if (area != g_area || g_time % 2 == 0) ShowMyself(area, g_time, mine, int(mine.size()), LevelPlayers());
-    if (area != g_area) { RT_LOG(RT_TAG_OS) << "online: scene " << area << std::endl; PeopleGone(ctx); g_area = area; g_serial = 0; return; }
+    if (area != g_area) { RT_LOG(RT_TAG_OS) << "online: scene " << area << std::endl; PeopleGone(ctx, g_apart == area); g_area = area; g_apart.clear(); g_serial = 0; return; }       // put away and back again: still the same prizes
 
     const Scene around = Around();
     if (around.area == area && around.serial != g_serial) { g_serial = around.serial; Meet(around); }

@@ -20,6 +20,7 @@
 #include "runtime_log.h"
 #include "settings_overlay.h"
 #include "../audio/ax_dsp.h"
+#include "../gx/gx_internal.h"
 
 #include <aurora/aurora.h>
 #include <dolphin/gx.h>
@@ -47,6 +48,8 @@ void VI_HLE_ProcessRetracesDeferred(int maxToProcess);
 std::chrono::steady_clock::time_point VI_HLE_LastRetrace();
 void EnsureAuroraFrameActive();
 
+extern "C" void GX__SetVtxDesc_8016d3a4(uint32_t attr, uint32_t type);
+extern "C" void GX__SetVtxAttrFmt_8016dc68(uint32_t format, uint32_t attr, uint32_t count, uint32_t type, uint32_t fraction);
 extern "C" void SelectThread_801a9c08(CpuContext* ctx);
 extern "C" void func_80047528(CpuContext* ctx);   // CGraphicPcs::drawFlip
 extern "C" void func_80102FB4(CpuContext* ctx);   // _InitGxFunc
@@ -302,7 +305,27 @@ bool LeftOut() {
     return g_leftOut > 0;
 }
 
+// How the corners of shapes are laid out. An effect sets that up before it wants its copy and goes on drawing afterwards: read
+// with the layout that the characters left behind, its lists make no sense, and the game stopped.
+struct Layout {
+    HleGxState::VtxArray arrays[26];
+    GXAttrType types[26];
+    VtxAttrFmt formats[8][26];
+    Layout() {
+        std::memcpy(arrays, g_hleGxState.vtxArray, sizeof(arrays));
+        std::memcpy(types, g_hleGxState.vtxDesc, sizeof(types));
+        std::memcpy(formats, g_hleGxState.vtxAttrFmt, sizeof(formats));
+    }
+    void PutBack() const {
+        std::memcpy(g_hleGxState.vtxArray, arrays, sizeof(arrays));
+        for (uint32_t a = GX_VA_PNMTXIDX; a <= GX_VA_TEX7; ++a) GX__SetVtxDesc_8016d3a4(a, types[a]);
+        for (uint32_t f = 0; f < 8; ++f)
+            for (uint32_t a = GX_VA_POS; a <= GX_VA_TEX7; ++a) GX__SetVtxAttrFmt_8016dc68(f, a, formats[f][a].cnt, formats[f][a].type, formats[f][a].frac);
+    }
+};
+
 void DrawAgain(CpuContext* ctx) {
+    const Layout layout;
     FfccWide::Middle middle;                          // an effect in the middle of its work wanted the copy
     const int32_t interrupts = OS__DisableInterrupts_801a65ac();
     AxDspHle::JoinMixWorker();
@@ -321,6 +344,7 @@ void DrawAgain(CpuContext* ctx) {
     FfccMenus::PutBack(menus);
     *ctx = *registers;
     g_drawing = g_again = false;
+    layout.PutBack();
     func_80102FB4(ctx);
     *ctx = *registers;
     OS__RestoreInterrupts_801a65d4(interrupts);
@@ -477,7 +501,9 @@ bool KeepsCopy(CpuContext* ctx, uint32_t to, uint32_t place, uint32_t size) {
         return false;
     }
     if (!LeftOut()) return false;
-    if (const auto known = find(); known != g_copies.end()) {
+    // WIICOMPILED_SMOOTH_AGAIN: draws again for every copy, as is otherwise rare.
+    static const bool always = std::getenv("WIICOMPILED_SMOOTH_AGAIN") != nullptr;
+    if (const auto known = find(); !always && known != g_copies.end()) {
         if (known->again && known->tick == g_tick) return true;
         if (known->ticks > 2) return false;           // less often may be an effect that wants it once, seen first in a picture of ours
     }

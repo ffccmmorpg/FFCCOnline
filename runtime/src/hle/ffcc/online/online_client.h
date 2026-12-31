@@ -70,13 +70,14 @@ enum Prizes : int { kOneEach = 0, kShared = 1 };
 // Every member's PC keeps a copy of the caravan, its progress included, in UserData/online/caravans.
 std::vector<Caravan> LoadCaravans();        // the ones on this PC, the last played first
 bool DeleteCaravan(const std::string& id);
-struct Member { std::string name; int tribe = 0, gender = 0, look = 0, trade = 0; bool online = false, out = false; int players = 1; std::vector<Member> mates; int ready = 0; bool head = false; };      // players: on that member's PC; mates: the others there; ready: 1 to 3, a player there is choosing a character
+struct Member { std::string name; int tribe = 0, gender = 0, look = 0, trade = 0; bool online = false, out = false; int players = 1; std::vector<Member> mates; int ready = 0; bool head = false; std::string id; };      // players: on that member's PC; mates: the others there; ready: 1 to 3, a player there is choosing a character
 
 struct View {
     bool connected = false, listed = false, joined = false;
     std::vector<Caravan> caravans;
     Caravan caravan;                // the joined one
     std::vector<Member> members;
+    std::string me;                 // which of them this PC is (Member::id); empty with older servers
     std::map<std::string, int> levels;      // where friends are, and for how many that level was filled with monsters
     int unsent = 0;                 // progress waiting for the connection
     int stored = 0;                 // how often the server has taken progress in
@@ -137,6 +138,7 @@ struct Scene {
     std::vector<Traveller> others;
 };
 void ShowMyself(const std::string& area, int64_t time, const std::vector<Actor>& actors, int players, int level);   // players: on this PC; level: see online_scale.h; empty area: nowhere
+std::string MyMember();             // View::me
 Scene Around();
 // ---- the other caravans, for whoever is on the world map
 struct Cart { float x = 0, y = 0, z = 0, turn = 0; bool ship = false; int stop = -1; };     // stop: the place it stands at, -1: on its way

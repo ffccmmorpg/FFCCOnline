@@ -5,7 +5,9 @@
 #include "online_draw.h"
 #include "online_json.h"
 #include "online_looks.h"
+#include "online_map.h"
 #include "online_people.h"
+#include "online_share.h"
 
 #include "abi_bridge.h"
 #include "hle_stubs.h"
@@ -71,11 +73,16 @@ bool g_company = false, g_story = true, g_first = true, g_joining = false, g_unl
 std::string g_me, g_host, g_area;
 Json g_events = Json::List();
 bool g_any = false;
+std::vector<std::array<int64_t, 4>> g_said;          // all that was led in this scene, for friends who arrive later
 Window* g_current = nullptr;                         // the window being worked out
 int g_press = -1;                                    // the buttons it gets to see; -1: the real ones
 bool g_localPress = false;
 constexpr uint32_t kStorySize = 0x300;               // the flags, and the numbers behind them
 std::array<uint8_t, kStorySize> g_storyBefore{};
+constexpr uint32_t kDiaryStart = 512;                 // the first row of every diary, no page
+constexpr int kDiary = 99, kDiaryRows = 256;         // the scripts' own diary, and how many pages it has
+int g_pagesBefore = 0;
+int Pages() { return std::clamp(int(int32_t(Mem::Read32(ScriptGlobal(kDiary + kDiaryRows)))), 0, kDiaryRows); }
 
 float GetF(uint32_t a) { const uint32_t v = Mem::Read32(a); float f; std::memcpy(&f, &v, 4); return f; }
 void PutF(uint32_t a, float f) { uint32_t v; std::memcpy(&v, &f, 4); Mem::Write32(a, v); }
@@ -115,7 +122,8 @@ int TextNumber(uint32_t text) {
     return -1;
 }
 
-void Event(std::initializer_list<int64_t> values) { Json row = Json::List(); for (const int64_t v : values) row.Add(v); g_events.Add(std::move(row)); g_any = true; }
+Json Row(const std::array<int64_t, 4>& values) { Json row = Json::List(); for (const int64_t v : values) row.Add(v); return row; }
+void Event(const std::array<int64_t, 4>& values) { g_events.Add(Row(values)); g_any = true; if (g_said.size() < 400) g_said.push_back(values); }
 Record* Find(const std::string& from, int serial) {
     for (Record& r : g_records) if (r.serial == serial && r.from == from) return &r;
     return nullptr;
@@ -136,15 +144,16 @@ void Opened(uint32_t window, uint32_t text, int buttons, bool speaker) {
     const int serial = w.serial;
     w = Window();
     w.at = window; w.openedAt = g_now; w.serial = serial;
-    if (!g_company || !buttons || (w.text = TextNumber(text)) < 0) return;
+    if ((!g_company && !InStory()) || !buttons || (w.text = TextNumber(text)) < 0) return;
     if (InStory()) {
         const auto host = g_friends.find(g_host);
-        const bool follows = g_host != g_me && Here(g_host) && (host->second.told < 0 || host->second.story);
+        const bool follows = g_company && !MapGoing() && g_host != g_me && Here(g_host) && (host->second.told < 0 || host->second.story);
         w.role = follows ? Role::Follow : Role::Lead;
         w.leader = g_host;
     } else if (index < 4 && speaker) {
         w.role = Role::Talk;
         if (g_diffAt == 0) for (uint32_t i = 0; i < kStorySize; ++i) g_storyBefore[i] = Mem::Read8(kStoryFlags + i);
+        if (g_diffAt == 0) g_pagesBefore = Pages();
     }
     Note("window " + std::to_string(index) + " text " + std::to_string(w.text) + (w.role == Role::Lead ? " leads" : w.role == Role::Talk ? " talk" : w.role == Role::Follow ? " follows" : " own"));
     if (w.role != Role::Lead) return;
@@ -191,7 +200,9 @@ void ShareStory() {                                  // what a talk has changed 
         row.Add(int64_t(i)); row.Add(int64_t(now & ~was)); row.Add(int64_t(was & ~now));
         rows.Add(std::move(row)); any = true;
     }
-    if (any && g_company) Tell(Json().Set("a", g_area).Set("F", std::move(rows)));
+    Json pages = Json::List();                       // written by the talk itself: the friends' scripts never come there
+    for (const int count = Pages(); g_pagesBefore < count; ++g_pagesBefore) if (const uint32_t row = Mem::Read32(ScriptGlobal(kDiary + g_pagesBefore)); row != kDiaryStart) { pages.Add(int64_t(row)); any = true; }
+    if (any && g_company) Tell(Json().Set("a", g_area).Set("F", std::move(rows)).Set("D", std::move(pages)));
 }
 
 // Somebody who joins his caravan on the way stands beside the friend who is nearest to the chalice.
@@ -233,11 +244,28 @@ void TalkHear(const Told& told) {
         before = changed(before);                    // not to be told again as ours
         Note("story byte " + std::to_string(v[0].Int()) + " from " + told.from);
     }
-    for (const Json& row : m["Tt"].Items()) {
+    for (const Json& page : m["D"].Items()) {
+        const uint32_t row = uint32_t(page.Int());
+        int count = Pages();
+        bool known = false;
+        for (int i = 0; i < count; ++i) known |= Mem::Read32(ScriptGlobal(kDiary + i)) == row;
+        if (known || row == kDiaryStart || count + 2 > kDiaryRows) continue;
+        const bool even = g_pagesBefore == count;
+        if (count == 0) Mem::Write32(ScriptGlobal(kDiary + count++), kDiaryStart);
+        Mem::Write32(ScriptGlobal(kDiary + count++), row);
+        Mem::Write32(ScriptGlobal(kDiary + kDiaryRows), uint32_t(count));
+        if (even) g_pagesBefore = count;
+        Note("diary page " + std::to_string((row & 511) + 2) + " from " + told.from);
+    }
+    std::vector<int> known;                          // of what was said before we came, only what we have not heard
+    for (const Record& r : g_records) if (r.from == told.from) known.push_back(r.serial);
+    for (const char* const key : {"Ta", "Tt"}) for (const Json& row : m[key].Items()) {
         const std::vector<Json>& v = row.Items();
         if (v.size() < 4) continue;
         const int type = int(v[0].Int()), serial = int(v[2].Int()), choice = int(std::clamp<int64_t>(v[3].Int(), -1, 63));
+        if (key[1] == 'a' && std::find(known.begin(), known.end(), serial) != known.end()) continue;
         if (type == 0) {
+            if (Find(told.from, serial)) continue;
             Record r;
             r.from = told.from; r.index = int(v[1].Int()); r.serial = serial; r.text = int(v[3].Int());
             g_records.push_back(std::move(r));
@@ -265,10 +293,12 @@ void TalkFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
         }
     }
     g_company = false;
+    bool late = false;
     if (around.area == area) for (const Traveller& t : around.others) if (t.caravan == around.caravan && !t.actors.empty()) {
         Friend& f = g_friends[t.id];
         if (f.seen != g_now - 1) f.met = g_now;
         f.seen = g_now; f.name = t.actors.front().name;
+        late |= g_now - f.met == 3;
         g_company = true;
     }
     const bool before = g_story;
@@ -292,12 +322,19 @@ void TalkFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
         Tell(m);
         g_events = Json::List(); g_any = false; g_toldAt = g_now;
     }
+    // After the news: whoever was here before has heard all of it, the others need it from the beginning.
+    if (late && !g_said.empty()) {
+        Json said = Json::List();
+        for (const auto& row : g_said) said.Add(Row(row));
+        Tell(Json().Set("a", area).Set("Ta", std::move(said)));
+        Note("said again for a friend who came later, " + std::to_string(g_said.size()));
+    }
 }
 
 void TalkGone() {
     using namespace TalkCode;
     for (Window& w : g_windows) w = Window();
-    g_records.clear();
+    g_records.clear(); g_said.clear();
     g_events = Json::List();
     g_any = g_company = false;
     g_holdUntil = g_diffAt = 0;

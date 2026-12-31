@@ -145,6 +145,7 @@ bool FfccLinkStart(int& argc, char** argv) {
     if (text.empty()) return true;
     fs::path part = file;
     part += ".new";
+    fs::create_directories(file.parent_path(), ec);      // not there before the first online game
     { std::ofstream out(part, std::ios::binary | std::ios::trunc); out << text << "\n"; }
     AllowSetForegroundWindow(ASFW_ANY);
     fs::rename(part, file, ec);

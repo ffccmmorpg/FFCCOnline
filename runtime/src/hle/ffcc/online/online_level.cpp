@@ -12,6 +12,7 @@
 #include "runtime_log.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -31,7 +32,7 @@ using Mem = ::Memory;
 // PAL addresses and structures: FFCC-Decomp, config/GCCP01/symbols.txt and include/ffcc.
 constexpr uint32_t kGameAt = 0x8021EEC0u, kParty = kGameAt + 0xC5B0, kChalice = kGameAt + 0xC7D0, kEventWork = kGameAt + 8 + 0x11CC;
 constexpr uint32_t kFlat = 0x80299F60u, kFirst = kFlat + 0x8CC, kNext = 0x24, kVars = 0x10, kClass = 0x14, kFlags = 0x38;
-constexpr uint32_t kId = 0x30, kWorkOf = 0x58, kAt = 0x15C, kTurnAt = 0x1A8, kKind = 0x500, kCarries = 0x6F0, kLife = 0x1C;
+constexpr uint32_t kId = 0x30, kWorkOf = 0x58, kAt = 0x15C, kTurnAt = 0x1A8, kTurnGoal = 0x1B4, kKind = 0x500, kCarries = 0x6F0, kLife = 0x1C;
 constexpr int kStage = 51, kPlayers = 463;      // the scripts' variables: the level's state, how many play on this PC
 constexpr uint32_t kRiddle = kEventWork + 40 * 2;                // how far desert_0's riddle is solved
 constexpr int kChaliceMark = 4;
@@ -84,9 +85,17 @@ constexpr Latch kLatches[] = {
 };
 // The same for switches: every bit belongs to one of them, which is then set off here as well.
 struct Bits { const char* scene; int index, bit, count, first; };
+// The European desert counts its switches from another bit than the others; friends hear of them the European way.
+#if FFCC_USA || FFCC_JAPAN
+constexpr int kDesertBit = 0;
+#else
+constexpr int kDesertBit = 2;
+#endif
+int64_t StageForFriends(const std::string& scene, int i, int v) { return i == 5 && scene.rfind("desert_", 0) == 0 ? int64_t(int32_t(uint32_t(v) << (2 - kDesertBit))) : v; }
+int StageFromFriends(const std::string& scene, int i, int v) { return i == 5 && scene.rfind("desert_", 0) == 0 ? int(uint32_t(v) >> (2 - kDesertBit)) : v; }
 constexpr Bits kSwitchBits[] = {
     {"water_0", 4, 0, 6, 29000}, {"gob_0", 4, 0, 9, 24000}, {"gob_1", 5, 0, 13, 24100}, {"city_2", 6, 6, 2, 30200},
-    {"desert_1", 5, 2, 12, 14100}, {"meteo_0", 6, 0, 11, 31000}, {"ruin_0", 5, 0, 1, 2500},
+    {"desert_1", 5, kDesertBit, 12, 14100}, {"meteo_0", 6, 0, 11, 31000}, {"ruin_0", 5, 0, 1, 2500},
     {"ruin_1", 5, 1, 1, 2510}, {"meteo_1", 5, 0, 10, 31100},
 };
 // Plates that remember who was on them, one by one: two friends may each do their part.
@@ -98,7 +107,7 @@ constexpr int kSignTribe[4] = {0, 3, 1, 2};
 
 using Key = std::pair<int, int>;                                 // which rule, and the thing's number
 struct Friend { std::map<Key, std::set<int>> on; int heard = -1000, alive = 1; bool told = false; int stage[8] = {}, extra = 0; };
-struct Ride { bool going = false; int goUntil = -1000, apart = 0; };
+struct Ride { bool going = false; int goUntil = -1000, apart = 0, ready = 0; };
 
 int g_now = 0;
 std::string g_scene;
@@ -145,14 +154,14 @@ Json List(std::initializer_list<int64_t> values) { Json j = Json::List(); for (c
 // The scripts are told who did it. A friend is no object here, so our first player stands in, placed where it matters.
 struct StandIn {
     uint32_t p = Player(0);
-    float was[4] = {};
+    float was[5] = {};
     StandIn(float x, float y, float z, float turn) {
         if (!p) return;
         for (uint32_t i = 0; i < 3; ++i) was[i] = GetF(p + kAt + i * 4);
-        was[3] = GetF(p + kTurnAt);
-        PutF(p + kAt, x); PutF(p + kAt + 4, y); PutF(p + kAt + 8, z); PutF(p + kTurnAt, turn);
+        was[3] = GetF(p + kTurnAt); was[4] = GetF(p + kTurnGoal);                 // the scripts ask for the second
+        PutF(p + kAt, x); PutF(p + kAt + 4, y); PutF(p + kAt + 8, z); PutF(p + kTurnAt, turn); PutF(p + kTurnGoal, turn);
     }
-    ~StandIn() { if (p) { for (uint32_t i = 0; i < 3; ++i) PutF(p + kAt + i * 4, was[i]); PutF(p + kTurnAt, was[3]); } }
+    ~StandIn() { if (p) { for (uint32_t i = 0; i < 3; ++i) PutF(p + kAt + i * 4, was[i]); PutF(p + kTurnAt, was[3]); PutF(p + kTurnGoal, was[4]); } }
 };
 
 // The sign goes round by itself: variable 15 is the next face, 14 the time this one has been up.
@@ -239,6 +248,28 @@ void LevelLifts(CpuContext* ctx, const Friend& host) {
     });
 }
 
+void SetCart(uint32_t cart, const Friend& f) {
+    Note("catches up, the cart");
+    for (int i = 4; i < 8; ++i) SetStage(i, f.stage[i]);
+    const float turn = float(f.stage[7]) / 100000;
+    PutF(cart + kAt, float(f.stage[5]) / 1000); PutF(cart + kAt + 8, float(f.stage[6]) / 1000);
+    PutF(cart + kTurnAt, turn); PutF(cart + kTurnAt + 12, turn);
+    PutF(ScriptVar(cart, 14), float(f.stage[4]) / 1000);
+}
+// Should the mine's cart have come to another place than the host's: once both stand still, the host's place counts.
+void LevelCart(const Friend& host) {
+    static std::array<int, 6> before{};
+    static int since = 0;
+    uint32_t cart = 0;
+    Things([&](uint32_t o, int r, const Key&) { if (kRules[r].way == Way::Cart) cart = o; });
+    const std::array<int, 6> now{Stage(4), Stage(5), Stage(6), host.stage[4], host.stage[5], host.stage[6]};
+    const bool apart = cart && Get(cart, 5) == 0 && (now[4] || now[5]) && std::hypot(float(now[1] - now[4]), float(now[2] - now[5])) > 5000;
+    if (!apart || now != before) { before = now; since = g_now; return; }
+    if (g_now - since < 5 * kGameRate) return;
+    since = g_now;
+    SetCart(cart, host);
+}
+
 // The lasting state of everybody who was here before us, again and again until this level has caught up.
 void CatchUp(CpuContext* ctx, const Friend& f) {
     for (const Latch& l : kLatches)
@@ -258,14 +289,7 @@ void CatchUp(CpuContext* ctx, const Friend& f) {
             if (kRules[r].way == Way::Cart) cart = o;
             if (kRules[r].way == Way::Crate && key.second > 5 && key.second < 31 && (f.stage[2] & 1 << key.second) && !(Stage(2) & 1 << key.second) && Get(o, 17)) crates.push_back(o);
         });
-        if (cart && Get(cart, 5) == 0 && (f.stage[5] || f.stage[6]) && !Stage(4) && !Stage(5) && !Stage(6)) {
-            Note("catches up, the cart");
-            for (int i = 4; i < 8; ++i) SetStage(i, f.stage[i]);
-            const float turn = float(f.stage[7]) / 100000;
-            PutF(cart + kAt, float(f.stage[5]) / 1000); PutF(cart + kAt + 8, float(f.stage[6]) / 1000);
-            PutF(cart + kTurnAt, turn); PutF(cart + kTurnAt + 12, turn);
-            PutF(ScriptVar(cart, 14), float(f.stage[4]) / 1000);
-        }
+        if (cart && Get(cart, 5) == 0 && (f.stage[5] || f.stage[6]) && !Stage(4) && !Stage(5) && !Stage(6)) SetCart(cart, f);
         if (cart) for (const uint32_t crate : crates) {              // only a rolling cart breaks them
             const int was = Get(cart, 5);
             Note("catches up, crate " + std::to_string(Get(crate, 0)));
@@ -318,6 +342,7 @@ void RideFrame(uint32_t o, const Key& key, const Scene& around, Json& started) {
     int here = 0, down = 0;
     bool chalice = false, all = true;
     const uint32_t cup = Mem::Read32(kChalice);
+    float level = Valid(cup) ? GetF(cup + kAt + 4) : 0;
     for (int i = 0; i < 4; ++i) {
         const uint32_t p = Player(i);
         if (!p || Moogle(i)) continue;
@@ -328,7 +353,11 @@ void RideFrame(uint32_t o, const Key& key, const Scene& around, Json& started) {
         }
         const bool on = mine != g_on.end() && mine->second.count(i) && g_now - mine->second.at(i) < 4;
         all &= on; here += on;
-        if (on && Valid(cup)) chalice |= std::hypot(GetF(p + kAt) - GetF(cup + kAt), GetF(p + kAt + 8) - GetF(cup + kAt + 8)) < 35;
+        // A mushroom throws everything equally far: who carries the chalice has to be on it, or he lands beside the ledge and falls out of the level.
+        const bool aboard = Valid(cup) && (lift ? std::hypot(GetF(p + kAt) - GetF(cup + kAt), GetF(p + kAt + 8) - GetF(cup + kAt + 8)) < 35
+                                              : std::hypot(GetF(ScriptVar(o, 35)) - GetF(cup + kAt), GetF(ScriptVar(o, 37)) - GetF(cup + kAt + 8)) < 18 && ChaliceHeld());
+        chalice |= on && aboard;
+        if (on) level = GetF(p + kAt + 4);
     }
     for (const Traveller& t : around.others) {
         if (t.caravan != around.caravan) continue;
@@ -340,6 +369,10 @@ void RideFrame(uint32_t o, const Key& key, const Scene& around, Json& started) {
         all &= there >= f->second.alive; here += there;
         chalice |= on != f->second.on.end() && on->second.count(kChaliceMark);
     }
+    // The moogle stops some way from whom he follows, often beside the mushroom. While everybody waits on it he comes the rest of the way, and stays.
+    ride.ready = !lift && all && here > 0 ? ride.ready + 1 : 0;
+    if (ride.ready > kGameRate && Valid(cup) && mine != g_on.end())
+        if (const float x = GetF(ScriptVar(o, 35)), z = GetF(ScriptVar(o, 37)); std::hypot(GetF(cup + kAt) - x, GetF(cup + kAt + 8) - z) < 70) MoogleTo(x, level, z, 60.0f / kGameRate);
     const bool go = g_now < ride.goUntil || (all && here > 0 && chalice);
     if (g_now < ride.goUntil && lift) Put(o, 19, 1);
     if (go) Put(o, count, need - down); else if (here > 0 && !lift) Put(o, count, 1); else Put(o, count, 0);
@@ -385,7 +418,7 @@ void LevelHear(CpuContext* ctx, const Told& told) {
         f.on.clear(); f.heard = g_now; f.alive = int(std::clamp<int64_t>(m["n"].Int() - 1, 0, 4));
         for (const Json& row : m["p"].Items()) if (const std::vector<Json>& v = row.Items(); v.size() >= 3 && f.on.size() < 16) f.on[{int(v[0].Int()), int(v[1].Int())}].insert(int(v[2].Int()));
     }
-    if (const std::vector<Json>& s = m["s"].Items(); s.size() >= 8) { f.told = true; for (int i = 0; i < 8; ++i) f.stage[i] = int(s[size_t(i)].Int()); if (s.size() > 8) f.extra = int(s[8].Int()); }
+    if (const std::vector<Json>& s = m["s"].Items(); s.size() >= 8) { f.told = true; for (int i = 0; i < 8; ++i) f.stage[i] = StageFromFriends(g_scene, i, int(s[size_t(i)].Int())); if (s.size() > 8) f.extra = int(s[8].Int()); }
     if (m["g"].Int() > 0) g_sign = int(m["g"].Int() - 1) & 3;
     if (!InStory()) Ask(m["q"].Items());
     for (const Json& row : m["v"].Items())
@@ -484,7 +517,7 @@ void LevelFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     if (g_now - g_stageAt > (company != g_company ? 20 : 100)) {
         g_company = company; g_stageAt = g_now;
         Json s = Json::List();
-        for (int i = 0; i < 8; ++i) s.Add(int64_t(Stage(i)));
+        for (int i = 0; i < 8; ++i) s.Add(StageForFriends(g_scene, i, Stage(i)));
         if (g_scene == "desert_0") s.Add(int64_t(int16_t(Mem::Read16(kRiddle))));
         else s.Add(int64_t(plates));
         out.Set("s", std::move(s)); any = true;
@@ -492,7 +525,7 @@ void LevelFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     if (any) Tell(Json().Set("a", area).Set("lv", std::move(out)));
 
     std::erase_if(g_friends, [&](const auto& f) { return std::none_of(around.others.begin(), around.others.end(), [&](const Traveller& t) { return t.id == f.first; }); });
-    if (g_now % 25 == 0) for (const auto& [id, f] : g_friends) if (f.told) { CatchUp(ctx, f); if (id == around.host && g_scene == "cave_0") LevelLifts(ctx, f); }
+    if (g_now % 25 == 0) for (const auto& [id, f] : g_friends) if (f.told) { CatchUp(ctx, f); if (id == around.host && g_scene == "cave_0") LevelLifts(ctx, f); if (id == around.host && g_scene == "mine_0") LevelCart(f); }
 
     // Our friends stand on things too.
     Things([&](uint32_t o, int r, const Key& key) {

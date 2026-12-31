@@ -394,6 +394,7 @@ struct Ways { bool join = false, setOut = false; };
 } // namespace
 bool Mine(const Member& m) {
     const Character& me = g_journey.who;
+    if (const std::string id = MyMember(); !id.empty() && !m.id.empty()) return m.online && m.id == id;       // two may look and be called the same
     return m.online && m.name == me.name && m.tribe == me.tribe && m.gender == me.gender && m.look == me.look && m.trade == me.trade;
 }
 namespace {

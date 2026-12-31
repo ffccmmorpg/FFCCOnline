@@ -35,6 +35,7 @@ struct {
     std::string trouble;
 } g_page;
 
+bool OnLine() { const View v = Look(); return v.connected && v.joined; }
 bool IsHost(const View& v) { return std::any_of(v.members.begin(), v.members.end(), [](const Member& m) { return m.head && Mine(m); }); }
 
 constexpr uint32_t kFirstPad = 0x80244140u + 4, kPadStep = 0x54;
@@ -196,7 +197,7 @@ void OptionsDraw(CpuContext* ctx, bool invite) {
         return;
     }
     fit(314 + more, g_page.trouble.empty() ? OptionHelp(g_page.draft, g_page.cursor) : g_page.trouble, g_page.trouble.empty() ? kCream : kGold);
-    fit(342 + more, g_page.pending ? "One moment..." : g_page.mine ? FfccControls::Hint("LEFT, RIGHT: Change   B: Done", 0) : FfccControls::Hint("Only the caravan's host can change these.   B: Back", 0), kGold);
+    fit(342 + more, g_page.pending ? "One moment..." : g_page.mine ? FfccControls::Hint("LEFT, RIGHT: Change   B: Done", 0) : FfccControls::Hint(OnLine() ? "Only the caravan's host can change these.   B: Back" : "This needs the connection to the server.   B: Back", 0), kGold);
 }
 
 } // namespace FfccOnline

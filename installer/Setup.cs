@@ -360,7 +360,7 @@ class Window : Form {
         string folder = to.Text.Trim().Trim('"');
         bool there = Installed.In(folder);
         go.Text = there ? "Update" : "Install";
-        disc.Text = Installed.HasDisc(folder) ? "Your disc image: not needed, the disc is already unpacked in this folder" : "Your disc image (.iso, European, American or Japanese version)";
+        disc.Text = Installed.HasDisc(folder) ? "Your disc image: only needed for the version of another region, the disc is already unpacked in this folder" : "Your disc image (.iso, European, American or Japanese version)";
         state.Text = there ? "The game is in this folder. An update keeps your saves, settings and textures." : "";
         if (!given && !servers.Modified) {                           // an installed game's own list, else the one that comes along
             string own = there ? Path.Combine(folder, "servers.txt") : "";
@@ -468,7 +468,10 @@ static class Program {
         if (w.To.Length > LongestFolder) return "Please choose a folder with a shorter path. Windows does not allow the long names the game would get in:\n" + w.To;
         if (w.Obb != "" && !File.Exists(w.Obb)) return "The remaster's data file was not found:\n" + w.Obb;
         if (Installed.Running(w.To)) return "The game is still running. Please close it first.";
-        if (Installed.HasDisc(w.To)) { w.Iso = ""; return null; }
+        if (Installed.HasDisc(w.To)) {                               // unpacked already, unless this is the disc of another region
+            string has = DiscOf(Path.Combine(w.To, "game\\sys\\boot.bin"));
+            if (w.Iso == "" || !File.Exists(w.Iso) || CheckDisc(w) != null || DiscOf(w.Iso) == has) { w.Iso = ""; return null; }
+        }
         if (w.Iso == "") return "Please choose your disc image first.";
         return CheckDisc(w);
     }

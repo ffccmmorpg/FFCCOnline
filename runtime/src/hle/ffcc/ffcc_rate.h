@@ -25,6 +25,15 @@ constexpr unsigned kNameBytes = 16;
 constexpr unsigned kNameBytes = 7;
 #endif
 
+// What each version writes at the head of a save, and refuses to load otherwise (Mc::SaveDat: m_version, m_region, m_flags).
+#if FFCC_JAPAN
+constexpr char kSaveVersion[] = "0.19", kSaveRegion = 'J'; constexpr unsigned char kSaveFlags = 5;
+#elif FFCC_USA
+constexpr char kSaveVersion[] = "1.00", kSaveRegion = 'U'; constexpr unsigned char kSaveFlags = 0;
+#else
+constexpr char kSaveVersion[] = "1.00", kSaveRegion = 'E'; constexpr unsigned char kSaveFlags = 0;
+#endif
+
 // CMesMenu, a message window with its text (CMes): how much further on its parts lie in the European version. That one has two more
 // numbers at 0x3D74; the Japanese has room for fewer letters and values, and no scale of its own for the height.
 #if FFCC_JAPAN
