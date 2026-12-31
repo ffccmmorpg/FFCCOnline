@@ -209,7 +209,8 @@ void ShareStory() {                                  // what a talk has changed 
 void StandBeside(const Scene& around) {
     if (!g_joining || g_story || !g_company) { g_nearSince = 0; return; }
     if (g_nearSince == 0) g_nearSince = g_now;
-    if (g_now - g_nearSince < 25) return;            // the chalice goes to where they carry it first
+    const bool early = g_now - g_nearSince < 25;     // the chalice goes to where they carry it first; until then beside anybody, as not every place has ground where we come in
+    if (early && g_unlessNear) return;
     const uint32_t chalice = Mem::Read32(kChalice);
     const Actor* best = nullptr;
     float gap = 0;
@@ -218,12 +219,13 @@ void StandBeside(const Scene& around) {
         if (a.hp > 0 && (!best || d < gap)) { best = &a; gap = d; }
     }
     if (!best) return;
-    g_joining = false;
+    if (!early) g_joining = false;
     if (const uint32_t p = Player(0); g_unlessNear && p && std::hypot(best->x - GetF(p + 0x15C), best->z - GetF(p + 0x164)) < 60) return;
     const bool one = Mem::Read8(kGameAt + 8) != 0;   // then the second place is the moogle's
     for (uint32_t i = 0; i < (one ? 1u : 4u); ++i) if (const uint32_t p = Player(i)) for (const uint32_t at : {0x15Cu, 0x168u}) {
         PutF(p + at, best->x); PutF(p + at + 4, best->y + 1); PutF(p + at + 8, best->z);
     }
+    if (early) return;
     ShowNotice("You have caught up with " + best->name + ".", 4);
     RT_LOG(RT_TAG_OS) << "online: joined the friends at " << best->x << " " << best->z << std::endl;
 }
