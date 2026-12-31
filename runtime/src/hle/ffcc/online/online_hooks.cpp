@@ -758,6 +758,7 @@ void FfccOnlineNamesBelow(CpuContext* ctx) {
     const auto registers = std::make_unique<CpuContext>(*ctx);
     ctx->gpr[1] -= 0x100;
     PeopleNames(ctx);
+    Painter(ctx).Ready();
     *ctx = *registers;
 }
 

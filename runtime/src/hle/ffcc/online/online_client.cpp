@@ -761,8 +761,8 @@ std::vector<SavedServer> BundledServers() {
 void LookForServers() {
     static std::optional<Clock::time_point> asked;
     if (asked && Clock::now() - *asked < std::chrono::minutes(10)) return;
-    if (!AnyOfOurs(ServersInFile())) return;
     asked = Clock::now();
+    if (!AnyOfOurs(ServersInFile())) return;
     const char* const test = std::getenv("WIICOMPILED_SERVER_LIST");     // for tests: another address, or "off"
     const std::string address = test && *test ? test : kServerList;
     if (address == "off") return;

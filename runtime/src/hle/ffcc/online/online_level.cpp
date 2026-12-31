@@ -313,7 +313,8 @@ void CityDoors(CpuContext* ctx, int bits) {
     constexpr struct { int bit; uint32_t part; } kDoors[] = {{1, 12}, {2, 14}, {4, 13}};
     for (const auto& d : kDoors) if (bits & d.bit) {
         Note("catches up, door " + std::to_string(d.part));
-        Call(ctx, 0x8002F7A4, {kMap, Call(ctx, 0x8002F9EC, {kMap, d.part}), 0, 120, 0});                          // SetMapObjAnim, GetMapObjIdx
+        const uint32_t object = Call(ctx, 0x8002F9EC, {kMap, d.part});                 // GetMapObjIdx
+        if (int32_t(object) >= 0) Call(ctx, 0x8002F7A4, {kMap, object, 0, 120, 0});    // SetMapObjAnim
     }
 }
 

@@ -46,8 +46,9 @@ public:
     void Crown(float x, float y, float width, float alpha = 1);      // our own drawing
     void Crest(int crest, float x, float y, float size, float alpha = 1);
 
+    void Ready();                                        // the menus' own drawing state, which text changes: for what the game draws next
+
 private:
-    void Ready();
     CpuContext* m_ctx;
     bool m_afterText = true;
 };
