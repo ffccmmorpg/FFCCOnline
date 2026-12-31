@@ -194,11 +194,28 @@ extern "C" void wide_film_80104594(CpuContext* ctx) {
 }
 REGISTER_NATIVE_FUNCTION_AS(0x80104594, wide_film_80104594, "wide_film_80104594");
 
-// CMenuPcs::SetProjection: a window in a menu with something three-dimensional in it.
-extern "C" void wide_menuview_800f67e0(CpuContext* ctx) {
-    FfccWide::MenuView(true);
-    func_800F67E0(ctx);
-    FfccWide::MenuView(false);
-}
+// CMenuPcs::SetProjection: a window in a menu with something three-dimensional in it. The menus of the title, the camp
+// and the map have it built in (DrawMoveMenu: our chalice at the bottom and the preview of a place; DrawLoadMenu: online_hooks.cpp).
+#define WINDOW_IN_MENU(name, original) \
+    extern "C" void original(CpuContext*); \
+    extern "C" void name(CpuContext* ctx) { \
+        FfccWide::MenuView(true); \
+        original(ctx); \
+        FfccWide::MenuView(false); \
+    }
+WINDOW_IN_MENU(wide_menuview_800f67e0, func_800F67E0)
+WINDOW_IN_MENU(wide_mainmenu_800ecff0, func_800ECFF0)
+WINDOW_IN_MENU(wide_drawchara_800f2034, func_800F2034)
+WINDOW_IN_MENU(wide_titlemenu_800f7044, func_800F7044)
+WINDOW_IN_MENU(wide_mcardmenu_800fa1cc, func_800FA1CC)
+WINDOW_IN_MENU(wide_diarymenu_800fb440, func_800FB440)
+WINDOW_IN_MENU(wide_movemenu_800f9248, func_800F9248)
+#undef WINDOW_IN_MENU
 REGISTER_NATIVE_FUNCTION_AS(0x800F67E0, wide_menuview_800f67e0, "wide_menuview_800f67e0");
+REGISTER_NATIVE_FUNCTION_AS(0x800ECFF0, wide_mainmenu_800ecff0, "wide_mainmenu_800ecff0");
+REGISTER_NATIVE_FUNCTION_AS(0x800F2034, wide_drawchara_800f2034, "wide_drawchara_800f2034");
+REGISTER_NATIVE_FUNCTION_AS(0x800F7044, wide_titlemenu_800f7044, "wide_titlemenu_800f7044");
+REGISTER_NATIVE_FUNCTION_AS(0x800F9248, wide_movemenu_800f9248, "wide_movemenu_800f9248");
+REGISTER_NATIVE_FUNCTION_AS(0x800FA1CC, wide_mcardmenu_800fa1cc, "wide_mcardmenu_800fa1cc");
+REGISTER_NATIVE_FUNCTION_AS(0x800FB440, wide_diarymenu_800fb440, "wide_diarymenu_800fb440");
 #endif

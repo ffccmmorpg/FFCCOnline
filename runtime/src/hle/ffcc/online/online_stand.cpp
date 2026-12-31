@@ -31,6 +31,7 @@ extern "C" void func_80127650(CpuContext* ctx);   // CGPrgObj::playSe3D(sound, v
 extern "C" void func_80111508(CpuContext* ctx);   // CGCharaObj::onHitParticle(effect, kind, node, collider, position, PPPIFPARAM*)
 extern "C" void func_8010D700(CpuContext* ctx);   // CGCharaObj::onDamage(source, item, collider, kind, position)
 extern "C" void func_800143A4(CpuContext* ctx);   // CGame::GetTargetCursor(player, Vec&, Vec&)
+void FfccOnlineNamesBelow(CpuContext* ctx);
 extern "C" void func_8009BEDC(CpuContext* ctx);   // CMesMenu::onDraw: a player's face, name and hearts
 extern "C" void func_800A39C4(CpuContext* ctx);   // CRingMenu::onDraw: the chosen command
 extern "C" void func_800A4C3C(CpuContext* ctx);   // CRingMenu::onCalc
@@ -652,7 +653,7 @@ extern "C" void online_panel_8009bedc(CpuContext* ctx) {
     StandCorner corner(place);
     g_frame = colour;
     const bool brush = place == 0 && (Mem::Read8(0x80299F60u + 0x12E4) & 2) != 0;      // painting the moogle: a pointer that goes everywhere
-    if (place > 3 && Mem::Read32(ctx->gpr[3] + 8)) ShareDark(ctx, true);
+    if (place > 3 && Mem::Read32(ctx->gpr[3] + 8)) { FfccOnlineNamesBelow(ctx); ShareDark(ctx, true); }
     FfccWide::Side side(place > 3 || brush ? 0 : place & 1 ? 1 : -1);
     func_8009BEDC(ctx);
     g_frame = -1;

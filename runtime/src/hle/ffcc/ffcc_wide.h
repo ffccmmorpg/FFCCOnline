@@ -62,5 +62,5 @@ private:
 
 void MiddleAgain(bool whole);                           // gx_transform.cpp: the drawing of menus follows the scope
 void Cover(bool on);                                    // gx_transform.cpp: what is drawn flat next covers the screen
-void MenuView(bool on);                                 // gx_transform.cpp: the viewport set next is a window in a menu
+void MenuView(bool on);                                 // gx_transform.cpp: from true to false: a smaller viewport is a window in a menu
 } // namespace FfccWide

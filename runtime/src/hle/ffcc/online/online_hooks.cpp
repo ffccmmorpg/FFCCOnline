@@ -752,11 +752,21 @@ static bool PictureBlack() {
     return ShareFade() >= 1;
 }
 
+// A message window comes next: the friends' names belong under it.
+void FfccOnlineNamesBelow(CpuContext* ctx) {
+    if (PrizesOpen() || PictureBlack()) return;
+    const auto registers = std::make_unique<CpuContext>(*ctx);
+    ctx->gpr[1] -= 0x100;
+    PeopleNames(ctx);
+    *ctx = *registers;
+}
+
 extern "C" void online_draw_8009631c(CpuContext* ctx) {
     constexpr uint32_t kStep = 0x80244340u + 0x1254;
     const uint32_t step = ::Memory::Read32(kStep);
     if (FfccMenus::Paused()) ::Memory::Write32(kStep, 0);        // the menus say it: no "PAUSE" across the screen
     PrizesPlaces(true);
+    PeopleNoNames();
     func_8009631C(ctx);
     ::Memory::Write32(kStep, step);
     const bool black = PictureBlack();
@@ -955,7 +965,9 @@ extern "C" void online_page_800eeea0(CpuContext* ctx) {
 REGISTER_NATIVE_FUNCTION_AS(0x800EEEA0, online_page_800eeea0, "online_page_800eeea0");
 
 extern "C" void online_drawload_800f7efc(CpuContext* ctx) {
+    FfccWide::MenuView(true);
     func_800F7EFC(ctx);
+    FfccWide::MenuView(false);
     if (g_travelling) { Painter p(ctx); p.Help("The caravan sets out..."); }
 }
 REGISTER_NATIVE_FUNCTION_AS(0x800F7EFC, online_drawload_800f7efc, "online_drawload_800f7efc");

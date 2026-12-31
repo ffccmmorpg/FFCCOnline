@@ -67,7 +67,8 @@ static void QuarterScissor(uint32_t&, uint32_t&, uint32_t&, uint32_t&) {}
 // Widescreen (hle/ffcc/ffcc_wide.cpp): what is drawn to all of the 640 x 448 is drawn into its middle, as wide as 4:3 is on
 // this screen. Smaller viewports are pictures on their way into a texture and stay as they are, or windows in a menu.
 static struct { float m[16] = {}; GXProjectionType type = GX_PERSPECTIVE; bool middle = true; } g_shape;
-static bool g_allOfIt = true, g_menuView = false;
+static bool g_allOfIt = true, g_inWindow = false;
+static int g_menuView = 0;                              // how many of the menus' drawing functions we are in
 static int g_side = 0;
 static bool g_pulled = false;
 static float g_menuWindow[4] = {};
@@ -88,12 +89,13 @@ static void SetShape(const float* m, GXProjectionType type) {
 static void WideViewport(float& l, float t, float& w, float h) {
     const bool all = l == 0 && t == 0 && w == 640 && h == 448;
     const float window[4] = {l, t, w, h};
-    if (g_menuView) std::memcpy(g_menuWindow, window, sizeof(window));
-    if (!all && w > 0 && std::memcmp(window, g_menuWindow, sizeof(window)) == 0) { const float r = FromMiddle(l + w); l = FromMiddle(l); w = r - l; }
+    if (g_menuView && (l != 0 || t != 0)) std::memcpy(g_menuWindow, window, sizeof(window));     // from the corner: a picture on its way into a texture
+    g_inWindow = !all && w > 0 && std::memcmp(window, g_menuWindow, sizeof(window)) == 0;
+    if (g_inWindow) { const float r = FromMiddle(l + w); l = FromMiddle(l); w = r - l; }
     if (all != g_allOfIt) { g_allOfIt = all; if (FfccWide::Factor() != 1) SendShape(); }
 }
 static void WideScissor(uint32_t& l, uint32_t& w) {
-    if (!g_menuView || w >= 640 || FfccWide::Factor() == 1) return;
+    if (!g_menuView || !g_inWindow || w >= 640 || FfccWide::Factor() == 1) return;
     const float r = std::ceil(FromMiddle(float(l + w)));
     l = uint32_t(std::max(0.0f, FromMiddle(float(l)))); w = uint32_t(r) - l;
 }
@@ -144,7 +146,7 @@ void FfccWide::Cover(bool on) {
     g_shape.middle = !on;
     if (Factor() != 1) SendShape();
 }
-void FfccWide::MenuView(bool on) { g_menuView = on; }
+void FfccWide::MenuView(bool on) { g_menuView += on ? 1 : -1; }
 void FfccWide::MiddleAgain(bool whole) {
     if (g_shape.type == GX_ORTHOGRAPHIC) { g_shape.middle = !whole; SendShape(); }
     else if (!whole && !g_shape.middle) { for (int i = 0; i < 4; ++i) g_shape.m[i] *= Factor(); g_shape.middle = true; }      // the wide camera's: the same again

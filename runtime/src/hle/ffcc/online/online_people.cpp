@@ -619,6 +619,8 @@ void PeopleWaiting() {
 }
 
 uint32_t g_poseBlocks = 0;             // used this game frame
+bool g_named = false;                                    // in this picture already
+void PeopleNoNames() { g_named = false; }
 void PeopleMemory(FfccSmooth::Regions& used) {
     if ((g_people.empty() && !g_figures) || !g_stage) return;
     used.push_back(FfccSmooth::StageUsed(g_stage));
@@ -626,7 +628,7 @@ void PeopleMemory(FfccSmooth::Regions& used) {
 }
 
 void PeopleNames(CpuContext* ctx) {
-    if (g_people.empty()) return;
+    if (std::exchange(g_named, true) || g_people.empty()) return;
     std::vector<const Person*> order;
     const Person* host = nullptr;
     for (const auto& [key, p] : g_people) if (p->visible && p->body && p->headDepth < 500) {

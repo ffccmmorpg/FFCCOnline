@@ -12,7 +12,8 @@ namespace FfccOnline {
 
 void PeopleFrame(CpuContext* ctx, bool out);            // once per game frame, before models are drawn
 void PeopleWaiting();                                   // in its place while the menus hold the game: friends keep hearing from us
-void PeopleNames(CpuContext* ctx);                      // over the finished picture
+void PeopleNames(CpuContext* ctx);                      // once in every picture: over the finished one, or before a message window that covers them
+void PeopleNoNames();                                   // a new picture begins
 void PeopleMemory(FfccSmooth::Regions& used);           // what the friends use of the memory outside the game's own
 // Things of ours that are drawn like characters, from the same memory (the carts in online_ghosts.cpp).
 struct Figure {

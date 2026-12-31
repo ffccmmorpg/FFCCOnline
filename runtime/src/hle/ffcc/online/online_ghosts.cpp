@@ -386,16 +386,36 @@ void GhostsDraw(CpuContext* ctx) {
         for (size_t k = 0; k < i;) if (std::abs(l.x - labels[k].x) < l.half + labels[k].half && std::abs(l.y - labels[k].y) < kNameLine) { l.y = labels[k].y - kNameLine; k = 0; } else ++k;
         p.Centered(l.x, l.y, l.ghost->name, kCream, kNameSize, std::min(1.0f, l.ghost->alpha * 1.7f));
     }
+}
+
+void GhostsPlace(CpuContext* ctx) {
+    using namespace GhostCode;
     const uint8_t place = Mem::Read8(kPlaceNo);
-    if (!bubble || place >= std::size(kPlaces) || !Look().connected) return;
+    if (Mem::Read8(kBubbleShown) != 1 || place >= std::size(kPlaces) || !Look().connected) return;
+    const float left = float(int16_t(Mem::Read16(kBubbleX))), top = float(int16_t(Mem::Read16(kBubbleY)));
     const Journeys all = OnTheirWay();
     int players = 0;
     const std::optional<Cart> here = MapCart();
     for (const auto& [scene, n] : all.players) if (ShownAs(place, here ? here->stop : -1, scene)) players += n;
     const uint8_t type = Mem::Read8(kBubbleType);
+    Painter p(ctx);
+    p.Text(-200, -200, " ", kCream, 0.7f);
     const float y = top + ((Mem::Read16(kBubbleIcons) & 0x3F0) ? (type >= 2 ? 36.0f : 29.0f) : (type >= 2 ? 64.0f : 48.0f));
     p.Line(left + 120, y, players == 0 ? "No players here" : players == 1 ? "1 player here" : std::to_string(players) + " players here", players ? kGold : kCream, 0.6f, 0.5f, players ? 1.0f : 0.75f);
 }
 
 } // namespace FfccOnline
+
+// CMenuPcs::DrawFukidashi: the preview of a place. Whatever menu opens over the map covers it, and what we write into it.
+extern "C" void func_800F4B24(CpuContext* ctx);
+bool FfccOnlineTravelling();
+extern "C" void online_preview_800f4b24(CpuContext* ctx) {
+    func_800F4B24(ctx);
+    if (!FfccOnlineTravelling()) return;
+    const auto registers = std::make_unique<CpuContext>(*ctx);
+    ctx->gpr[1] -= 0x100;
+    FfccOnline::GhostsPlace(ctx);
+    *ctx = *registers;
+}
+REGISTER_NATIVE_FUNCTION_AS(0x800F4B24, online_preview_800f4b24, "online_preview_800f4b24");
 #endif // RECOMP_PROJECT_FFCC
