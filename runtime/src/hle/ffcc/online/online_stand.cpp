@@ -653,7 +653,9 @@ extern "C" void online_panel_8009bedc(CpuContext* ctx) {
     StandCorner corner(place);
     g_frame = colour;
     const bool brush = place == 0 && (Mem::Read8(0x80299F60u + 0x12E4) & 2) != 0;      // painting the moogle: a pointer that goes everywhere
-    if (place > 3 && Mem::Read32(ctx->gpr[3] + 8)) { FfccOnlineNamesBelow(ctx); ShareDark(ctx, true); }
+    const bool says = Mem::Read32(ctx->gpr[3] + 8) != 0;        // a window with text, not only the corner of a player
+    if (says) FfccOnlineNamesBelow(ctx);
+    if (says && place > 3) ShareDark(ctx, true);
     FfccWide::Side side(place > 3 || brush ? 0 : place & 1 ? 1 : -1);
     func_8009BEDC(ctx);
     g_frame = -1;
