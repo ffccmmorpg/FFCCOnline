@@ -43,7 +43,7 @@ constexpr uint32_t kGameAt = 0x8021EEC0u, kPartyAt = kGameAt + 0xC5B0, kMonsters
 constexpr uint32_t kDungeonPart = kGameAt + 8 + 0x13CE, kSpawnBits = 0x80299F60u + 0x12F0;     // which dead monsters stay away
 constexpr uint32_t kUsualThinking = 0x80212A1Cu;                                               // funcsDefault; bosses have their own
 constexpr uint32_t kMoveVector = 0x8007DE04, kSetRepop = 0x80113960, kOnDamaged = 0x801170E0;
-constexpr uint32_t kWork = 0x58, kPlace = 0x15C, kPlaceBefore = 0x168, kTurnNow = 0x1A8, kTurnTo = 0x1B4, kState = 0x520, kAim = 0x66C;
+constexpr uint32_t kWork = 0x58, kPlace = 0x15C, kPlaceBefore = 0x168, kTurnNow = 0x1A8, kTurnTo = 0x1B4, kState = 0x520, kSubState = 0x52C, kSubFrame = 0x530, kReturns = 0x6D6, kAim = 0x66C;
 constexpr uint32_t kDontThink = 0x6C1, kTarget = 0x6C4, kFuncs = 0x708, kPhase = 0x6D0, kDamaged = 9 * 12;
 constexpr uint32_t kWorkSlot = 0x8, kWorkKind = 0x10, kWorkMaxHp = 0x1A, kWorkHp = 0x1C, kWorkStatus = 0x3E;
 constexpr int kCount = 64;
@@ -53,7 +53,7 @@ struct Monster {
     int hp = 0, maxHp = 0, phase = 0;
     bool known = false;             // the host has told where it is
     int hitAt = -1000, sentAt = -1000, movedAt = -1000;
-    int deadAt = 0;                 // since when it lies dead; on the other PCs: since when the host says so of one that lives here
+    int deadAt = 0;                 // since when it lies dead; on the other PCs: since when it lives here and not at the host's, or the other way round
     float sentX = 0, sentZ = 0;
 };
 Monster g_monsters[kCount];
@@ -148,6 +148,9 @@ void KeepDead(CpuContext* ctx, uint64_t theirs) {
     }
 }
 
+// It has fallen, is out of sight and will be back.
+bool Gone(uint32_t object) { return Mem::Read32(object + kState) == 9 && Mem::Read32(object + kSubState) == 2 && Mem::Read16(object + kReturns) != 0 && Mem::Read32(object + kSubFrame) > 0; }
+
 void Hear(CpuContext* ctx, const Told& t) {
     const Json& m = *t.what;
     if (t.from == g_host) for (const Json& row : m["o"].Items()) {
@@ -157,7 +160,16 @@ void Hear(CpuContext* ctx, const Told& t) {
         const uint32_t object = slot >= 0 ? Object(slot) : 0;
         if (!object || v[1].Int() != Kind(object)) continue;
         Monster& mon = g_monsters[slot];
-        mon.known = true; mon.deadAt = 0;
+        mon.known = true;
+        // A boss's helpers come back by themselves after a while. When, the host says: not before its own, and not later.
+        if (Hp(object) > 0 || v[6].Int() <= 0 || LevelEnding() || !Gone(object)) mon.deadAt = 0;
+        else if (!mon.deadAt) mon.deadAt = g_now;
+        else if (g_now - mon.deadAt > 75) {
+            mon.deadAt = 0;
+            RT_LOG(RT_TAG_OS) << "online: monster " << slot << " is back at the host's" << std::endl;
+            Replaying r;
+            GameCall(ctx, kSetRepop, object, 0);
+        }
         if (std::hypot(float(v[2].Int()) / 100 - mon.x, float(v[4].Int()) / 100 - mon.z) > 0.5f) mon.movedAt = g_now;
         mon.x = float(v[2].Int()) / 100; mon.y = float(v[3].Int()) / 100; mon.z = float(v[4].Int()) / 100; mon.turn = float(v[5].Int()) / 100;
         mon.phase = v.size() > 8 ? int(v[8].Int()) : 0;
@@ -190,7 +202,8 @@ void Hear(CpuContext* ctx, const Told& t) {
     if (const uint64_t fallen = t.from == g_host && !LevelEnding() ? Slots(m["l"]) : 0) for (int slot = 0; slot < kCount; ++slot) {
         const uint32_t object = fallen >> slot & 1 ? Object(slot) : 0;
         Monster& mon = g_monsters[slot];
-        if (!object || Hp(object) == 0) { mon.deadAt = 0; continue; }
+        if (!object) continue;
+        if (Hp(object) == 0) { mon.deadAt = 0; if (Gone(object)) Mem::Write32(object + kSubFrame, 1); continue; }     // its time begins anew: it waits for the host's
         if (!mon.deadAt) mon.deadAt = g_now;                      // our own may only just have come: once more, then it is so
         else if (g_now - mon.deadAt > 40 && g_now - g_entered > 75) { mon.deadAt = 0; RT_LOG(RT_TAG_OS) << "online: monster " << slot << " is dead at the host's" << std::endl; Hurt(ctx, object, Hp(object)); }
     }
