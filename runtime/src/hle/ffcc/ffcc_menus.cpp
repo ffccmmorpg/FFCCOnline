@@ -39,6 +39,7 @@ constexpr uint32_t kOnePlayer = kGame + 8, kMenuFlag = kGame + 8 + 0x13D3, kGame
 constexpr uint32_t kPartyObjects = kGame + 0xC5B0, kPartyWork = kGame + 0xC5C0;
 constexpr uint32_t kTempStage = kGraphic + 8, kTempBuffer = kGraphic + 0x71E8, kStep = kSystem + 0x1254;
 constexpr uint32_t kMode = kMenuPcs + 0x740, kTab = kMenuPcs + 0x864, kPhase = kMenuPcs + 0x866, kFade = kMenuPcs + 0x850, kReady = kMenuPcs + 0x85A, kShopMenu = kMenuPcs + 0x878;
+constexpr uint32_t kShown = 0x80299F60u + 0x12A0;               // bit 0 clear: a scene plays
 constexpr uint32_t kHasShop = 0x8032EEC0u, kForcedTab = 0x8032EEC4u;
 constexpr uint32_t kRequest = 0xBE0;                       // CCaravanWork: 1 shop, 2 smith
 constexpr uint32_t kCreateMenu = 0x8014A7CCu, kPauseAllSe = 0x800C50C8u;
@@ -77,6 +78,7 @@ struct Player {
     int held = 0;
     bool poses = false;                    // which half of its pool this frame fills
     uint8_t linkMode = 0;
+    bool inStory = false;                  // it was opened in the scene that plays now
 };
 Player g_players[4];
 int g_current = -1;                        // whose menu is running
@@ -84,6 +86,7 @@ bool g_paused = false, g_masked = false;
 std::array<uint32_t, OwnSize() / 4> g_untouched{};
 bool g_prepared = false;
 
+bool InStory() { return (Mem::Read32(kShown) & 1) == 0; }
 bool Ram(uint32_t p) { return p >= 0x80000000u && p < 0x81800000u; }
 
 void Exchange(uint32_t a, uint32_t b, uint32_t size) {
@@ -158,6 +161,16 @@ private:
     std::array<uint32_t, kPadSize / 4> m_pad{};
 };
 
+// Players on this PC; the moogle has the second place when one plays alone.
+int PlayersHere() {
+    if (Mem::Read8(kOnePlayer)) return 1;
+    int here = 0;
+    for (uint32_t i = 0; i < 4; ++i) here += Ram(Mem::Read32(kPartyObjects + i * 4)) && Ram(Mem::Read32(kPartyWork + i * 4));
+    return here;
+}
+// The only player here needs no quarter. But when friends begin a scene and the game goes on, it must not be hidden.
+bool Whole(uint32_t i) { return PlayersHere() <= 1 && (g_paused || !InStory() || g_players[i].inStory); }
+
 void Start(CpuContext* ctx, uint32_t i) {
     Player& p = g_players[i];
     p.work = Mem::Read32(kPartyWork + i * 4);
@@ -181,6 +194,7 @@ void Start(CpuContext* ctx, uint32_t i) {
     if (p.tab >= 0) { const AsFirst swapped(ctx, i); Mem::Write16(kTab, uint16_t(p.tab)); }
     p.tab = -1;
     p.state = State::Open;
+    p.inStory = InStory();
     RT_LOG(RT_TAG_OS) << "menus: player " << i + 1 << " opens" << std::endl;
 }
 
@@ -199,6 +213,7 @@ void Calc(CpuContext* ctx, uint32_t i) {
 // The game ends its menu while drawing it. With `end`, right now.
 void DrawOne(CpuContext* ctx, uint32_t i, bool end) {
     bool closed = false;
+    const int where = end ? int(i) + 4 : Whole(i) ? -1 : int(i);         // before the game believes that one plays alone
     {
         const AsFirst swapped(ctx, i);
         if (end) {
@@ -206,7 +221,7 @@ void DrawOne(CpuContext* ctx, uint32_t i, bool end) {
             else { Mem::Write32(kHasShop, 1); if (const uint32_t fade = Mem::Read32(kFade)) Mem::Write16(fade + 6, 1); }
         }
         if (!closed) {
-            FfccSetQuarter(int(i) + (end ? 4 : 0));
+            FfccSetQuarter(where);
             ctx->gpr[3] = kMenuPcs;
             func_80149534(ctx);
             FfccSetQuarter(-1);
@@ -256,9 +271,7 @@ bool g_mayJoin[4] = {true, true, true, true};
 void JoinedSpells(CpuContext* ctx, bool alone) {
     constexpr uint32_t kJoined = 0x214, kSlots = 0xBAA, kDoing = 0x520;       // CCaravanWork (0: not joined, -1: goes with the one before)
     if (Mem::Read32(kMode) != 0) return;
-    int here = 0;
-    for (uint32_t i = 0; i < 4; ++i) here += Ram(Mem::Read32(kPartyObjects + i * 4)) && Ram(Mem::Read32(kPartyWork + i * 4));
-    const bool may = alone && (here == 1 || Mem::Read8(kOnePlayer) != 0);
+    const bool may = alone && PlayersHere() == 1;
     for (uint32_t i = 0; i < 4; ++i) {
         const uint32_t object = Mem::Read32(kPartyObjects + i * 4), work = Mem::Read32(kPartyWork + i * 4);
         if (!Ram(object) || !Ram(work) || g_players[i].state != State::Closed) continue;      // an open menu keeps to one rule
@@ -377,6 +390,10 @@ bool Open(uint32_t player) { return player < 4 && g_players[player].state != Sta
 bool AnyOpen() { return Open(0) || Open(1) || Open(2) || Open(3); }
 void Close(uint32_t player) { Unwant(player); }
 bool Paused() { return g_paused; }
+bool WholeScreen() {
+    for (uint32_t i = 0; i < 4; ++i) if (g_players[i].state == State::Open && Whole(i)) return true;
+    return false;
+}
 
 void RestorePads() {
     if (!std::exchange(g_masked, false)) return;
@@ -411,6 +428,7 @@ void Frame(CpuContext* ctx, bool friendsInMenus, bool alone) {
         Player& p = g_players[i];
         // Scripts tell the handhelds which buttons count and wait until they know.
         if (const uint32_t work = Mem::Read32(kPartyWork + i * 4); Ram(work)) Mem::Write32(work + 0x8A0, 1);
+        if (!InStory()) p.inStory = false;
         if (p.state == State::Wanted) Start(ctx, i);
         if (p.state == State::Open && Mem::Read32(kPartyWork + i * 4) != p.work) p.state = State::Leaving;
         if (p.state == State::Leaving) Leave(ctx, i);
@@ -425,8 +443,24 @@ void Draw(CpuContext* ctx) {
     const auto registers = std::make_unique<CpuContext>(*ctx);
     ctx->gpr[1] -= 0x400;
     Painter paint(ctx);
+    paint.Text(-200, -200, " ", kCream, 0.6f);             // the menu leaves its font in another mode; measure in ours
+    const bool still = g_paused || Mem::Read32(kStep) != 0;
+    // Whether the world goes on meanwhile, in a box of its own from `x` on, or up to there. Returns how wide it is.
+    const auto status = [&](float x, float y, float h, float size, const std::string& words, bool upTo) {
+        const float w = paint.Width(words, size) + 16, left = upTo ? x - w : x;
+        paint.Image(-1, left, y, w, h, 0, 0, 1, 1, 0.9f, still ? 0x282420 : 0xC04810);
+        paint.Line(left + w / 2, y + h / 2, words, kCream, size, 0.5f);
+        return w;
+    };
     for (uint32_t i = 0; i < 4; ++i) {
         if (g_players[i].state != State::Open) continue;
+        if (Whole(i)) {                                    // the name stands in the menu; the right end is for the caravan's options
+            const float w = status(32, 422, 24, 0.75f, still ? "Game paused" : "Game not paused", false);
+            const std::string goal = Goal(i);
+            const float at = 32 + w + 10, room = 440 - at;
+            if (!goal.empty()) paint.Line(at, 434, goal, kGold, std::min(0.6f, 0.6f * room / std::max(1.0f, paint.Width(goal, 0.6f))));
+            continue;
+        }
         std::string name;
         for (uint32_t n = 0; n < kNameBytes; ++n) { const char c = char(Mem::Read8(g_players[i].work + 0x3CA + n)); if (!c) break; name += c; }
         const Rgb c = PlayerColor(i);
@@ -435,12 +469,12 @@ void Draw(CpuContext* ctx) {
         for (const auto& [ex, ey, ew, eh] : {std::array{x, y, half, 2.f}, std::array{x, y + 222, half, 2.f}, std::array{x, y, 2.f, 224.f}, std::array{x + half - 2, y, 2.f, 224.f}})
             paint.Image(-1, ex, ey, ew, eh, 0, 0, 1, 1, 1, rgb);
         const std::string label = "P" + std::to_string(i + 1) + "  " + name, goal = Goal(i);
-        paint.Text(-200, -200, " ", kCream, 0.6f);         // the menu leaves its font in another mode; measure in ours
+        const float said = status(x + half - 2, y + 207, 15, 0.6f, still ? "Paused" : "Not paused", true);
         const float w = paint.Width(label, 0.6f) + 16;
         const float at = goal.empty() ? x + half / 2 - w / 2 : x + 2;
         paint.Image(-1, at, y + 207, w, 15, 0, 0, 1, 1, 0.85f, rgb);
         paint.Line(at + w / 2, y + 214.5f, label, kCream, 0.6f, 0.5f);
-        if (!goal.empty()) paint.Line(at + w + 6, y + 214.5f, goal, kGold, std::min(0.55f, 0.55f * (half - 10 - w) / std::max(1.0f, paint.Width(goal, 0.55f))));
+        if (!goal.empty()) paint.Line(at + w + 6, y + 214.5f, goal, kGold, std::min(0.55f, 0.55f * (half - 16 - w - said) / std::max(1.0f, paint.Width(goal, 0.55f))));
     }
     *ctx = *registers;
 }

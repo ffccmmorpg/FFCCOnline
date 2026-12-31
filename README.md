@@ -15,8 +15,8 @@ one screen, and caravans that travel together online. It can also use the upgrad
 
 ## Multiplayer
 
-**On one screen:** one to four players, each with a controller (two can share the keyboard) and a full menu in their own quarter of
-the screen, where the original needed a Game Boy Advance for everybody.
+**On one screen:** one to four players, each with a controller (two can share the keyboard) and a full menu of their own, in a
+quarter of the screen each as soon as several play, where the original needed a Game Boy Advance for everybody.
 
 **Online:** make a caravan and travel with friends, with several players on each PC.
 

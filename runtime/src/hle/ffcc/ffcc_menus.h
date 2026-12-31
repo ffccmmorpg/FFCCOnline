@@ -1,4 +1,4 @@
-// The players' own menus on the shared screen, one quarter each, in place of the Game Boy Advances.
+// The players' own menus, in place of the Game Boy Advances: all of the screen for the only player on this PC, else one quarter each.
 //
 // The game has a complete menu for a single player: commands, items, equipment, artifacts, money, letters, shops.
 // It is written for player 1 only. Here it runs once for every player who has it open: before each run that player's
@@ -22,6 +22,7 @@ bool Open(uint32_t player);
 bool AnyOpen();
 void Close(uint32_t player);
 bool Paused();                                                 // the game stands still because of the menus
+bool WholeScreen();                                            // an open menu has all of the screen
 
 uint32_t Value(uint32_t player, uint32_t at);                  // of CMenuPcs, as this player's open menu has it; 0 when there is none
 

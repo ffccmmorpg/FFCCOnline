@@ -3,7 +3,7 @@
 This fork teaches WiiCompiled's translator and runtime to run the GameCube releases of
 Final Fantasy Crystal Chronicles (European, American and Japanese) natively on PC, for one to four players on one screen and online. The game's
 multiplayer mode was made for a Game Boy Advance per player. Nothing of that is needed here: everybody plays with a
-controller (or a share of the keyboard) and opens their own menu in their own quarter of the screen.
+controller (or a share of the keyboard) and opens their own menu, in their own quarter of the screen when several play.
 
 Nothing from the game ships with this repository. You need your own dumped disc; the translator reads the executable
 inside your disc and the runtime reads your extracted disc files.
@@ -296,10 +296,11 @@ Defaults when nothing has been remapped:
 IJKL is player 1's C-stick. Ports 3 and 4 have no keys. **F1** shows every player's controls in the game, and the
 hints on screen follow the device each player last used. The menus use the d-pad or the left stick, A, B and L/R.
 
-**Menus.** Start or Y opens a player's own menu and Start, or B on its first page, closes it. Player 1 has the top left
-quarter of the screen, player 2 the top right, player 3 the bottom left and player 4 the bottom right; the strip at the
-bottom of the menu names its owner and, in a dungeon, shows the goal that earns them extra points. Shops and the smith open
-in the same place.
+**Menus.** Start or Y opens a player's own menu and Start, or B on its first page, closes it. The only player on a PC gets all
+of the screen, online too. With several, player 1 has the top left quarter, player 2 the top right, player 3 the bottom left
+and player 4 the bottom right, and the strip at the bottom names the owner. That strip also says whether the game is paused
+and, in a dungeon, shows the goal that earns extra points. Shops and the smith open in the same place. When friends begin a
+scene while the only player here is in a menu, the menu moves to its corner until the scene is over.
 
 **Pausing.** With everybody on one PC the game stands still while any menu is open. Online it stands still only while every
 PC in the same place has at least one player in a menu; somebody who is still loading or has lost the connection is not

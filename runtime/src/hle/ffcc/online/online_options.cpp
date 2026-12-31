@@ -6,6 +6,7 @@
 #include "online_people.h"
 #include "../ffcc_smooth.h"
 #include "../ffcc_controls.h"
+#include "../ffcc_menus.h"
 
 #include "memory.h"
 
@@ -182,8 +183,9 @@ void OptionsDraw(CpuContext* ctx, bool invite) {
     if (!g_page.open) {
         const std::string words = FfccControls::Hint("Z: Caravan options", 0);
         const float w = p.Width(words, 0.6f) + 20;
-        p.Shade(320 - w / 2, 426, w, 20, 0.6f);
-        p.Line(320, 436, words, kCream, 0.6f, 0.5f);
+        const float x = FfccMenus::WholeScreen() ? 608 - w / 2 : 320;      // beside what the menu says there
+        p.Shade(x - w / 2, 426, w, 20, 0.6f);
+        p.Line(x, 436, words, kCream, 0.6f, 0.5f);
         return;
     }
     // Only our own shapes: the menus' artwork is not loaded in a level.
