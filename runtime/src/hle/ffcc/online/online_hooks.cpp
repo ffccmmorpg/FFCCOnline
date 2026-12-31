@@ -179,8 +179,15 @@ void Load(std::string scene) {
 }
 
 // By which entrance somebody comes to friends who are there already. The miasma streams only know their two ends: with any
-// other number we would begin below the ground, in the miasma.
-int JoinEntrance(const std::string& scene) { return scene.rfind("stream_", 0) == 0 ? 0 : 9; }
+// other number we would begin below the ground, in the miasma. The Jegon River has two banks with nothing but the ferry
+// between them: we come to the one where the caravan stands on our map (13 east, 40 west).
+int JoinEntrance(const std::string& scene) {
+    if (scene == "port_0" || scene == "port_2") {
+        const uint32_t node = ReadScript(61);
+        return node == 13 ? 0 : node == 40 ? 1 : 9;
+    }
+    return scene.rfind("stream_", 0) == 0 ? 0 : 9;
+}
 
 void Travel(const std::string& scene) {
     ::Memory::Write32(ScriptVariable(59), JoinEntrance(scene));
