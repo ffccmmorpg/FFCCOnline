@@ -94,7 +94,8 @@ constexpr int kDesertBit = 2;
 int64_t StageForFriends(const std::string& scene, int i, int v) { return i == 5 && scene.rfind("desert_", 0) == 0 ? int64_t(int32_t(uint32_t(v) << (2 - kDesertBit))) : v; }
 int StageFromFriends(const std::string& scene, int i, int v) { return i == 5 && scene.rfind("desert_", 0) == 0 ? int(uint32_t(v) >> (2 - kDesertBit)) : v; }
 constexpr Bits kSwitchBits[] = {
-    {"water_0", 4, 0, 6, 29000}, {"gob_0", 4, 0, 9, 24000}, {"gob_1", 5, 0, 13, 24100}, {"city_2", 6, 6, 2, 30200},
+    {"city_0", 0, 8, 2, 30000},                                  // one switch, two bits
+    {"water_0", 4, 0, 6, 29000}, {"gob_0", 4, 0, 9, 24000}, {"gob_1", 5, 0, 13, 24100},
     {"desert_1", 5, kDesertBit, 12, 14100}, {"meteo_0", 6, 0, 11, 31000}, {"ruin_0", 5, 0, 1, 2500},
     {"ruin_1", 5, 1, 1, 2510}, {"meteo_1", 5, 0, 10, 31100},
 };
@@ -117,6 +118,7 @@ std::map<Key, std::set<int>> g_said;
 std::map<std::string, Friend> g_friends;
 std::map<uint32_t, int> g_fired;                                 // the last seen variable 5
 std::map<Key, Ride> g_rides;
+std::map<int, int> g_struck, g_deaf;                             // desert_0's three stones: struck as last seen, and until when a friend's blow keeps them deaf
 std::vector<int> g_was;                                          // desert_0's variables as last seen
 int g_saidAt = -1000, g_stageAt = -1000, g_alive = 0, g_sign = -1, g_signSaid = -1, g_dice = 0, g_mio = 0, g_mioUntil = 0;
 std::string g_diceScene;
@@ -270,11 +272,46 @@ void LevelCart(const Friend& host) {
     SetCart(cart, host);
 }
 
+// The city's seals want a spell first and then a blow; the walls open only with the seals' own scripts. False: none of them is left.
+bool CitySeals(int bits) {
+    bool any = false;
+    Things([&](uint32_t o, int r, const Key& key) {
+        const int i = key.second - 30100;
+        if (kRules[r].way != Way::Switch || i < 0 || i > 5 || !(bits & 1 << i) || (Stage(6) & 1 << i)) return;
+        any = true;
+        if (Get(o, 5) != 0) return;
+        const int next = Get(o, 2) & 1 ? Get(o, 23) & 112 : key.second;
+        if (next == 0) return;
+        Note("catches up, seal " + std::to_string(key.second) + " (" + std::to_string(next) + ")");
+        Put(o, 5, next); g_fired[o] = next;
+    });
+    return any;
+}
+// The seals beside the city's boss close again after a while, so only a lasting difference to the host's counts.
+void BossSeals(const Friend& host) {
+    static std::array<int, 2> since{};
+    static int last = 0;
+    if (g_now - std::exchange(last, g_now) > 50) since = {g_now, g_now};                  // another visit
+    Things([&](uint32_t o, int r, const Key& key) {
+        const int i = key.second - 30200;
+        if (kRules[r].way != Way::Switch || i < 0 || i > 1) return;
+        const int bit = 64 << i;
+        const bool there = (host.stage[6] & bit) != 0, here = (Stage(6) & bit) != 0;
+        if (there == here || (there && Get(o, 5) != 0)) { since[size_t(i)] = g_now; return; }
+        if (g_now - since[size_t(i)] < 6 * kGameRate) return;
+        since[size_t(i)] = g_now;
+        Note("catches up, seal " + std::to_string(key.second) + (there ? " broken" : " whole"));
+        if (there) { Put(o, 5, 2048); g_fired[o] = 2048; } else SetStage(6, Stage(6) & ~bit);
+    });
+}
+
 // The lasting state of everybody who was here before us, again and again until this level has caught up.
 void CatchUp(CpuContext* ctx, const Friend& f) {
     for (const Latch& l : kLatches)
         if (!In(g_scene, l.scene)) {                  // a room we are not in: it opens that way when we get there
             if (SameStage(g_scene, l.scene) && (f.stage[l.index] & l.when) == l.when) SetStage(l.index, Stage(l.index) | l.when | l.set);
+        } else if (g_scene == "city_1" && l.index == 6 && (f.stage[6] & l.when) == l.when && CitySeals(l.when)) {
+            continue;
         } else if ( (f.stage[l.index] & l.when) == l.when && (Stage(l.index) & l.when) != l.when) { Note("catches up, " + std::to_string(l.index) + ": " + std::to_string(l.when)); SetStage(l.index, Stage(l.index) | l.set); }
     if (g_scene == "desert_0" && f.extra > int16_t(Mem::Read16(kRiddle))) Mem::Write16(kRiddle, uint16_t(std::min(f.extra, 9)));
     if (g_scene.rfind("gigas_", 0) == 0) Things([&](uint32_t o, int r, const Key& key) {
@@ -404,7 +441,7 @@ void LevelForget() { for (int i = 0; i < 8; ++i) LevelCode::SetStage(i, 0); }
 
 void LevelGone() {
     using namespace LevelCode;
-    g_scene.clear(); g_classes.clear(); g_on.clear(); g_said.clear(); g_friends.clear(); g_fired.clear(); g_rides.clear(); g_was.clear();
+    g_scene.clear(); g_classes.clear(); g_on.clear(); g_said.clear(); g_friends.clear(); g_fired.clear(); g_rides.clear(); g_was.clear(); g_struck.clear(); g_deaf.clear();
     g_saidAt = g_stageAt = -1000; g_company = 0; g_shared = false;
     g_sign = g_signSaid = -1; g_mio = 0; g_wasStory = true; g_diceScene.clear();
 }
@@ -412,7 +449,7 @@ void LevelGone() {
 void LevelHear(CpuContext* ctx, const Told& told) {
     using namespace LevelCode;
     const Json& m = (*told.what)["lv"];
-    if (!g_shared || LevelEnding() || (m["n"].Int() == 0 && m["t"].Items().empty() && m["r"].Items().empty() && m["v"].Items().empty() && m["s"].Items().empty() && m["g"].Int() == 0 && m["q"].Items().empty())) return;
+    if (!g_shared || LevelEnding() || (m["n"].Int() == 0 && m["t"].Items().empty() && m["r"].Items().empty() && m["v"].Items().empty() && m["k"].Items().empty() && m["s"].Items().empty() && m["g"].Int() == 0 && m["q"].Items().empty())) return;
     Friend& f = g_friends[told.from];
     if (m["n"].Int() > 0) {
         f.on.clear(); f.heard = g_now; f.alive = int(std::clamp<int64_t>(m["n"].Int() - 1, 0, 4));
@@ -421,6 +458,7 @@ void LevelHear(CpuContext* ctx, const Told& told) {
     if (const std::vector<Json>& s = m["s"].Items(); s.size() >= 8) { f.told = true; for (int i = 0; i < 8; ++i) f.stage[i] = StageFromFriends(g_scene, i, int(s[size_t(i)].Int())); if (s.size() > 8) f.extra = int(s[8].Int()); }
     if (m["g"].Int() > 0) g_sign = int(m["g"].Int() - 1) & 3;
     if (!InStory()) Ask(m["q"].Items());
+    for (const Json& stone : m["k"].Items()) if (g_deaf.size() < 8) g_deaf[int(stone.Int())] = g_now + 3 * kGameRate;
     for (const Json& row : m["v"].Items())
         if (const std::vector<Json>& v = row.Items(); g_scene == "desert_0" && v.size() >= 3)
             if (const int i = int(v[0].Int()); (i == 2 || i == 4) && Stage(i) == int(v[1].Int())) { SetStage(i, int(v[2].Int())); g_was = {Stage(2), Stage(4)}; }
@@ -457,7 +495,7 @@ void LevelFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
         const int now = Get(o, 5);
         const auto [it, fresh] = g_fired.try_emplace(o, now);
         if (const int before = std::exchange(it->second, now); fresh || before == now || now == 0) return;
-        if ((way == Way::Cart && now != 1000) || (way == Way::Goblin && now != 1001) || (way == Way::Riddle && (now < 201 || now > 206))) return;
+        if ((way == Way::Cart && now != 1000) || (way == Way::Goblin && now != 1001) || (way == Way::Riddle && (now < 201 || now > 207))) return;
         if (way == Way::Mio && (g_wasStory || std::find(std::begin(kMioScenes), std::end(kMioScenes), now) == std::end(kMioScenes))) return;
         Json row = List({key.first, key.second, now});
         if (way == Way::Cart) for (const float f : {GetF(o + kAt) * 100, GetF(o + kAt + 8) * 100, GetF(o + kTurnAt) * 1000, GetF(ScriptVar(o, 14)) * 100}) row.Add(int64_t(std::lround(f)));
@@ -469,6 +507,16 @@ void LevelFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     if (!started.Items().empty()) { out.Set("r", std::move(started)); any = true; }
 
     if (g_scene == "desert_0") {
+        // They have to be struck in the right order, and one blow must not count twice: that is why a stone is deaf for a while
+        // after it. A friend's spell is seen here, too, and strikes our stone when the friend's own has long been counted.
+        Json stones = Json::List();
+        Things([&](uint32_t o, int r, const Key& key) {
+            if (kRules[r].way != Way::Switch || key.second < 14010 || key.second > 14012) return;
+            if (const auto d = g_deaf.find(key.second); d != g_deaf.end() && g_now < d->second) { Put(o, 26, 1); g_struck[key.second] = 1; return; }
+            const int now = Get(o, 26);
+            if (std::exchange(g_struck[key.second], now) == 0 && now != 0) stones.Add(int64_t(key.second));
+        });
+        if (!stones.Items().empty()) { out.Set("k", std::move(stones)); any = true; }
         if (g_was.size() != 2) g_was = {Stage(2), Stage(4)};
         Json changed = Json::List();
         for (const int i : {2, 4}) if (int& was = g_was[size_t(i / 2 - 1)]; was != Stage(i)) { changed.Add(List({i, was, Stage(i)})); was = Stage(i); }
@@ -525,7 +573,7 @@ void LevelFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     if (any) Tell(Json().Set("a", area).Set("lv", std::move(out)));
 
     std::erase_if(g_friends, [&](const auto& f) { return std::none_of(around.others.begin(), around.others.end(), [&](const Traveller& t) { return t.id == f.first; }); });
-    if (g_now % 25 == 0) for (const auto& [id, f] : g_friends) if (f.told) { CatchUp(ctx, f); if (id == around.host && g_scene == "cave_0") LevelLifts(ctx, f); if (id == around.host && g_scene == "mine_0") LevelCart(f); }
+    if (g_now % 25 == 0) for (const auto& [id, f] : g_friends) if (f.told) { CatchUp(ctx, f); if (id == around.host && g_scene == "cave_0") LevelLifts(ctx, f); if (id == around.host && g_scene == "mine_0") LevelCart(f); if (id == around.host && g_scene == "city_2") BossSeals(f); }
 
     // Our friends stand on things too.
     Things([&](uint32_t o, int r, const Key& key) {
