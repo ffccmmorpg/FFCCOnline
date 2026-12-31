@@ -24,6 +24,9 @@ class Tape:
         self.s = dict(self.s, frame=self.s["frame"] + 1)
         return self.s
 
+    def ground(self):
+        return 0, None
+
     def __getattr__(self, name):
         if name.startswith("_"):
             raise AttributeError(name)

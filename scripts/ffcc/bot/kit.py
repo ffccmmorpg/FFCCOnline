@@ -12,7 +12,21 @@ FOOD = range(381, 393)
 
 class Kit:
     def __init__(self, player):
-        self.p, self.next, self.failed = player, 0, set()
+        self.p, self.next, self.soon, self.failed = player, 0, 0, set()
+
+    def settled(self, want, lies):
+        """The same stones with as few moves as can be: what lies in a command already stays there, the rest goes where there is room.
+        Not where the order counts, because two of them lie together or would."""
+        if self.together(want) or len(want) > len(lies):
+            return want
+        out = [l if l in want and lies.index(l) == i else 0 for i, l in enumerate(lies)]
+        rest = [w for w in want if w not in out]
+        for i, l in sorted(enumerate(out), key=lambda p: bool(lies[p[0]])):      # the empty ones first
+            if not l and rest:
+                out[i] = rest.pop(0)
+        while out and not out[-1]:
+            out.pop()
+        return want if 0 in out or self.together(out) else out
 
     def wants(self, s):
         """The stones for the free commands, in order; [] when it is good as it is."""
@@ -44,16 +58,23 @@ class Kit:
     def turn(self, s):
         """Time and need to open the menu? Then the hands for it, or None."""
         me, now = self.p.me, s["frame"]
-        if now < self.next or "refs" not in me or me["carries"] or self.p.foes(130):
+        friends = self.p.friends()
+        both = any(f["menu"] for f in friends) and now >= self.soon      # a friend stands in the menu anyway: the moment for mine, too
+        if now < self.next and not both or "refs" not in me or me["carries"] or self.p.foes(130):
             return None
-        self.next = now + 200
+        self.next, self.soon = now + 200, now + 200
         want = self.wants(s)
         lies = self.lies()
+        want = self.settled(want, lies)
         if sorted(want) == sorted(i for i in lies if i) and not self.together(want) and not self.together(lies):
             return None                                      # only in another order
         if not want or lies[:len(want)] == want or tuple(want) in self.failed:
             return None
-        self.next = now + 1500
+        missing = [i for i in want if i and i not in lies]
+        if friends and not both and self.p.ordered and missing and all(i in FOOD for i in missing):
+            return None                                      # nobody lets the others stand for something to eat
+        self.p.ordered = True
+        self.next, self.soon = now + 1500, now + 700
         self.p.log("commands", have=lies, want=want)
         self.p.begin("commands", self.order(want))
         return 0
@@ -68,7 +89,7 @@ class Kit:
     def press(self, button):
         yield button
         yield button
-        for _ in range(6):
+        for _ in range(4):
             yield 0
 
     def order(self, want):

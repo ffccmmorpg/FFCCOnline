@@ -18,6 +18,9 @@ class Land:
         self.key, self.turn, self.whole, self.cells, self.bad, self.serial = None, 0, False, {}, {}, -1
         self.stops, self.walls, self.known = [], 0, []
         self.look_at = 0                                     # the frame in which the ground is to be looked at again
+        self.doored = None                                   # the picture in which the exits have been opened
+        self.asked = 0                                       # how many ways have been worked out, for the log
+        self.ahead = {}                                      # the steps from each square, once they have been asked for
         self.nowhere, self.adds = 0, False                   # since when I stand where no ground is known; a part is being added
 
     def _file(self):
@@ -40,7 +43,7 @@ class Land:
         cells = {}
         for x, z, y, ways in rows:
             cells.setdefault((x, z), []).append((y, ways))
-        self.cells = cells
+        self.cells, self.ahead = cells, {}
         self.edge = {c: sum((c[0] + u, c[1] + v) not in cells for u, v in WAYS) for c in cells}
 
     def settled(self, place, now, stage):
@@ -71,7 +74,7 @@ class Land:
             if before and before[0] == place:
                 self.look_at = s["frame"] + 150        # when the gate has swung open; the old picture is kept until then
             else:
-                self.cells = {}
+                self.cells, self.ahead = {}, {}
             self.fresh = self.serial
         if self.whole and not self.adds and s["frame"] % 10 == 0 and s.get("me"):      # a mushroom, a lift, a fall: this part cannot be walked to from there
             me = s["me"][0]["at"]
@@ -118,6 +121,18 @@ class Land:
             os.replace(tmp, f)
             self._learned()
 
+    def doors(self, exits):
+        """The edge of the place from which one leaves a level is a wall in the picture of the ground when several play, and yet
+        whoever may leave walks into it. Only in here, not in what is kept on disk."""
+        if self.doored is self.cells or not self.cells:
+            return
+        for e in [e for e in exits if e.get("at")]:
+            x, z = round(e["at"][0] / SIDE), round(e["at"][-1] / SIDE)
+            for c in [(x + i, z + j) for i in range(-5, 6) for j in range(-5, 6) if i * i + j * j <= 25]:
+                if c in self.cells:
+                    self.cells[c] = [(y, ways and ways | 0xFF) for y, ways in self.cells[c]]
+        self.doored, self.ahead = self.cells, {}
+
     def doubt(self):
         """No way on, or no ground where I stand: look again from here and add what is new."""
         if self.whole and not self.adds:
@@ -144,13 +159,35 @@ class Land:
                         best = (d, (x + dx, z + dz, i))
         return best and best[1]
 
+    def _steps(self, n):
+        """Where one gets from this square, and what each step costs."""
+        y, ways = self.cells[n[:2]][n[2]]
+        out = []
+        for w, (dx, dz) in enumerate(WAYS):
+            m = (n[0] + dx, n[1] + dz)
+            floors = self.cells.get(m)
+            if not ways >> w & 1 or not floors:
+                continue
+            i = 0 if len(floors) == 1 else min(range(len(floors)), key=lambda i: abs(floors[i][0] - y))
+            if abs(floors[i][0] - y) <= 16:
+                out.append((m + (i,), (ROOT2 if dx and dz else 1) * (1 + 0.2 * self.edge[m]) + (9 if ways >> w & 0x100 else 0)))
+        return out
+
     def path(self, a, b, shun=()):
         """Points from a to b; without b the distance to everywhere. shun: [(place, radius, cost)]"""
+        self.asked += 1
         start, end = self.near(a), self.near(b) if b else None
         if not start or (b and not end):
             return None
         heap, cost, back = [(0, 0, start)], {start: 0}, {}
-        done = set()
+        done, ahead, bad = set(), self.ahead, self.bad
+        dear = {}                                            # what the shunned places cost, square by square
+        for q, r, extra in shun:
+            n, qx, qz = int(r / SIDE) + 1, round(q[0] / SIDE), round(q[-1] / SIDE)
+            for x in range(qx - n, qx + n + 1):
+                for z in range(qz - n, qz + n + 1):
+                    if math.hypot(x * SIDE - q[0], z * SIDE - q[-1]) < r:
+                        dear[x, z] = dear.get((x, z), 0) + extra
         while heap:
             _, c, n = heapq.heappop(heap)
             if n in done:
@@ -158,20 +195,15 @@ class Land:
             done.add(n)
             if n == end:
                 break
-            y, ways = self.cells[n[:2]][n[2]]
-            for w, (dx, dz) in enumerate(WAYS):
-                m = (n[0] + dx, n[1] + dz)
-                floors = self.cells.get(m)
-                if not ways >> w & 1 or not floors:
+            steps = ahead.get(n)
+            if steps is None:
+                steps = ahead[n] = self._steps(n)
+            for m, step in steps:
+                if m in done:
                     continue
-                i = 0 if len(floors) == 1 else min(range(len(floors)), key=lambda i: abs(floors[i][0] - y))
-                if abs(floors[i][0] - y) > 16:
-                    continue
-                k = c + (ROOT2 if dx and dz else 1) * (1 + 0.2 * self.edge[m]) + self.bad.get(m, 0) + (9 if ways >> w & 0x100 else 0)
-                for q, r, extra in shun:
-                    if math.hypot(m[0] * SIDE - q[0], m[1] * SIDE - q[-1]) < r:
-                        k += extra
-                m += (i,)
+                k = c + step
+                if bad or dear:
+                    k += bad.get(m[:2], 0) + dear.get(m[:2], 0)
                 if k < cost.get(m, 1e9):
                     cost[m] = k
                     back[m] = n
@@ -248,6 +280,7 @@ class Land:
                 if off:
                     self.cells[c] = [(y, ways & ~off) for y, ways in self.cells[c]]
         self.walls += 1
+        self.ahead = {}
 
     def forget(self):
         """The walls that were only guessed: gone, the picture is read again."""
