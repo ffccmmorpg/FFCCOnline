@@ -32,7 +32,7 @@ bool FigureOnScreen(float x, float y, float z, float& sx, float& sy, float& dept
 void PeopleGone(CpuContext* ctx, bool prizesStay = false);                       // the scene is about to be thrown away
 bool OnMap();                                           // the world map is there, and play goes on
 std::string SceneName();                                // the running script, e.g. "village_0"
-bool FriendStanding(const std::string& scene);           // somebody of the caravan is here and on their feet
+bool FriendStanding(const std::string& scene);           // somebody of the caravan is here and on their feet, or loading; every frame
 void ShowNotice(const std::string& text, int seconds);  // in online_hooks.cpp
 bool FriendHand(const std::string& id, int slot, float (&at)[3]);     // where a friend holds things; false: not seen here
 bool IsTown(const std::string& scene);

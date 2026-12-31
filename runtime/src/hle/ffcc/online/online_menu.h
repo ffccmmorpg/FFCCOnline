@@ -20,6 +20,7 @@ enum Button : uint16_t {
 };
 
 void OpenMenu();
+void CloseMenu();                       // the journey is over: the next one starts at the first page
 void OpenByLink(const JoinLink& link);     // straight to that caravan; asks first when this player is in another one's camp
 bool MenuOpen();
 void MenuInput(uint16_t pressed);          // once per game frame, repeats included

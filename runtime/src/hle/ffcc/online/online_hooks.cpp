@@ -65,6 +65,7 @@ constexpr uint32_t kCharItems = 0x3C, kCharItemsSize = 0x80;
 
 int g_frame = 0, g_modeSeen = -1000, g_modeSince = 0;
 bool g_swallow = false;          // after the menu closes, until every button is let go
+int g_friendStood = -1000;       // the last frame in which a friend was on their feet beside us
 int g_press = 0;                 // frames until the held-back A press goes to the game
 bool g_leaving = false;          // the mode screen is fading out after a choice
 bool g_travelling = false, g_loaded = false;
@@ -166,6 +167,7 @@ void EndJourney() {
     TalkJoin(false);
     MapAway("title");
     Disconnect();
+    CloseMenu();                                                 // it still stands in the camp, and would take this for a lost connection
     RT_LOG(RT_TAG_OS) << "online: journey ended" << std::endl;
 }
 
@@ -380,6 +382,7 @@ void PadFrame() {
     if (MakeLocal()) return;
     GoTo();
     FollowFriends();
+    if (g_travelling && g_loaded && FriendStanding(SceneName())) g_friendStood = g_frame;
     if (g_loaded) {
         uint32_t world = 0;
         if (::Memory::TryRead32(kWorldState, world) && world >= 0x80000000u && ::Memory::Read32(kMenuPcs + 0x740) == 1 &&
@@ -558,7 +561,7 @@ void SceneChange(CpuContext* ctx, uint32_t name) {
     if (g_travelling && g_loaded && next != "world" && SceneName() == "ffcc_2") {
         if (const std::string to = ContinueWith(next); to != next) { next = to; PutString(name, next, 16); }
     }
-    if (g_travelling && g_loaded) MapLeaving(next);
+    if (g_travelling && g_loaded) if (const std::string to = MapLeaving(next); to != next) { next = to; PutString(name, next, 16); }
     SoundLeaving(ctx);
     if (next == "ffcc_5" && (std::exchange(g_skipped, false) || (g_travelling && !g_loaded))) FfccSoundFiles::LeaveOpening(ctx);
     if (!g_travelling || g_loaded || next != "ffcc_5") return;
@@ -948,8 +951,7 @@ extern "C" void online_gameover_8011C9C8(CpuContext* ctx) {
     func_8011C9C8(ctx);
     if (!FfccOnlineTravelling() || ::Memory::Read8(kGameWork + 0x13D2) == 0) return;
     // It is over when everyone is down. Nor for somebody who fell and is taken along by friends who have already gone ahead.
-    static int stood = -1000;
-    if (FriendStanding(SceneName())) stood = g_frame;
+    const int stood = g_friendStood;
     if (stood == g_frame || (g_frame >= stood && g_frame - stood < 50) || MapGoing() || ShareFade() > 0) ::Memory::Write8(kGameWork + 0x13D2, 0);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8011C9C8, online_gameover_8011C9C8, "online_gameover_8011C9C8");

@@ -265,7 +265,9 @@ def main():
     p.add_argument("--smooth", action="store_true", help="High Framerates on")
     p.add_argument("--textures", action="store_true")
     p.add_argument("--fail-fast", action="store_true")
-    p.add_argument("--exe", type=pathlib.Path, default=games.REPO / "build-ffcc" / "FFCCOnline.exe")
+    p.add_argument("--exe", type=pathlib.Path, nargs="+", default=[games.REPO / "build-ffcc" / "FFCCOnline.exe"],
+                   help="several: one for each PC, e.g. of another region; the last one is for all the rest")
+    p.add_argument("--disc", nargs="+", help="the unpacked disc for every --exe, where it is not the one of the settings")
     p.add_argument("--replace", action="store_true", help="throw an older run of this name away")
     p.add_argument("--own-ground", action="store_true", help="know nothing of what other runs have seen of the ground and its walls: to repeat a finding exactly")
     p.add_argument("--stop", action="store_true", help="end this run, which was started elsewhere")
@@ -320,7 +322,7 @@ def main():
     wait_for_room(o.pcs, run)
     o.port = o.port or games.free_port()
     if o.exe == p.get_default("exe"):
-        o.exe = own_exe(o.exe)
+        o.exe = [own_exe(o.exe[0])]
     kinds = (o.kinds.split(",") * 4)[:4]
     if way == "carrier" and o.pcs == 1:
         raise SystemExit("somebody else has to fight and fetch the keys: --moogle carrier needs --pcs 2 or more")

@@ -97,12 +97,16 @@ which tells the launcher how to use it. Opened directly, it is the setup with it
 - `FFCCOnline.exe /prepare [/iso=<image>] [/obb=<file>] [/nolinks]` builds the game into `app` in the launcher's data folder (`RECOMPLAUNCHER_DATA`,
   or else `recompdata` beside the program). The launcher runs it after every new release. `built.txt` there says what the game
   was made from; when that is still the same, it ends at once. The unpacked disc and the pictures of the `.obb` stay, so both files are needed only once.
+  With an `.obb` that cannot be right it stops at once with `wrong-input remaster`, and the launcher asks for another.
 - `FFCCOnline.exe /play [/obb=<file>]` starts that game and ends with it. If an `.obb` is given but its pictures are not kept yet, it
   makes them and the textures first. One that failed is not tried again until another is chosen.
 - With the launcher (`RECOMPLAUNCHER=1`) the game does not look for updates, and it registers the `ffcconline://` links each time
   it starts, as `/prepare` does when it has built it. They open the game that was built or played last, should there be several.
 
 `python installer/make_zip.py <setup> <folder>` makes the zip.
+
+[Quiver](https://github.com/QuiverLauncher/quiver-launcher) reads the same file. It offers an input that is `optional`,
+like the `.obb`, only when the game's entry in its catalog lists it (`portInput`: `remaster`), so not for a folder added by hand.
 
 Building the setup (no disc needed; the .NET 8 SDK, and Python with numpy):
 
