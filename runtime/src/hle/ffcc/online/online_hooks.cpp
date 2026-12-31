@@ -566,6 +566,36 @@ void SceneChange(CpuContext* ctx, uint32_t name) {
     RT_LOG(RT_TAG_OS) << "online: the opening is over" << std::endl;
 }
 
+bool KeepCharacters(const std::vector<uint8_t>& data) {
+    Journey& j = CurrentJourney();
+    j.who.data.assign(data.begin() + kSaveChars, data.begin() + kSaveChars + kCharsSize);
+    j.who.data.insert(j.who.data.end(), data.begin() + kSaveParty, data.begin() + kSaveParty + 16);
+    std::erase_if(j.who.mates, [&](const Character& m) { return InRecord(j.who.data, m.slot); });
+    return SaveCharacter(j.who);
+}
+
+// The host has saved. Our characters have to fit the caravan's progress when it goes on from there, so they are kept as well.
+void KeepWithHost(CpuContext* ctx) {
+    static int heard = 0;
+    const int now = Look().heard;
+    if (now <= heard) { heard = now; return; }
+    if (!g_travelling || !g_loaded || g_newcomers) { heard = now; return; }
+    if (::Memory::Read32(kCardMan + 0x14)) return;               // the game is saving itself: afterwards
+    heard = now;
+    const CpuContext saved = *ctx;
+    ctx->gpr[1] -= 0x400;
+    GameCall(ctx, 0x800C4738, kCardMan);                         // CreateMcBuff
+    if (const uint32_t save = ::Memory::Read32(kCardMan + 0x14)) {
+        ctx->gpr[3] = kCardMan; func_800C369C(ctx);              // MakeSaveData
+        GameCall(ctx, 0x800C1F20, kCardMan);                     // DecodeData
+        const bool kept = KeepCharacters(ReadGuest(save, kSaveSize));
+        GameCall(ctx, 0x800C46F8, kCardMan);                     // DestroyMcBuff
+        Notice(kept ? "The host has saved. Your character is saved, too." : "Your character could not be saved to this PC!", kept ? 5 : 8);
+        RT_LOG(RT_TAG_OS) << "online: the host has saved, our characters " << (kept ? "are kept" : "could not be kept") << std::endl;
+    }
+    *ctx = saved;
+}
+
 // The save just made for the memory card, split: the world to the caravan's copy, the characters to this PC.
 void KeepProgress(CpuContext* ctx) {
     Journey& j = CurrentJourney();
@@ -573,10 +603,7 @@ void KeepProgress(CpuContext* ctx) {
     GameCall(ctx, 0x800C1F20, kCardMan);                         // DecodeData
     std::vector<uint8_t> data = ReadGuest(save, kSaveSize);
     GameCall(ctx, 0x800C1FF0, kCardMan);                         // EncodeData: exactly undoes it
-    j.who.data.assign(data.begin() + kSaveChars, data.begin() + kSaveChars + kCharsSize);
-    j.who.data.insert(j.who.data.end(), data.begin() + kSaveParty, data.begin() + kSaveParty + 16);
-    std::erase_if(j.who.mates, [&](const Character& m) { return InRecord(j.who.data, m.slot); });
-    const bool kept = SaveCharacter(j.who);
+    const bool kept = KeepCharacters(data);
     std::memset(data.data() + kSaveChars, 0, kCharsSize);
     std::memset(data.data() + kSaveParty, 0xFF, 16);
     for (uint32_t i = 0; i < 8; ++i) std::memset(data.data() + kSaveChars + i * kCharSize + kCharItems, 0xFF, kCharItemsSize);
@@ -743,6 +770,7 @@ extern "C" void online_pad_80020494(CpuContext* ctx) {
     FfccMenus::Frame(ctx, menus, alone);
     if (FfccMenus::Paused() && g_travelling && g_loaded) PeopleWaiting();
     PadFrame();
+    KeepWithHost(ctx);
     LeaveOpening(ctx);
     if (SkipPress() && Opening()) g_skipWanted = true;
 }

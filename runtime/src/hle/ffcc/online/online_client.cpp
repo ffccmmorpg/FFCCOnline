@@ -447,7 +447,7 @@ struct Session {
         if (m["ev"].Text() == "progress") {
             if (caravanId.empty() || m["copy"]["id"].Text() != caravanId || !GoodCopy(m["copy"])) return;
             theirs = m["copy"];
-            if (out) { Hold(theirs); if (!KeepHeld()) Trouble("The caravan's new progress could not be saved to this PC!"); }      // everybody who travels has the newest version
+            if (out) { Hold(theirs); if (!KeepHeld()) Trouble("The caravan's new progress could not be saved to this PC!"); std::lock_guard g(lock); ++view.heard; }      // everybody who travels has the newest version
             return;
         }
         if (m["ev"].Text() == "members") NewOptions(ReadCaravan(m["caravan"]));

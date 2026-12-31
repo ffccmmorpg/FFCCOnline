@@ -81,6 +81,7 @@ struct View {
     std::map<std::string, int> levels;      // where friends are, and for how many that level was filled with monsters
     int unsent = 0;                 // progress waiting for the connection
     int stored = 0;                 // how often the server has taken progress in
+    int heard = 0;                  // how often a friend's has come in
     std::string trouble;            // why progress was refused
     std::string leader;             // somebody else keeps the world's progress; empty: this player does
     int silentMs = 0;               // connected, but nothing has come from the server for this long
