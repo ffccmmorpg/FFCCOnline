@@ -236,7 +236,8 @@ void LevelLifts(CpuContext* ctx, const Friend& host) {
     Things([&](uint32_t o, int r, const Key& key) {
         if (kRules[r].way != Way::Ride || kRules[r].var != 18 || key.second < 1 || key.second > 7) return;
         Ride& ride = g_rides[key];
-        if (ride.going || g_now < ride.goUntil || (Stage(key.second) != 0) == (host.stage[key.second] != 0)) { ride.apart = 0; ride.known = true; return; }
+        const bool same = (Stage(key.second) != 0) == (host.stage[key.second] != 0);
+        if (ride.going || g_now < ride.goUntil || same) { ride.apart = 0; ride.known |= same; return; }
         if (ride.apart == 0) ride.apart = g_now;
         if (ride.known && g_now - ride.apart < 125) return;      // no longer the ride itself; who has just come is set there at once
         ride.known = true;
@@ -554,7 +555,7 @@ void LevelFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     for (int i = 0; i < 4; ++i) if (const uint32_t p = Player(i); p && !Moogle(i) && Stands(p)) ++alive;
     std::map<Key, std::set<int>> on;
     for (const auto& [key, who] : g_on) {
-        if (kRules[key.first].var == 18) if (const auto ride = g_rides.find(key); ride == g_rides.end() || !ride->second.known) continue;       // the friends' lift waits for us
+        if (kRules[key.first].way == Way::Ride && kRules[key.first].var == 18) if (const auto ride = g_rides.find(key); ride == g_rides.end() || !ride->second.known) continue;       // the friends' lift waits for us
         for (const auto& [i, when] : who) if (g_now - when < 4) on[key].insert(i);
     }
     if (on != g_said || alive != g_alive || (!on.empty() && g_now - g_saidAt > 12) || g_now - g_saidAt > 250) {

@@ -14,6 +14,7 @@ void ShareFrame(CpuContext* ctx, const Scene& around, const std::string& area);
 void ShareTest(CpuContext* ctx);                        // for tests: WIICOMPILED_ONLINE_DO=<file> with orders
 void ShareAlone(CpuContext* ctx);                                      // nobody of the caravan is here any more
 void ShareGone();                                       // the scene is thrown away
+void ShareForget();                                     // a level begins anew, with all its loot
 void ShareState(uint32_t object, int state);            // CGPrgObj::changeStat, before it happens
 void ShareKeyOf(CpuContext* ctx, uint32_t monster);      // a monster killed before we came: leave the key it held
 uint32_t ScriptGlobal(int n);                            // addresses of the scripts' own variables

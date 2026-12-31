@@ -235,6 +235,11 @@ static class Installed {
     }
     public static bool In(string folder) { return Game(folder) != null; }
 
+    /// Also without its program, which a setup unpacked there may have replaced.
+    public static bool Was(string folder) {
+        try { return In(folder) || Directory.Exists(Path.Combine(folder, "UserData")) && HasDisc(folder); } catch (Exception) { return false; }
+    }
+
     public static void Remember(string folder) {
         try { using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Key)) k.SetValue("Folder", folder); } catch (Exception) { }
     }
@@ -252,12 +257,12 @@ static class Installed {
 
     /// Where the last setup put the game, or null. Older setups left only their shortcut behind.
     public static string Find() {
-        try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Key)) { string f = k == null ? null : k.GetValue("Folder") as string; if (f != null && In(f)) return f; } } catch (Exception) { }
+        try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Key)) { string f = k == null ? null : k.GetValue("Folder") as string; if (f != null && Was(f)) return f; } } catch (Exception) { }
         try {
             string target = Target();
             if (target == null || Array.FindIndex(Names, n => n.Equals(Path.GetFileName(target), StringComparison.OrdinalIgnoreCase)) < 0) return null;
             string folder = Path.GetDirectoryName(target);
-            if (In(folder)) return folder;
+            if (Was(folder)) return folder;
         } catch (Exception) { }
         return null;
     }
@@ -384,7 +389,7 @@ class Window : Form {
         Button b = new Button(); b.Text = "Browse..."; b.SetBounds(524, y + 22, 90, 29); b.UseVisualStyleBackColor = true; b.ForeColor = Color.Black; ask.Controls.Add(b);
         b.Click += delegate {
             if (kinds != null) using (OpenFileDialog d = new OpenFileDialog()) { d.Filter = kinds; if (d.ShowDialog(this) == DialogResult.OK) t.Text = d.FileName; }
-            else using (FolderBrowserDialog d = new FolderBrowserDialog()) { d.Description = folder; if (d.ShowDialog(this) == DialogResult.OK) t.Text = Installed.In(d.SelectedPath) ? d.SelectedPath : Path.Combine(d.SelectedPath, Program.Folder); }
+            else using (FolderBrowserDialog d = new FolderBrowserDialog()) { d.Description = folder; if (d.ShowDialog(this) == DialogResult.OK) t.Text = Installed.Was(d.SelectedPath) ? d.SelectedPath : Path.Combine(d.SelectedPath, Program.Folder); }
         };
         return t;
     }

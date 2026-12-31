@@ -1360,6 +1360,8 @@ void ShareAlone(CpuContext* ctx) {
     g_aims.clear(); g_out = Json(); g_any = false;
 }
 
+void ShareForget() { ShareCode::g_hadOwn.clear(); }
+
 void ShareGone() {
     using namespace ShareCode;
     g_friendsAt.clear(); g_hostAt.clear(); g_away = 0; g_halted = g_toOne = 0; g_fast = {}; g_flight.steps.clear(); g_flight.on = false;

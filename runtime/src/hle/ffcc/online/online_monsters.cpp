@@ -310,6 +310,7 @@ void ForgetLevel() {
     using namespace MonsterCode;
     for (uint32_t i = 0; i < 9 * 8; i += 4) Mem::Write32(kSpawnBits + i, 0);
     LevelForget();
+    ShareForget();
     g_endAt = g_now;
 }
 
