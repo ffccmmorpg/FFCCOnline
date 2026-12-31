@@ -17,6 +17,7 @@ void LookMoves(uint32_t body, int as);       // a character handle with another 
 void LooksFit(uint32_t model);              // after a model's bones were placed: one with another look keeps its own proportions
 
 void LooksPads(CpuContext* ctx, bool map, bool options);    // after the controllers were read; map: the world map, before setting out; options: player 1's Z opens the caravan's options
+void LooksFaces();                          // the prizes' page was made: its round pictures are framed for each people
 void LooksLoot();                           // a level is done and the prizes are laid out: some levels have a crystal among them
 void LooksOpen(CpuContext* ctx, uint32_t player);
 bool LooksOpen();

@@ -376,12 +376,36 @@ bool Known(int number) {                        // their name is no secret any m
 struct Question { int text, choices, line; };    // how many answers it has, and before which of them ours goes
 constexpr Question kQuestions[] = {{5, 4, 2}, {26, 3, 2}, {27, 2, 1}, {67, 3, 1}, {68, 2, 1}, {69, 4, 2}, {70, 3, 1}};
 constexpr int kMatched = 23, kOnlyOne = 72;      // what they say to a complete set of stamps; the next page is ours
+// The marks in the texts: FF and a number, in the Japanese version only the number. There a letter's second byte can look like one.
+#if FFCC_JAPAN
+constexpr const char *kLine = "\xA0", *kEnd = "\xA1", *kList = "\xA7";
+constexpr const char* kCrystal = "\xC4"                       // "And a memory crystal for you, too, kupo! If you want to mimic, come ask me, kupo!"
+    "\x82\xBB\x82\xEA\x82\xC6\xD2\x83\x81\x83\x82\x83\x8A\x81\x5B\x83\x4E\x83\x8A\x83\x58\x83\x5E\x83\x8B\xB3\x82\xE0\xA0\x82\xA0\x82\xB0\x82\xE9\x83\x4E\x83\x7C\x81\x49\xA0"
+    "\x82\xE0\x82\xCC\x82\xDC\x82\xCB\x82\xB5\x82\xBD\x82\xA2\x82\xC6\x82\xAB\x82\xCD\xA0\x82\xB1\x82\xA6\x82\xF0\x82\xA9\x82\xAF\x82\xC4\x83\x4E\x83\x7C\x81\x49";
+#else
+constexpr const char *kLine = "\xFF\xA0", *kEnd = "\xFF\xA1", *kList = "\xFF\xA7";
 constexpr const char* kCrystal = "\xFF\xC4" "And here's a free \xFF\xD2" "memory\xFF\xB3\xFF\xA0\xFF\xD2" "crystal\xFF\xB3, kupo! If you want\xFF\xA0to mimic, come ask me!";
+#endif
+size_t Mark(const std::string& s, std::string_view mark, size_t from = 0) {
+#if FFCC_JAPAN
+    for (size_t i = from; i < s.size(); ++i) {
+        const uint8_t c = uint8_t(s[i]);
+        if ((c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xFC)) ++i;
+        else if (s[i] == mark[0]) return i;
+    }
+    return std::string::npos;
+#else
+    return s.find(mark, from);
+#endif
+}
 struct Asked { uint32_t window = 0; int line = 0, choices = 0, last = -1; bool stop = false; };
 std::array<Asked, 4> g_asked;
 constexpr uint32_t kIndex = 0x18, kState = 0xC, kText = 0x1C;
 constexpr uint32_t kAnswer = kText + 0x3CC0 - kTextShift, kChoices = kText + 0x3D14 - kChoiceShift, kChoice = kChoices + 4, kNone = kChoices + 8;
 std::string OurLine(bool stop) {                // the remaster's words
+#if FFCC_JAPAN
+    return stop ? "\x82\xE0\x82\xCC\x82\xDC\x82\xCB\x82\xF0\x82\xE2\x82\xDF\x82\xE9" : "\x82\xE0\x82\xCC\x82\xDC\x82\xCB\x82\xF0\x82\xB7\x82\xE9";
+#endif
     switch (Mem::Read8(kGameAt + 8 + 6)) {
         case 2: return stop ? "Imitieren beenden" : "Imitieren";
         case 3: return stop ? "Annulla mimik" : "Mimik";
@@ -462,6 +486,17 @@ void LooksOpen(CpuContext* ctx, uint32_t player) {
     FfccMenus::Close(player);
 }
 
+void LooksFaces() {
+    using namespace LooksCode;
+    constexpr uint32_t kPrizes = 0x8032EEA8u, kFirst = 0x1C, kSize = 0x2C, kHandle = 4, kPeople = 0x28;
+    const uint32_t page = Mem::Read32(kPrizes);
+    if (!Valid(page)) return;
+    for (uint32_t i = 0; i < std::min(Mem::Read32(page), 4u); ++i) {
+        const uint32_t row = page + kFirst + i * kSize;
+        if (const int look = LookOn(Mem::Read32(row + kHandle))) Mem::Write32(row + kPeople, uint32_t(look / 100 - 1) / 2);
+    }
+}
+
 uint32_t LooksAsk(uint32_t window, uint32_t text, int number) {
     using namespace LooksCode;
     const uint32_t index = Mem::Read32(window + kIndex);
@@ -476,18 +511,18 @@ uint32_t LooksAsk(uint32_t window, uint32_t text, int number) {
     while (s.size() < 400) if (const char c = char(Mem::Read8(text + uint32_t(s.size()))); c) s += c; else break;
     const uint32_t ours = Scratch() + 0x6000 + index * 0x200;
     if (match) {                                    // the stamps have earned them somebody
-        const size_t end = s.rfind("\xFF\xA1");
+        const size_t end = Mark(s, kEnd);
         if (s.size() >= 340 || end == std::string::npos) return text;
         PutString(ours, s.insert(end, kCrystal), 0x200);
         return ours;
     }
-    const size_t list = s.find("\xFF\xA7");
-    if (s.size() >= 400 || list == std::string::npos || list + 6 > s.size() || (s[list + 5] & 15) != q->choices - 1) return text;
-    size_t at = list + 6;
-    for (int i = 0; i < q->line; ++i) { at = s.find("\xFF\xA0", at); if (at == std::string::npos) return text; at += 2; }
+    const size_t list = Mark(s, kList), count = list + std::strlen(kList) + 3;
+    if (s.size() >= 400 || list == std::string::npos || count >= s.size() || (s[count] & 15) != q->choices - 1) return text;
+    size_t at = count + 1;
+    for (int i = 0; i < q->line; ++i) { at = Mark(s, kLine, at); if (at == std::string::npos) return text; at += std::strlen(kLine); }
     const bool stop = WornBy(work) != 0;
-    s.insert(at, OurLine(stop) + "\xFF\xA0");
-    s[list + 5] = char(s[list + 5] + 1);
+    s.insert(at, OurLine(stop) + kLine);
+    s[count] = char(s[count] + 1);
     PutString(ours, s, 0x200);
     g_asked[index] = {window, q->line, q->choices + 1, -1, stop};
     return ours;

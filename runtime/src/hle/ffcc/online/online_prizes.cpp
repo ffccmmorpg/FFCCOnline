@@ -479,6 +479,7 @@ REGISTER_NATIVE_FUNCTION_AS(0x8001440C, online_bossartifact_8001440c, "online_bo
 extern "C" void online_createbonus_8013d59c(CpuContext* ctx) {
     using namespace PrizeCode;
     func_8013D59C(ctx);
+    LooksFaces();
     LooksLoot();
     if (!g_ring) return;
     g_mine.ring = true;
