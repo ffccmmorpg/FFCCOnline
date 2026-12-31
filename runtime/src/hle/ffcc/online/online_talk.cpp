@@ -205,6 +205,24 @@ void ShareStory() {                                  // what a talk has changed 
     if (any && g_company) Tell(Json().Set("a", g_area).Set("F", std::move(rows)).Set("D", std::move(pages)));
 }
 
+// Who stands inside of a friend, as after joining him, would be pushed out, and that also through walls and over the edge of the
+// level: the game moves the pushed after it has looked for walls. So there is no pushing until the two have walked apart.
+void NoPushing(const Scene& around) {
+    constexpr uint32_t kHits = 0x1C0, kPush = 2;
+    static uint32_t inside[4] = {};
+    for (uint32_t i = 0; i < 4; ++i) {
+        const uint32_t p = Player(i);
+        float gap = 1000;
+        if (p) for (const Traveller& t : around.others) if (t.caravan == around.caravan) for (const Actor& a : t.actors)
+            if (std::fabs(a.y - GetF(p + 0x160)) < 20) gap = std::min(gap, std::hypot(a.x - GetF(p + 0x15C), a.z - GetF(p + 0x164)));
+        if (inside[i] != p) inside[i] = 0;
+        const uint32_t hits = p ? Mem::Read32(p + kHits) : 0;
+        if (p && gap < (inside[i] ? 14.0f : 5.0f)) {
+            if (hits & kPush) { inside[i] = p; Mem::Write32(p + kHits, hits & ~kPush); }
+        } else if (inside[i]) { inside[i] = 0; if (hits > 1) Mem::Write32(p + kHits, hits | kPush); }
+    }
+}
+
 // Somebody who has left the ground of the level and falls without end is put beside a friend.
 void CatchFalling(const Scene& around) {
     static float was[4] = {};
@@ -335,6 +353,7 @@ void TalkFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     ShareStory();
     StandBeside(around);
     CatchFalling(around);
+    NoPushing(around);
     if (!g_company) { g_events = Json::List(); g_any = false; return; }
     if (g_any || before != g_story || g_now - g_toldAt > 50) {
         Json state = Json::List();
