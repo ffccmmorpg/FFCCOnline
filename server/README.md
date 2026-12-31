@@ -8,8 +8,8 @@ of each. The caravans themselves are kept on the players' own PCs. It needs Pyth
 The game comes with two servers in its list, Moonbase and New York. They may be switched off at any time, so for anything you want to count on, run
 your own. Caravans and characters move along by themselves: they are on the players' PCs.
 
-Players then choose **Multiplayer > Online > Add a server** and type the machine's address (`play.example.org`, or
-`play.example.org:27440` if you changed the port). Open **TCP port 27440** in the firewall or router.
+Players then add a line with the machine's address to `servers.txt` in their game's folder (`Our server = play.example.org`, or
+`play.example.org:27440` if you changed the port) and choose it under **Multiplayer > Online**. Open **TCP port 27440** in the firewall or router.
 
 | Option | Meaning |
 | --- | --- |
