@@ -209,7 +209,7 @@ void ShareStory() {                                  // what a talk has changed 
 // level: the game moves the pushed after it has looked for walls. So there is no pushing until the two have walked apart.
 void NoPushing(const Scene& around) {
     constexpr uint32_t kHits = 0x1C0, kPush = 2;
-    static uint32_t inside[4] = {};
+    static uint32_t inside[4] = {}, left[4] = {};      // left: the setting without pushing; a script that has changed it since is right
     for (uint32_t i = 0; i < 4; ++i) {
         const uint32_t p = Player(i);
         float gap = 1000;
@@ -218,8 +218,8 @@ void NoPushing(const Scene& around) {
         if (inside[i] != p) inside[i] = 0;
         const uint32_t hits = p ? Mem::Read32(p + kHits) : 0;
         if (p && gap < (inside[i] ? 14.0f : 5.0f)) {
-            if (hits & kPush) { inside[i] = p; Mem::Write32(p + kHits, hits & ~kPush); }
-        } else if (inside[i]) { inside[i] = 0; if (hits > 1) Mem::Write32(p + kHits, hits | kPush); }
+            if (hits & kPush) { inside[i] = p; Mem::Write32(p + kHits, left[i] = hits & ~kPush); }
+        } else if (inside[i]) { inside[i] = 0; if (hits == left[i]) Mem::Write32(p + kHits, hits | kPush); }
     }
 }
 
