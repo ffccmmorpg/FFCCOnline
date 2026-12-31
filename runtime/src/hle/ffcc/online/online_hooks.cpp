@@ -179,8 +179,15 @@ void Load(std::string scene) {
 }
 
 // By which entrance somebody comes to friends who are there already. The miasma streams only know their two ends: with any
-// other number we would begin below the ground, in the miasma.
-int JoinEntrance(const std::string& scene) { return scene.rfind("stream_", 0) == 0 ? 0 : 9; }
+// other number we would begin below the ground, in the miasma. The Jegon River has two banks with nothing but the ferry
+// between them: we come to the one where the caravan stands on our map (13 east, 40 west).
+int JoinEntrance(const std::string& scene) {
+    if (scene == "port_0" || scene == "port_2") {
+        const uint32_t node = ReadScript(61);
+        return node == 13 ? 0 : node == 40 ? 1 : 9;
+    }
+    return scene.rfind("stream_", 0) == 0 ? 0 : 9;
+}
 
 void Travel(const std::string& scene) {
     ::Memory::Write32(ScriptVariable(59), JoinEntrance(scene));
@@ -205,6 +212,10 @@ void GoTo() {
 
 // "Join your friends": from the world map straight to their scene, and after them if they have moved on meanwhile.
 int g_followed = 0, g_followedAt = 0, g_mapSince = 0;
+bool g_caughtUp = false;                                          // we have been where we followed them to
+// A meeting on the road is over in a moment and leads back to the map: whoever is late waits for the others there. Sent
+// after them, each would fetch the others back into it, for ever.
+bool OnlyMeeting(const std::string& scene) { return scene.rfind("kai_", 0) == 0; }
 void FollowFriends() {
     if (g_detour == Detour::Out && SceneName() == "ffcc_2") { Load("world"); g_detour = Detour::Back; }
     if (g_detour == Detour::Back && SceneName() == "world") g_detour = Detour::None;
@@ -214,20 +225,23 @@ void FollowFriends() {
     // Whoever is through with a level waits on the map for those who still choose their prizes there.
     const bool choosing = [] { const std::string from = PrizesFrom(SceneName()); return !from.empty() && from == Look().caravan.where; }();
     if (choosing && SceneName() == "world") return;
-    if (!g_following && g_loaded && !g_newcomers && MapStray()) { g_following = true; g_followed = 0; }
+    if (!g_following && g_loaded && !g_newcomers && MapStray()) { g_following = true; g_followed = 0; g_caughtUp = false; }
     if (!g_following || !g_loaded || g_newcomers) { g_mapSince = 0; return; }
     const std::string now = SceneName(), where = Look().caravan.where;
     if (now == "farewell_0" || now == "world") {
+        if (std::exchange(g_caughtUp, false)) { g_following = false; g_followed = g_mapSince = 0; TalkJoin(false); return; }      // it is behind us
+        if (OnlyMeeting(where)) return;
         if (++g_mapSince < 50 || (g_followed && g_frame - g_followedAt < 250)) return;
-        if (!where.empty()) { ++g_followed; g_followedAt = g_frame; g_mapSince = 0; TalkJoin(); Travel(where); }
+        if (!where.empty()) { ++g_followed; g_followedAt = g_frame; g_mapSince = 0; RT_LOG(RT_TAG_OS) << "online: after the friends to " << where << std::endl; TalkJoin(); Travel(where); }
         else if (g_mapSince > 250) { g_following = false; Notice("Your friends are on the world map.", 6); }
         return;
     }
     if (now.empty()) return;
     if (std::exchange(g_mapSince, 0) && !g_followed) g_following = false;      // left the map in another way: with them, or as their host
     if (!g_followed) return;
+    if (now != "ffcc_2" && now == where) g_caughtUp = true;
     if (!TalkJoining() || g_frame - g_followedAt > 2500) { g_following = false; TalkJoin(false); return; }
-    if (!where.empty() && where != now && g_followed < 4 && g_frame - g_followedAt > 250) { ++g_followed; g_followedAt = g_frame; Travel(where); }
+    if (!where.empty() && !OnlyMeeting(where) && where != now && g_followed < 4 && g_frame - g_followedAt > 250) { ++g_followed; g_followedAt = g_frame; Travel(where); }
 }
 
 // After everybody has fallen, each player leaves the game over page ("ffcc_2") in their own time. Whoever continues first
@@ -245,7 +259,7 @@ std::string ContinueWith(const std::string& next) {
         ::Memory::Write32(ScriptVariable(60), 1);
         if (to.substr(0, to.find('_')) != next.substr(0, next.find('_'))) ForgetLevel();
     }
-    if (to != "world") { g_following = true; g_followed = 1; g_followedAt = g_frame; TalkJoin(true, true); }
+    if (to != "world") { g_following = true; g_caughtUp = false; g_followed = 1; g_followedAt = g_frame; TalkJoin(true, true); }
     RT_LOG(RT_TAG_OS) << "online: continues with the friends in " << to << std::endl;
     return to;
 }
@@ -447,7 +461,7 @@ void PadFrame() {
             const bool together = CurrentJourney().Players() > 1 || std::getenv("WIICOMPILED_ONLINE_PARTY");
             g_travelling = true;
             g_loaded = g_settled = false;
-            g_following = CurrentJourney().join; g_followed = 0;
+            g_following = CurrentJourney().join; g_followed = 0; g_caughtUp = false;
             ::Memory::Write32(ScriptVariable(2010), together ? 1 : 0);
             ::Memory::Write32(ScriptVariable(2011), CurrentJourney().opening ? 0 : 1);     // 0: the game's own new game, opening included
             g_press = 4; g_leaving = true;

@@ -307,6 +307,16 @@ void BossSeals(const Friend& host) {
     });
 }
 
+// The doors that open for a burning, frozen or stunned creature on a plate: the script moves them only for whoever sees the creature
+// there before the state arrives, everybody else stood before a shut door for good.
+void CityDoors(CpuContext* ctx, int bits) {
+    constexpr struct { int bit; uint32_t part; } kDoors[] = {{1, 12}, {2, 14}, {4, 13}};
+    for (const auto& d : kDoors) if (bits & d.bit) {
+        Note("catches up, door " + std::to_string(d.part));
+        Call(ctx, 0x8002F7A4, {kMap, Call(ctx, 0x8002F9EC, {kMap, d.part}), 0, 120, 0});                          // SetMapObjAnim, GetMapObjIdx
+    }
+}
+
 // The lasting state of everybody who was here before us, again and again until this level has caught up.
 void CatchUp(CpuContext* ctx, const Friend& f) {
     for (const Latch& l : kLatches)
@@ -314,7 +324,7 @@ void CatchUp(CpuContext* ctx, const Friend& f) {
             if (SameStage(g_scene, l.scene) && (f.stage[l.index] & l.when) == l.when) SetStage(l.index, Stage(l.index) | l.when | l.set);
         } else if (g_scene == "city_1" && l.index == 6 && (f.stage[6] & l.when) == l.when && CitySeals(l.when)) {
             continue;
-        } else if ( (f.stage[l.index] & l.when) == l.when && (Stage(l.index) & l.when) != l.when) { Note("catches up, " + std::to_string(l.index) + ": " + std::to_string(l.when)); SetStage(l.index, Stage(l.index) | l.set); }
+        } else if ( (f.stage[l.index] & l.when) == l.when && (Stage(l.index) & l.when) != l.when) { Note("catches up, " + std::to_string(l.index) + ": " + std::to_string(l.when)); SetStage(l.index, Stage(l.index) | l.set); if (g_scene == "city_1" && l.index == 5) CityDoors(ctx, l.set & 7); }
     if (g_scene == "desert_0" && f.extra > int16_t(Mem::Read16(kRiddle))) Mem::Write16(kRiddle, uint16_t(std::min(f.extra, 9)));
     if (g_scene.rfind("gigas_", 0) == 0) Things([&](uint32_t o, int r, const Key& key) {
         if (kRules[r].way != Way::Tribe || key.second < 0 || key.second > 30 || !(f.extra & 1 << key.second) || Get(o, 14) == 2) return;

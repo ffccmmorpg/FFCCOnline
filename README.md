@@ -35,7 +35,7 @@ quarter of the screen each as soon as several play, where the original needed a 
 - **Drop in and out.** Join a level halfway, come back after a lost connection, and carry on when the host leaves.
 - **No waiting for the network.** Everybody's own PC moves their characters and decides what hits them.
 - **The caravan is yours.** Every member keeps a copy of its progress, so anybody can open it again. Whoever opens it is the host:
-  everybody plays the host's progress, and the host sets out first.
+  everybody plays the host's progress, and when the host sets out, everybody in the camp goes along.
 
 In the game, choose **Multiplayer**, then **Online**. Two servers are in the list from the start, **Moonbase** and **New York**, so you can play right away.
 Pick the one that is nearest to all of you. They are run privately and for free, with no promise that they stay up. Your caravans and characters are on your own PCs, so nothing is
