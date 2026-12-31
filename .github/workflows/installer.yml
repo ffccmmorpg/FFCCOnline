@@ -98,5 +98,5 @@ jobs:
           if gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/docs/releases/$TAG.md?ref=$TAG" > notes.md; then
             gh release create "$@" --notes-file notes.md
           else
-            gh release create "$@" --draft --notes "Needs your own disc image of the European version. See docs/ffcc.md."
+            gh release create "$@" --draft --notes "Needs your own disc image of the European, American or Japanese version. See docs/ffcc.md."
           fi

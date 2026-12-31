@@ -5,7 +5,7 @@ of each. The caravans themselves are kept on the players' own PCs. It needs Pyth
 
     python3 caravan_server.py --name "Moonbase"
 
-The game comes with one server in its list, Moonbase. It may be switched off at any time, so for anything you want to count on, run
+The game comes with two servers in its list, Moonbase and New York. They may be switched off at any time, so for anything you want to count on, run
 your own. Caravans and characters move along by themselves: they are on the players' PCs.
 
 Players then choose **Multiplayer > Online > Add a server** and type the machine's address (`play.example.org`, or
@@ -153,7 +153,7 @@ camp. Their own becomes a backup in `caravans/backup` when they set out. To go b
 
 Several players can travel with one caravan at the same time. The caravan's **host**, marked with a crown in the camp, sets out
 first, and the others can follow at any time. The world's progress is stored from the host's game. Everybody's own character is
-saved on their own PC only.
+saved on their own PC only, also whenever the host saves.
 
 When the host leaves or loses the connection, the next one becomes the host, with the progress as it is: a friend who is travelling,
 or else whoever has been in the camp the longest. A host who only lost the connection is the host again on coming back, unless
