@@ -33,9 +33,11 @@ class Game:
         online = self.home / "UserData" / "online"
         for d in ("characters", "caravans"):
             (online / d).mkdir(parents=True)
-        shared = opts.exe.parent / "UserData"
+        exe = opts.exe[min(n, len(opts.exe) - 1)]
+        shared = exe.parent / "UserData"
         config = (opts.config or next(f for f in (shared / "Config.toml", REPO.parent / "wiicompiled" / "build-ffcc" / "UserData" / "Config.toml") if f.exists())).read_text()      # where the game's disc is
-        for key, value in dict(window_width=opts.width, window_height=opts.width * 3 // 4, window_x=20 + n * (opts.width + 10), window_y=40, resolution_multiplier=opts.resolution,
+        disc = dict(dvd_root=json.dumps(opts.disc[min(n, len(opts.disc) - 1)])) if opts.disc else {}
+        for key, value in dict(disc, window_width=opts.width, window_height=opts.width * 3 // 4, window_x=20 + n * (opts.width + 10), window_y=40, resolution_multiplier=opts.resolution,
                                dynamic_framerate="true" if opts.smooth else "false", texture_replacements="true" if opts.textures else "false").items():
             config, found = re.subn(r"(?m)^%s\s*=.*$" % key, "%s = %s" % (key, value), config)
             if not found:
@@ -65,7 +67,7 @@ class Game:
         tools = REPO.parent / "tools" / "llvm-mingw" / "bin"
         env["PATH"] = str(tools) + os.pathsep + env["PATH"]
         self.log = open(self.out / "game.log", "wb")
-        self.process = subprocess.Popen([str(opts.exe)], cwd=self.home, env=env, stdout=self.log, stderr=self.log, creationflags=LOW)
+        self.process = subprocess.Popen([str(exe)], cwd=self.home, env=env, stdout=self.log, stderr=self.log, creationflags=LOW)
         note(run, self.process)
 
     def alive(self):
