@@ -9,9 +9,10 @@ struct CpuContext;
 
 namespace FfccOnline {
 
-constexpr int kOptions = 6;
+constexpr int kOptions = 5;
 const char* OptionName(int row);
 std::string OptionValue(const Caravan& c, int row);
+inline bool FastMoogle(const Caravan& c) { return c.pace > 100; }
 std::string OptionHelp(const Caravan& c, int row);
 bool OptionStep(Caravan& c, int row, int by);           // to the next or the one before
 bool SameOptions(const Caravan& a, const Caravan& b);

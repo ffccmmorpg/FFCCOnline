@@ -203,13 +203,13 @@ before the host. When that player leaves or drops out, a friend who is there tak
 story as they are. The host drives the caravan across the world map: the others
 ride along, into towns, dungeons and meetings on the road.
 
-The caravan's **options** are part of its copy: `limit`, `prizes`, `loot`, `moogle` (0: he stays away), `circle` (the size of the chalice's circle)
-and `pace` (the moogle's speed), the last two in percent of the original, 100 to 200. Whoever creates the caravan chooses them, and the
+The caravan's **options** are part of its copy: `limit`, `prizes`, `loot`, `moogle` (0: he stays away), `circle` (the size of the chalice's circle,
+in percent of the original, 100 to 200) and `pace` (the moogle's speed: 100 is standard, anything above is fast). Whoever creates the caravan chooses them, and the
 host can change them later with `rules`, in camp and on the way. Everybody hears of it at once, and their copies follow. The limit
 cannot go below the number of players who are there.
 
 The moogle comes along on every PC where one plays alone, and all of them are the same moogle: the PC whose player touched the chalice
-last leads him. He keeps to the middle of all players on their feet. A PC with several players has no moogle of its own; there
+last leads him. He follows the host, or, when he is fast, keeps to the middle of all players on their feet. A PC with several players has no moogle of its own; there
 the chalice is seen moving by itself while he carries it. A caravan that hides him carries the chalice itself, as in the original with several players.
 
 A caravan has one chalice (and one moogle), one set of treasure and one boss: whoever touched a thing last decides where it is,

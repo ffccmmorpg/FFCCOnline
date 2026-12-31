@@ -124,8 +124,8 @@ the controls, **F10** the settings, **Start** or **Y** opens your own menu. More
 **Quality of life**
 - Openings are skipped together, the game waits for everybody after scenes, and joint spells with online friends need no timing.
 - Enemies scale with the whole caravan, and it can choose how prizes are shared.
-- The host can change the caravan's options at any time: the number of players, prizes, shared or individual loot, whether the moogle comes along, how fast he is and how
-  wide the chalice's circle reaches. He keeps to the middle of the group.
+- The host can change the caravan's options at any time: the number of players, prizes, shared or individual loot, the moogle (off, standard or fast) and how
+  wide the chalice's circle reaches. A standard moogle follows the host, a fast one keeps to the middle of the group.
 - Characters are made on the game's own screen, with typing on the keyboard, and button hints follow your controller.
 - Safer saves with daily backups.
 
