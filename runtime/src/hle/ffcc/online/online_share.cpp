@@ -194,7 +194,7 @@ void HearHeavy(CpuContext* ctx, const std::string& from, const std::vector<Json>
     if (!IsHeavy(key / 1000)) return;
     Heavy& h = g_heavy[key];
     const int64_t claim = v[1].Int();
-    const std::string has = h.keeper.empty() ? g_host : h.keeper;
+    const std::string has = h.keeper.empty() || (h.claim == 0 && !g_host.empty()) ? g_host : h.keeper;       // untouched it stays the host's, whoever was that when we came
     if (claim < h.claim) return;
     if (claim == h.claim && !has.empty() && from != has && (claim == 0 || from > has)) return;      // both at the same moment: every PC picks the same one
     h.keeper = from; h.claim = claim; h.known = true;
@@ -252,6 +252,7 @@ void HeavyFrame(CpuContext* ctx, const Scene& around) {
             h.keeper.clear(); h.known = false;
             if (g_host == g_me) Claim(key, h);
         }
+        if (h.claim == 0 && g_host == g_me && !h.keeper.empty() && h.keeper != g_me) { Unmark(h); h.keeper.clear(); h.known = false; }       // the crown is ours now, and with it what nobody has touched
         const uint32_t moogle = chalice && !MoogleAway() ? Moogle() : 0;
         if (moogle && !Mine(h) && h.known) {
             // Our player has just given the moogle an order: from now on this PC decides.
@@ -264,6 +265,16 @@ void HeavyFrame(CpuContext* ctx, const Scene& around) {
         }
         if (moogle) g_moogleOrder = (Mem::Read8(kMoogle) & 0x80) != 0;
         if (InUse(h.object)) continue;
+        if (chalice) {                                             // fallen out of the level: back to our first player, who cannot go on without it
+            static int fallen = 0;
+            const uint32_t first = Player(0);
+            fallen = first && GetF(h.object + kAt + 4) < GetF(first + kAt + 4) - 300 ? fallen + 1 : 0;
+            if (fallen > 2 * kGameRate) {
+                fallen = 0;
+                Note("the chalice fell out of the level");
+                for (const uint32_t o : {moogle, h.object}) if (o) PutAt(o, GetF(first + kAt), GetF(first + kAt + 4) + 2, GetF(first + kAt + 8));
+            }
+        }
         const uint32_t who = CarrierOf(h.object);
         const int carrier = Broken(h.object) ? 3 : !who ? 0 : who == moogle ? 1 : 2;
         const uint32_t watch = moogle ? moogle : h.object;
@@ -953,6 +964,19 @@ void ShareState(uint32_t object, int state) {
 
 void ShareKeyOf(CpuContext* ctx, uint32_t monster) { ShareCode::Script(ctx, monster, "send_intMonster_Logic", {99999, 0}); }
 
+bool ChaliceHeld() {
+    using namespace ShareCode;
+    const Heavy* h = ChaliceNow();
+    return h && (ChaliceFollows() ? h->carrier == 1 || h->carrier == 2 : CarrierOf(h->object) != 0);
+}
+void MoogleTo(float x, float y, float z, float step) {
+    using namespace ShareCode;
+    const Heavy* h = ChaliceNow();
+    const uint32_t moogle = MoogleAway() ? 0 : Moogle();
+    if (!h || !moogle || ChaliceFollows() || CarrierOf(h->object) != moogle) return;
+    const float dx = x - GetF(moogle + kAt), dz = z - GetF(moogle + kAt + 8), gap = std::hypot(dx, dz), t = gap > step ? step / gap : 1;
+    PutAt(moogle, GetF(moogle + kAt) + dx * t, y, GetF(moogle + kAt + 8) + dz * t);
+}
 bool StandsMoogle(uint32_t object) { return object && object == ShareCode::Moogle() && (ShareCode::ChaliceFollows() || ShareCode::MoogleAway()); }
 uint32_t ScriptGlobal(int n) { return ShareCode::Global(n); }
 uint32_t ScriptVar(uint32_t object, int n) { return ShareCode::Var(object, n); }

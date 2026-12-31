@@ -312,7 +312,7 @@ void ForgetLevel() {
     g_endAt = g_now;
 }
 
-void MonstersGone() {
+void MonstersGone(bool prizesStay) {
     using namespace MonsterCode;
     if (g_shared && g_eventCount) Tell(Json().Set("a", g_where).Set("e", g_events));      // the last blow may start the ending at once
     for (Monster& m : g_monsters) m = Monster();
@@ -322,13 +322,13 @@ void MonstersGone() {
     g_where.clear(); g_host.clear();
     LevelGone();
     ShareGone();
-    PrizesGone();
+    if (!prizesStay) PrizesGone();
 }
 
 void MonstersFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     using namespace MonsterCode;
     ++g_now;
-    if (g_where != area) { MonstersGone(); g_where = area; g_entered = g_now; g_home = nullptr; NoteHomes(); TakeTold(); return; }
+    if (g_where != area) { MonstersGone(g_where.empty()); g_where = area; g_entered = g_now; g_home = nullptr; NoteHomes(); TakeTold(); return; }
     NoteHomes();
     bool company = around.area == area &&
         std::any_of(around.others.begin(), around.others.end(), [&](const Traveller& t) { return t.caravan == around.caravan; });

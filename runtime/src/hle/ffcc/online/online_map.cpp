@@ -267,7 +267,14 @@ void MapFrame(CpuContext* ctx, const Scene& around, const std::string& area, boo
         g_cart.reset(); g_cartObject = 0; g_open = false;
     }
     Hold();
-    if (around.area != area) return;
+    if (around.area != area) {
+        if (Riding() && around.me.empty()) {            // the connection is gone, and with it whoever leads: our player steers again
+            Note("nobody leads the way any more");
+            g_company = g_ride = false; g_host.clear(); g_hostName.clear(); g_hops.clear(); g_driver = Driver();
+            g_lost = g_pressing = 0;
+        }
+        return;
+    }
     g_me = around.me; g_host = around.host; g_hostName = around.hostName;
     const bool company = around.friends > 1;
     if (company != g_company) { g_company = company; g_toldAt = -1000; g_seenBy = 0; }
@@ -283,7 +290,7 @@ void MapFrame(CpuContext* ctx, const Scene& around, const std::string& area, boo
     TellStory(around);
     static bool prizes = false;
     if (std::exchange(prizes, PrizesOpen()) && !PrizesOpen()) ++g_storyAge;          // the level is done: who left it early does not know
-    if (g_goAt && !g_world && !(Mem::Read32(kShown) & 1)) g_goAt = std::max(g_goAt, g_now + 10);      // never out of a scene that is still running here
+    if (g_goAt && !g_world && !(Mem::Read32(kShown) & 1)) { g_goAt = std::max(g_goAt, g_now + 46); g_fadeAt = 0; }      // never out of a scene that is still running here, nor dark before it is over
     if (g_goAt && !g_world && PrizesOpen()) { g_goAt = std::max(g_goAt, g_now + kOwnWay); g_fadeAt = 0; }                       // nor before our players have their prizes
     if (g_goAt && !g_fadeAt && g_now >= g_goAt - 45) { g_fadeAt = g_now; SoundFade(ctx, g_sound); if (g_next != "world") ShowNotice("The caravan moves on...", 4); }
 }
@@ -360,7 +367,7 @@ bool Strayed() {
 
 bool MapPads(uint16_t& buttons) {
     using namespace MapCode;
-    const bool unsettled = g_world && g_company && (g_now - g_hostSince < kSettle || HostElsewhere());       // the host may still be loading, or gone on
+    const bool unsettled = g_world && ((g_company && g_now - g_hostSince < kSettle) || HostElsewhere());       // the host may still be loading, on the way here, or gone on
     if (!g_ride && !unsettled) return false;
     buttons = uint16_t(buttons & 0x200);                // the caravan's menu stays our own
     if (g_ride && !g_hops.empty() && g_pressing > 0) buttons = uint16_t(g_hops.front().pad);
@@ -374,6 +381,7 @@ bool MapStray() {
     return true;
 }
 
+bool MapGoing() { return MapCode::g_goAt && !MapCode::g_world; }
 float MapFade() { using namespace MapCode; return g_fadeAt ? std::clamp(float(g_now - g_fadeAt) / 40.0f, 0.0f, 1.0f) : 0.0f; }
 bool IsHost(const std::string& id) { return !id.empty() && MapCode::g_crown == id; }
 
