@@ -284,5 +284,6 @@ class Land:
 
     def forget(self):
         """The walls that were only guessed: gone, the picture is read again."""
-        self._walls().unlink(missing_ok=True)
+        if self.key:
+            self._walls().unlink(missing_ok=True)
         self.key = None

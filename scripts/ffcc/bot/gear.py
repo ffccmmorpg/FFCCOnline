@@ -119,6 +119,9 @@ class Gear:
         me, now = self.p.me, s["frame"]
         self.since = self.since or now
         what = self.best(me, s.get("year", 1)) if s["scene"] == PASS and self.trips and now - self.since < 9000 else None
+        if not what and not self.p.host and self.p.friends() and now - self.since < 12000:
+            self.p.say("waits for the host to be done")   # whoever walks out takes everybody along
+            return 0
         if not what:
             self.p.say("leaves the town")
             return self.p.walk(OUT if s["scene"] == PASS else min((e["at"] for e in s.get("exits", ())), key=lambda q: gap(q, me["at"]), default=me["at"]), 1, leash=False)
