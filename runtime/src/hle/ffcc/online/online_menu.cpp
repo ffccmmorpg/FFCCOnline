@@ -876,6 +876,7 @@ bool InRecord(const std::vector<uint8_t>& data, int slot) {
     return Number(data, size_t(slot) * kRecord + 0x5B4, 4) != 0;
 }
 void StopCreating() { if (g.made) { CloseField(); g = State(); } }
+void CloseMenu() { if (g.field.open) CloseField(); g = State(); }
 bool MenuOpen() { return g.page != Page::Closed; }
 bool Typing() { return g_typing; }
 MakeOrder MakeWanted() {

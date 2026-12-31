@@ -166,6 +166,7 @@ void EndJourney() {
     TalkJoin(false);
     MapAway("title");
     Disconnect();
+    CloseMenu();                                                 // it still stands in the camp, and would take this for a lost connection
     RT_LOG(RT_TAG_OS) << "online: journey ended" << std::endl;
 }
 
