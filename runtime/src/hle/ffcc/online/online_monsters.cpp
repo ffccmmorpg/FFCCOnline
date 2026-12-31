@@ -53,6 +53,7 @@ struct Monster {
     int hp = 0, maxHp = 0, phase = 0;
     bool known = false;             // the host has told where it is
     int hitAt = -1000, sentAt = -1000, movedAt = -1000;
+    int deadAt = 0;                 // since when it lies dead; on the other PCs: since when the host says so of one that lives here
     float sentX = 0, sentZ = 0;
 };
 Monster g_monsters[kCount];
@@ -156,7 +157,7 @@ void Hear(CpuContext* ctx, const Told& t) {
         const uint32_t object = slot >= 0 ? Object(slot) : 0;
         if (!object || v[1].Int() != Kind(object)) continue;
         Monster& mon = g_monsters[slot];
-        mon.known = true;
+        mon.known = true; mon.deadAt = 0;
         if (std::hypot(float(v[2].Int()) / 100 - mon.x, float(v[4].Int()) / 100 - mon.z) > 0.5f) mon.movedAt = g_now;
         mon.x = float(v[2].Int()) / 100; mon.y = float(v[3].Int()) / 100; mon.z = float(v[4].Int()) / 100; mon.turn = float(v[5].Int()) / 100;
         mon.phase = v.size() > 8 ? int(v[8].Int()) : 0;
@@ -186,6 +187,13 @@ void Hear(CpuContext* ctx, const Told& t) {
         }
     }
     if (const uint64_t dead = Slots(m["d"])) KeepDead(ctx, dead);
+    if (const uint64_t fallen = t.from == g_host && !LevelEnding() ? Slots(m["l"]) : 0) for (int slot = 0; slot < kCount; ++slot) {
+        const uint32_t object = fallen >> slot & 1 ? Object(slot) : 0;
+        Monster& mon = g_monsters[slot];
+        if (!object || Hp(object) == 0) { mon.deadAt = 0; continue; }
+        if (!mon.deadAt) mon.deadAt = g_now;                      // our own may only just have come: once more, then it is so
+        else if (g_now - mon.deadAt > 40 && g_now - g_entered > 75) { mon.deadAt = 0; RT_LOG(RT_TAG_OS) << "online: monster " << slot << " is dead at the host's" << std::endl; Hurt(ctx, object, Hp(object)); }
+    }
 }
 
 // One PC decides for all monsters: the host's, or while nothing is heard from it the first of the others.
@@ -208,16 +216,23 @@ void ChooseHost(const Scene& around) {
     chosen = true;
     RT_LOG(RT_TAG_OS) << "online: monsters are run by " << (now.empty() ? "this PC" : now) << std::endl;
     g_host = now;
-    for (Monster& m : g_monsters) { m.known = false; m.sentAt = -1000; }
+    for (Monster& m : g_monsters) { m.known = false; m.sentAt = -1000; m.deadAt = 0; }
 }
 
 void Tells() {
     Json rows = Json::List();
     size_t count = 0;
+    uint64_t fallen = 0;            // a boss's helpers are not among those that stay away: who was still loading when one died has it alive
     if (g_host.empty()) for (int slot = 0; slot < kCount; ++slot) {
         const uint32_t object = Object(slot);
-        if (!object || Hp(object) == 0) continue;
         Monster& mon = g_monsters[slot];
+        if (!object || Hp(object) == 0) {
+            if (!object || Mem::Read32(object + kState) != 9) mon.deadAt = 0;
+            else if (!mon.deadAt) mon.deadAt = g_now;
+            else if (g_now - mon.deadAt > 50) fallen |= 1ull << slot;
+            continue;
+        }
+        mon.deadAt = 0;
         const float x = GetF(object + kPlace), z = GetF(object + kPlace + 8);
         const bool moved = std::hypot(x - mon.sentX, z - mon.sentZ) > 0.5f;
         if (g_now - mon.sentAt < (moved ? 2 : 20)) continue;
@@ -230,7 +245,9 @@ void Tells() {
     static uint64_t toldDead = 0;
     static int toldAt = 0;
     const bool tellDead = dead && !LevelEnding() && (dead != toldDead || g_now - toldAt > 50 || g_now < toldAt);
-    if (!count && !g_eventCount && !tellDead) return;
+    static int fallenAt = 0;
+    const bool tellFallen = fallen && !LevelEnding() && (g_now - fallenAt > 50 || g_now < fallenAt);
+    if (!count && !g_eventCount && !tellDead && !tellFallen) return;
     Json m;
     m.Set("a", g_where).Set("o", std::move(rows)).Set("e", std::exchange(g_events, Json::List()));
     g_eventCount = 0;
@@ -238,6 +255,7 @@ void Tells() {
         m.Set("d", Names(dead));
         toldDead = dead; toldAt = g_now;
     }
+    if (tellFallen) { m.Set("l", Names(fallen)); fallenAt = g_now; }
     Tell(m);
 }
 
