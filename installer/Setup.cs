@@ -292,6 +292,12 @@ static class Installed {
         try { return Directory.Exists(Path.Combine(folder, "UserData\\texture_replacements")); } catch (Exception) { return false; }
     }
 
+    /// The setup in the download is called like the game: unpacked into the game's folder it would stand in its own way.
+    public static bool IsSetup(string folder) {
+        try { return string.Equals(Path.GetDirectoryName(Path.GetFullPath(Application.ExecutablePath)), Path.GetFullPath(folder).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)
+                     && Path.GetFileName(Application.ExecutablePath).Equals(Names[0], StringComparison.OrdinalIgnoreCase); } catch (Exception) { return false; }
+    }
+
     /// Windows lets nobody write to a program that is running.
     public static bool Running(string folder) {
         foreach (string n in Names) {
@@ -468,6 +474,7 @@ static class Program {
         if (w.To.Length < 3 || w.To.Length == 2) return "Please choose a folder, not a whole drive.";
         if (w.To.Length > LongestFolder) return "Please choose a folder with a shorter path. Windows does not allow the long names the game would get in:\n" + w.To;
         if (w.Obb != "" && !File.Exists(w.Obb)) return "The remaster's data file was not found:\n" + w.Obb;
+        if (Installed.IsSetup(w.To)) return "This setup lies in the folder the game goes into. Please move it somewhere else, for example to your downloads, and start it there.";
         if (Installed.Running(w.To)) return "The game is still running. Please close it first.";
         if (Installed.HasDisc(w.To)) {                               // unpacked already, unless this is the disc of another region
             string has = DiscOf(Path.Combine(w.To, "game\\sys\\boot.bin"));

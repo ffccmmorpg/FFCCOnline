@@ -507,6 +507,7 @@ void HearLoot(CpuContext* ctx, const Json& list) {
     }
     for (const uint32_t o : away) { Note("no longer there: " + g_loot[o].key); Vanish(ctx, o); g_loot.erase(o); }
     for (const auto& [key, row] : theirs) {
+        if (const auto it = g_hadOwn.find(g_where + key); it != g_hadOwn.end() && g_now - it->second < 15000) it->second = g_now;       // for as long as the host's lies there
         if (const auto it = g_gone.find(key); it != g_gone.end() && g_now - it->second < 250) continue;
         if (const auto it = g_hadOwn.find(g_where + key); row->size() > 6 && (*row)[6].Int() && it != g_hadOwn.end() && g_now - it->second < 15000) continue;
         const int since = g_missing.emplace(key, g_now).first->second;

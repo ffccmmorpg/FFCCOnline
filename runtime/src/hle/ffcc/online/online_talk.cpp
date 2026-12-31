@@ -180,7 +180,7 @@ void Wait() {
     std::string names;
     const View v = Look();                           // nobody waits for those who have stopped playing, nor without a server
     for (const auto& [id, f] : g_friends) {
-        if (f.seen != g_now && (!v.connected || std::none_of(v.members.begin(), v.members.end(), [&](const Member& m) { return m.out && m.name == f.name; }))) continue;
+        if (f.seen != g_now && (!v.connected || std::none_of(v.members.begin(), v.members.end(), [&](const Member& m) { return m.out && m.name.substr(0, 7) == f.name; }))) continue;
         const bool late = f.seen != g_now ? g_arrived > 0 : f.told >= 0 ? f.story : g_now - f.met < 75;
         if (late) names += (names.empty() ? "" : ", ") + f.name;
     }

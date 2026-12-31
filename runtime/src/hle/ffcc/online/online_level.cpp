@@ -108,7 +108,7 @@ constexpr int kSignTribe[4] = {0, 3, 1, 2};
 
 using Key = std::pair<int, int>;                                 // which rule, and the thing's number
 struct Friend { std::map<Key, std::set<int>> on; int heard = -1000, alive = 1; bool told = false; int stage[8] = {}, extra = 0; };
-struct Ride { bool going = false; int goUntil = -1000, apart = 0, ready = 0; };
+struct Ride { bool going = false, known = false; int goUntil = -1000, apart = 0, ready = 0, since = 0; };     // known: a lift is on the host's floor, not on the one a fresh level begins with
 
 int g_now = 0;
 std::string g_scene;
@@ -236,9 +236,10 @@ void LevelLifts(CpuContext* ctx, const Friend& host) {
     Things([&](uint32_t o, int r, const Key& key) {
         if (kRules[r].way != Way::Ride || kRules[r].var != 18 || key.second < 1 || key.second > 7) return;
         Ride& ride = g_rides[key];
-        if (ride.going || g_now < ride.goUntil || (Stage(key.second) != 0) == (host.stage[key.second] != 0)) { ride.apart = 0; return; }
+        if (ride.going || g_now < ride.goUntil || (Stage(key.second) != 0) == (host.stage[key.second] != 0)) { ride.apart = 0; ride.known = true; return; }
         if (ride.apart == 0) ride.apart = g_now;
-        if (g_now - ride.apart < 125) return;                    // no longer the ride itself
+        if (ride.known && g_now - ride.apart < 125) return;      // no longer the ride itself; who has just come is set there at once
+        ride.known = true;
         Note("catches up, " + Text(key));
         ride.apart = 0;
         SetStage(key.second, host.stage[key.second]);
@@ -374,6 +375,9 @@ void RideFrame(uint32_t o, const Key& key, const Scene& around, Json& started) {
         if (going) ride.goUntil = -1000;
     }
     if (going) return;
+    if (ride.since == 0) ride.since = g_now;
+    if (around.host == around.me || around.host.empty() || g_now - ride.since > 250) ride.known = true;
+    if (lift && !ride.known) { Put(o, count, 0); return; }       // it would take us to the other floor than the friends
     if (!lift && ((key.second == 6 && Mem::Read32(ScriptGlobal(2033)) == 9) || (key.second == 0 && Mem::Read32(ScriptGlobal(2033)) == 0))) return;
     const auto mine = g_on.find(key);
     int here = 0, down = 0;
@@ -549,7 +553,10 @@ void LevelFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     int alive = 0;
     for (int i = 0; i < 4; ++i) if (const uint32_t p = Player(i); p && !Moogle(i) && Stands(p)) ++alive;
     std::map<Key, std::set<int>> on;
-    for (const auto& [key, who] : g_on) for (const auto& [i, when] : who) if (g_now - when < 4) on[key].insert(i);
+    for (const auto& [key, who] : g_on) {
+        if (kRules[key.first].var == 18) if (const auto ride = g_rides.find(key); ride == g_rides.end() || !ride->second.known) continue;       // the friends' lift waits for us
+        for (const auto& [i, when] : who) if (g_now - when < 4) on[key].insert(i);
+    }
     if (on != g_said || alive != g_alive || (!on.empty() && g_now - g_saidAt > 12) || g_now - g_saidAt > 250) {
         g_said = on; g_alive = alive; g_saidAt = g_now;
         Json rows = Json::List();

@@ -7,6 +7,7 @@
 #include "../ffcc_menus.h"
 #include "online_ghosts.h"
 #include "online_looks.h"
+#include "online_make.h"
 #include "online_map.h"
 #include "online_talk.h"
 
@@ -338,7 +339,7 @@ std::vector<Actor> MyParty() {
         a.parts = Mem::Read32(model + 0x98);
         if (const uint32_t work = Mem::Read32(object + 0x58); Ram(work)) {
             a.maxHp = Mem::Read16(work + 0x1A); a.hp = Mem::Read16(work + 0x1C);
-            a.name = ReadText(work + 0x3CA, 7);
+            a.name = PlainName(ReadText(work + 0x3CA, kNameBytes)).substr(0, 7);      // as the caravan's list has it
         }
         a.menu = FfccMenus::Open(i) || LooksOpen(i);
         const bool shown = (Mem::Read32(object + 0x60) & 1) != 0 && std::isfinite(a.x + a.y + a.z + a.frame);
