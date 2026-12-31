@@ -6,6 +6,7 @@
 #include "online_draw.h"
 #include "online_ghosts.h"
 #include "online_json.h"
+#include "online_menu.h"
 #include "online_people.h"
 #include "online_prizes.h"
 #include "online_scale.h"
@@ -70,6 +71,7 @@ Driver g_driver;
 std::vector<int64_t> g_carried;
 Json g_sound;                                         // the music for the scene we are taken to
 size_t g_storySaid = 0, g_seenBy = 0;
+bool g_headStory = false;                             // our story is the one of the caravan's host, or came from them
 
 float GetF(uint32_t a) { const uint32_t v = Mem::Read32(a); float f; std::memcpy(&f, &v, 4); return f; }
 void Note(const std::string& what) { static const bool on = std::getenv("WIICOMPILED_ONLINE_LOG") != nullptr; if (on) RT_LOG(RT_TAG_OS) << "map: " << what << std::endl; }
@@ -93,6 +95,8 @@ void HearStory(const std::string& text) {
     }
     if (changed) Note("the host's story, " + std::to_string(changed) + " bytes changed");
 }
+// Whoever is first in a town leads there, also a guest whose caravan's host is on the way: only the latter's story counts.
+bool Heads() { const View v = Look(); return std::any_of(v.members.begin(), v.members.end(), [](const Member& m) { return m.head && Mine(m); }); }
 // The host tells whoever arrives how the story stands, and on the map whenever it changes.
 void TellStory(const Scene& around) {
     if (!g_company || g_host != g_me || g_now % 10 != 0) return;
@@ -106,6 +110,7 @@ void TellStory(const Scene& around) {
     if (who == g_seenBy && (!g_world || story == g_storySaid)) return;
     g_seenBy = who; g_storySaid = story;
     Json m = Json().Set("a", g_area).Set("W", text).Set("Wn", g_storyAge);
+    if (Heads()) m.Set("Wh", true);
     if (!g_world) m.Set("B", SoundState());
     Tell(m);
 }
@@ -226,7 +231,8 @@ void MapHear(CpuContext* ctx, const Told& told) {
     const bool host = told.host;
     if (const std::string story = m["W"].Text(); !story.empty()) {
         const int64_t age = m["Wn"].Int(g_storyAge);
-        if ((g_world || g_now - g_entered < 150) && (age > g_storyAge || (host && age == g_storyAge))) { HearStory(story); g_storyAge = age; }
+        const bool head = m["Wh"].True(), as = head || (host && !g_headStory && !Heads());                 // of two that are as far, whose counts
+        if ((g_world || g_now - g_entered < 150) && (age > g_storyAge || (as && age == g_storyAge))) { HearStory(story); g_storyAge = age; g_headStory = head; }
         else if (host && age < g_storyAge) { Tell(Json().Set("a", g_area).Set("W", Story()).Set("Wn", g_storyAge)); Note("the host's story is old"); }
     }
     if (host && !g_world && !m["B"].IsNull() && m["G"].IsNull() && g_now - g_entered < 150) SoundJoin(ctx, m["B"]);
@@ -345,7 +351,7 @@ void MapAway(const std::string& scene) {
         if (!g_area.empty()) g_previous = g_met ? g_area : std::string();
         if (OwnScene(scene) && scene != "world") g_previous.clear();
     }
-    if (scene == "title" || scene == "startmap") g_storyAge = 0;
+    if (scene == "title" || scene == "startmap") { g_storyAge = 0; g_headStory = false; }
     g_met = false;
     g_area.clear(); g_crown.clear(); g_world = g_company = g_ride = false; g_goAt = g_fadeAt = 0;
 }
