@@ -558,7 +558,7 @@ void SceneChange(CpuContext* ctx, uint32_t name) {
     if (g_travelling && g_loaded && next != "world" && SceneName() == "ffcc_2") {
         if (const std::string to = ContinueWith(next); to != next) { next = to; PutString(name, next, 16); }
     }
-    if (g_travelling && g_loaded) MapLeaving(next);
+    if (g_travelling && g_loaded) if (const std::string to = MapLeaving(next); to != next) { next = to; PutString(name, next, 16); }
     SoundLeaving(ctx);
     if (next == "ffcc_5" && (std::exchange(g_skipped, false) || (g_travelling && !g_loaded))) FfccSoundFiles::LeaveOpening(ctx);
     if (!g_travelling || g_loaded || next != "ffcc_5") return;

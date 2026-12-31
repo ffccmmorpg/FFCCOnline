@@ -294,6 +294,9 @@ void MapFrame(CpuContext* ctx, const Scene& around, const std::string& area, boo
         GhostsFrame(ctx, g_cartObject, g_open);
     }
     TellStory(around);
+    // The training ends where it was entered from: on the map the first time, at the port later. Who came by "Join" does not know that.
+    if (company && g_now - g_entered == 2 * kGameRate && area.rfind("tutorial_0", 0) == 0 && Mem::Read32(ScriptGlobal(kCarry[0])) == 9)
+        Mem::Write32(ScriptGlobal(kCarry[0]), Mem::Read16(kWork + 0x11CC + 23 * 2) ? 1 : 0);
     static bool prizes = false;
     if (std::exchange(prizes, PrizesOpen()) && !PrizesOpen()) ++g_storyAge;          // the level is done: who left it early does not know
     if (g_goAt && !g_world && !(Mem::Read32(kShown) & 1)) { g_goAt = std::max(g_goAt, g_now + 46); g_fadeAt = 0; }      // never out of a scene that is still running here, nor dark before it is over
@@ -315,11 +318,18 @@ bool TakeTravel(std::string& scene) {
 
 void MapAsked() { MapCode::g_asked = true; }
 
-void MapLeaving(const std::string& next) {
+std::string MapLeaving(std::string next) {
     using namespace MapCode;
+    // Two are through with something at nearly the same time, and their scripts lead to different places: the first one decides.
+    if (g_company && !g_world && g_goAt && g_next != next && !OwnScene(next)) {
+        for (size_t i = 0; i < std::size(kCarry) && i < g_carried.size(); ++i) Mem::Write32(ScriptGlobal(kCarry[i]), uint32_t(g_carried[i]));
+        SoundTake(g_sound);
+        Note("with the friends to " + g_next + ", not to " + next);
+        next = g_next;
+    }
     g_goAt = 0;
     g_again = !g_area.empty() && g_area.substr(0, g_area.find('/')) == next;
-    if (!g_company || (g_world && g_host != g_me) || (next != "world" && OwnScene(next)) || (g_world && next == "world")) return;
+    if (!g_company || (g_world && g_host != g_me) || (next != "world" && OwnScene(next)) || (g_world && next == "world")) return next;
     Json v = Json::List();
     v.Add(next);
     for (const int i : kCarry) v.Add(int64_t(Mem::Read32(ScriptGlobal(i))));
@@ -331,6 +341,7 @@ void MapLeaving(const std::string& next) {
     if (g_world) m.Set("W", Story()).Set("Wn", ++g_storyAge);
     Tell(m);
     Note("leads to " + next);
+    return next;
 }
 
 void MapTest(int node) {
