@@ -15,7 +15,7 @@
     {
       "id": "remaster",
       "label": "The .obb of your Android remaster",
-      "help": "For sharper and seasonal textures.",
+      "help": "For sharper and seasonal textures. Its pictures are kept with the game, so updates do not need it again.",
       "role": "other",
       "optional": true,
       "formats": [{ "type": "file", "extensions": ["obb"] }]
@@ -30,7 +30,7 @@
   },
   "start": {
     "program": ["FFCCOnline.exe"],
-    "args": ["/play"],
+    "args": ["/play", "/obb={input:remaster}"],
     "opens": "game"
   },
   "folders": {
@@ -46,6 +46,6 @@
   ],
   "system": {
     "windows": { "version": "10" },
-    "minimum": { "os": "Windows 10 or 11, 64-bit", "cpu": "A processor with AVX2 (most since about 2015)", "storage": "About 6 GB while installing, about 1.5 GB afterwards" }
+    "minimum": { "os": "Windows 10 or 11, 64-bit", "cpu": "A processor with AVX2 (most since about 2015)", "storage": "About 6 GB while installing, about 1.5 GB afterwards, 4.5 GB with the remaster's textures" }
   }
 }

@@ -77,7 +77,7 @@ none are included here.
 Simplest: put them all in one folder with the setup, and it fills them in by itself.
 
 RVZ, GCZ and CISO images have to be converted to ISO first (Dolphin can). Windows 10 or
-11, 64-bit, on a processor with AVX2 (most since about 2015); about 6 GB of room while installing, about 1.5 GB afterwards.
+11, 64-bit, on a processor with AVX2 (most since about 2015); about 6 GB of room while installing, about 1.5 GB afterwards (9 GB and 4.5 GB with the `.obb`).
 
 **Install**
 
@@ -86,8 +86,8 @@ RVZ, GCZ and CISO images have to be converted to ISO first (Dolphin can). Window
 2. Pick your disc image, a folder for the game and, if you have it, the `.obb`. Press **Install**.
 3. The setup builds the game on your PC from your disc, which takes from a minute to several minutes. It needs nothing else, not even the internet.
 
-**Update** by running a newer setup over the same folder; saves and settings stay. **To add the textures later**, do the same and pick
-the `.obb`. If something fails, `setup.log` in that folder says why.
+**Update** by running a newer setup over the same folder; saves and settings stay, and you need neither the disc image nor
+the `.obb` again. **To add the textures later**, do the same and pick the `.obb`. If something fails, `setup.log` in that folder says why.
 
 `FFCCOnline-<version>-Windows-x64.zip` is for [RecompLauncher](https://recomplauncher.com): it needs no setup, asks for your disc image, builds
 the game and brings updates.
