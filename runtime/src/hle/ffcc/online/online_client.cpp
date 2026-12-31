@@ -1,3 +1,4 @@
+#include "guest_clock.h"
 #include "../ffcc_rate.h"
 #include "online_client.h"
 
@@ -156,6 +157,11 @@ void SplitAddress(const std::string& address, std::string& host, std::string& po
     }
 }
 
+bool OnThisPc(const sockaddr* a) {
+    if (a->sa_family == AF_INET) return (ntohl(reinterpret_cast<const sockaddr_in*>(a)->sin_addr.s_addr) >> 24) == 127;
+    return a->sa_family == AF_INET6 && IN6_IS_ADDR_LOOPBACK(&reinterpret_cast<const sockaddr_in6*>(a)->sin6_addr);
+}
+
 // A connection that speaks one JSON object per line.
 class Line {
 public:
@@ -172,6 +178,7 @@ public:
         hints.ai_socktype = SOCK_STREAM;
         if (getaddrinfo(host.c_str(), port.c_str(), &hints, &found) != 0) return false;
         for (addrinfo* a = found; a && !Open(); a = a->ai_next) {
+            if ((GuestClock::EverFaster() || std::getenv("WIICOMPILED_BOT_PREPARED")) && !OnThisPc(a->ai_addr)) continue;      // a faster clock or a made-up character is for a server on this PC: others play on the rest
             Socket s = ::socket(a->ai_family, a->ai_socktype, a->ai_protocol);
             if (s == kNoSocket) continue;
             SetBlocking(s, false);

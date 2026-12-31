@@ -23,6 +23,8 @@ bool AnyOpen();
 void Close(uint32_t player);
 bool Paused();                                                 // the game stands still because of the menus
 
+uint32_t Value(uint32_t player, uint32_t at);                  // of CMenuPcs, as this player's open menu has it; 0 when there is none
+
 // For the pictures between game frames (ffcc_smooth.cpp).
 void Memory(FfccSmooth::Regions& used);                        // what open menus use of the memory outside the game's own
 void PictureLists(std::vector<uint32_t>& lists);               // of open menus: CMenuPcs::Sprt2

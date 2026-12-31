@@ -456,6 +456,12 @@ void PictureLists(std::vector<uint32_t>& lists) {
     for (const Range& r : kOwn) { if (kMenuPcs + 0x84C >= r.at && kMenuPcs + 0x84C < r.at + r.size) { n += (kMenuPcs + 0x84C - r.at) / 4; break; } n += r.size / 4; }
     for (const Player& p : g_players) if (p.state == State::Open) { lists.push_back(p.own[n]); lists.push_back(p.own[n + 1]); }      // 0x84C and 0x850
 }
+uint32_t Value(uint32_t player, uint32_t at) {
+    if (player > 3 || g_players[player].state != State::Open) return 0;
+    size_t n = 0;
+    for (const Range& r : kOwn) { if (at >= r.at && at < r.at + r.size) return g_players[player].own[n + (at - r.at) / 4]; n += r.size / 4; }
+    return 0;
+}
 std::shared_ptr<void> Keep() {
     if (!AnyOpen()) return nullptr;
     const auto kept = std::make_shared<std::array<Player, 4>>();

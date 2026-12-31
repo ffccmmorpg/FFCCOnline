@@ -16,6 +16,7 @@
 #include "online_map.h"
 #include "online_make.h"
 #include "online_menu.h"
+#include "online_bot.h"
 #include "online_options.h"
 #include "online_monsters.h"
 #include "online_people.h"
@@ -202,6 +203,7 @@ void FollowFriends() {
     if (g_detour == Detour::Out && SceneName() == "ffcc_2") { Load("world"); g_detour = Detour::Back; }
     if (g_detour == Detour::Back && SceneName() == "world") g_detour = Detour::None;
     if (g_detour != Detour::None) return;
+    if (SceneName() == "ffcc_2") { g_following = false; g_mapSince = 0; return; }      // everybody has fallen: that page is left by its own way, which gives the health back
     if (std::string scene; g_loaded && !g_newcomers && TakeTravel(scene)) { g_following = false; Load(scene); return; }
     // Whoever is through with a level waits on the map for those who still choose their prizes there.
     const bool choosing = [] { const std::string from = PrizesFrom(SceneName()); return !from.empty() && from == Look().caravan.where; }();
@@ -227,7 +229,11 @@ void FollowFriends() {
 std::string ContinueWith(const std::string& next) {
     const Caravan caravan = Look().caravan;                      // we are nowhere on that page, so these are the others
     const std::string to = !caravan.where.empty() ? caravan.where : caravan.onMap ? "world" : "";
-    if (to.empty()) return next;
+    if (to.empty()) {
+        // Whoever came by "Join" entered at the friends' entrance, which is anywhere. A new start is at the front door, where the chalice is.
+        if (::Memory::Read32(ScriptVariable(59)) == 9) { ::Memory::Write32(ScriptVariable(59), 0); ::Memory::Write32(ScriptVariable(60), 0); }
+        return next;
+    }
     if (to != next) {
         ::Memory::Write32(ScriptVariable(59), 9);
         ::Memory::Write32(ScriptVariable(60), 1);
@@ -769,6 +775,7 @@ extern "C" void online_pad_80020494(CpuContext* ctx) {
     LooksPads(ctx, OnMap(), options);
     FfccMenus::Frame(ctx, menus, alone);
     if (FfccMenus::Paused() && g_travelling && g_loaded) PeopleWaiting();
+    BotFrame(ctx);
     PadFrame();
     KeepWithHost(ctx);
     LeaveOpening(ctx);

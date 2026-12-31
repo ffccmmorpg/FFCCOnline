@@ -1,3 +1,4 @@
+#include "guest_clock.h"
 #include "memory.h"
 #include "../project_guest_addresses.h"
 #include "guest_interrupt_context.h"
@@ -502,7 +503,7 @@ namespace {
 // no interval is ever counted twice or dropped between them.
 int64_t ConsumeAudioPollDeltaMicros()
 {
-    using Clock = std::chrono::steady_clock;
+    using Clock = GuestClock;
     static thread_local Clock::time_point lastPoll = Clock::now();
 
     const Clock::time_point now = Clock::now();

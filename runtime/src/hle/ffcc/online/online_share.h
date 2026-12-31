@@ -19,6 +19,7 @@ void ShareKeyOf(CpuContext* ctx, uint32_t monster);      // a monster killed bef
 uint32_t ScriptGlobal(int n);                            // addresses of the scripts' own variables
 uint32_t ScriptVar(uint32_t object, int n);
 int ScriptClass(const char* className);                  // -1: this scene has none
+std::string ScriptClassName(uint32_t object);
 void ScriptCall(CpuContext* ctx, uint32_t object, const char* name, std::initializer_list<uint32_t> args);     // a script's own function
 uint32_t ScriptObject(const char* className, int number);     // the object its script counts as `number`; 0: none
 void ShareLetGo(CpuContext* ctx, uint32_t stand);        // a friend's model is about to go: nothing may hang on it

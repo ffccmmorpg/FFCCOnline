@@ -1,4 +1,5 @@
 #include "online_options.h"
+#include "online_bot.h"
 #include "online_draw.h"
 #include "online_looks.h"
 #include "online_menu.h"
@@ -163,6 +164,13 @@ void OptionsPads(CpuContext* ctx, bool may) {
         g_page.mine = false;
     } else PageInput(uint16_t(down | (g_page.heldFor > 8 && g_page.heldFor % 3 == 0 ? held & (kUp | kDown) : 0)));
     PadOff();
+}
+
+std::string BotOptions() {
+    using namespace OptionsCode;
+    Json rows = Json::List();
+    if (g_page.open) for (int i = 0; i < kOptions; ++i) rows.Add(OptionValue(g_page.draft, i));
+    return Json().Set("open", g_page.open).Set("cursor", int64_t(g_page.cursor)).Set("mine", g_page.mine).Set("busy", bool(g_page.pending)).Set("rows", std::move(rows)).Dump();
 }
 
 void OptionsDraw(CpuContext* ctx, bool invite) {

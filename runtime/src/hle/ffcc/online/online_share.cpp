@@ -159,6 +159,7 @@ std::vector<std::array<float, 3>> g_friendsAt;      // those on their feet
 std::vector<std::array<float, 3>> g_hostAt;         // the host, when that is a friend
 uint32_t g_away = 0;                // our moogle, while the caravan does without him
 struct { bool walks = false; size_t count = 0; float x = 0, z = 0, vx = 0, vz = 0, stuckX = 1e9f, stuckZ = 1e9f; } g_fast;      // the fast moogle: the middle, how it moves, and where he gave up
+struct { std::vector<std::array<float, 3>> steps; size_t next = 0; bool on = false; } g_flight;      // the steps of player 1, for where he cannot walk
 int g_halted = 0, g_toOne = 0;      // frames: he wants to go on and cannot; he goes to somebody instead of the middle
 float g_moogle[4];
 bool g_moogleOrder = false;         // what the moogle was told to do, as this PC last set it
@@ -172,6 +173,9 @@ Heavy* ChaliceNow() { const auto it = g_heavy.find(kChaliceKind * 1000); return 
 bool ChaliceFollows() { const Heavy* h = g_shared ? ChaliceNow() : nullptr; return h && h->known && !Mine(*h); }
 bool InUse(uint32_t o) { const uint32_t m5 = Mem::Read32(Var(o, 5)); return Kind(o) == kKeyKind && (m5 == 306 || m5 == 78 || m5 == 64); }   // in a lock, or not found yet
 
+// Every level starts with the chalice in its player's hands and the moogle waiting: for a guest who comes to his friends that is
+// the level's doing, not his, and no reason to take the chalice and the moogle from those who have them.
+bool Arriving() { return g_host != g_me && (TalkJoining() || g_now - g_entered < 2 * kGameRate); }
 void Claim(int key, Heavy& h) {
     h.keeper = g_me; ++h.claim; h.known = false; h.marked = false; h.sentAt = -1000;
     RT_LOG(RT_TAG_OS) << "online: this PC keeps thing " << key << std::endl;
@@ -259,7 +263,7 @@ void HeavyFrame(CpuContext* ctx, const Scene& around) {
         const uint32_t moogle = chalice && !MoogleAway() ? Moogle() : 0;
         if (moogle && !Mine(h) && h.known) {
             // Our player has just given the moogle an order: from now on this PC decides.
-            if (const bool order = (Mem::Read8(kMoogle) & 0x80) != 0; order != g_moogleOrder) { g_moogleOrder = order; Unmark(h); Claim(key, h); }
+            if (const bool order = (Mem::Read8(kMoogle) & 0x80) != 0; order != g_moogleOrder && !Arriving()) { g_moogleOrder = order; Unmark(h); Claim(key, h); }
         }
         if (!Mine(h)) {
             if (h.known && !InUse(h.object)) Follow(ctx, key, h);
@@ -984,6 +988,7 @@ bool StandsMoogle(uint32_t object) { return object && object == ShareCode::Moogl
 uint32_t ScriptGlobal(int n) { return ShareCode::Global(n); }
 uint32_t ScriptVar(uint32_t object, int n) { return ShareCode::Var(object, n); }
 int ScriptClass(const char* className) { return ShareCode::ClassNumber(className); }
+std::string ScriptClassName(uint32_t object) { return ShareCode::ClassName(int16_t(::Memory::Read16(object + ShareCode::kClass))); }
 void ScriptCall(CpuContext* ctx, uint32_t object, const char* name, std::initializer_list<uint32_t> args) { ShareCode::Script(ctx, object, std::string(name), args); }
 uint32_t ScriptObject(const char* className, int number) {
     using namespace ShareCode;
@@ -1356,7 +1361,7 @@ void ShareAlone(CpuContext* ctx) {
 
 void ShareGone() {
     using namespace ShareCode;
-    g_friendsAt.clear(); g_hostAt.clear(); g_away = 0; g_halted = g_toOne = 0; g_fast = {};
+    g_friendsAt.clear(); g_hostAt.clear(); g_away = 0; g_halted = g_toOne = 0; g_fast = {}; g_flight.steps.clear(); g_flight.on = false;
     if (g_shared && g_any) { g_out.Set("a", g_where); Tell(g_out); }
     g_shared = false;
     g_heavy.clear(); g_loot.clear(); g_takenEarly.clear(); g_winners.clear(); g_grabs.clear(); g_gone.clear(); g_missing.clear(); g_lootTo = 0; g_aims.clear(); g_shown.clear();
@@ -1376,7 +1381,7 @@ using namespace FfccOnline;
 extern "C" void online_itemcarry_80125650(CpuContext* ctx) {
     using namespace ShareCode;
     const uint32_t item = ctx->gpr[3];
-    if (g_shared && !g_replaying && ctx->gpr[5] == 0 && IsHeavy(Kind(item)))
+    if (g_shared && !g_replaying && !(Kind(item) == kChaliceKind && Arriving()) && ctx->gpr[5] == 0 && IsHeavy(Kind(item)))
         if (Heavy& h = g_heavy[HeavyKey(item)]; !Mine(h)) Claim(HeavyKey(item), h);
     func_80125650(ctx);
 }
@@ -1484,6 +1489,36 @@ void MoogleFrame(CpuContext* ctx, uint32_t moogle, uint32_t leader, const std::a
     for (uint32_t i = 0; i < 3; ++i) { Mem::Write32(leader + kAt + i * 4, stands[i]); Mem::Write32(moogle + kWayTo + i * 4, way[i]); }
     Mem::Write32(moogle + kFarOff, off); Mem::Write32(kCircle, reach);
 }
+// Behind a corner or below a ledge he cannot walk on. Then he flies a little way: along the steps of player 1, who found
+// a way (g_flight), until he is near enough to walk again. The chalice comes with him.
+void Fly(uint32_t moogle, const std::array<float, 3>& to, float speed) {
+    const std::array<float, 3> at = {GetF(moogle + kAt), GetF(moogle + kAt + 4), GetF(moogle + kAt + 8)};
+    const float d = std::hypot(to[0] - at[0], to[1] - at[1], to[2] - at[2]), t = d > speed ? speed / d : 1;
+    PutAt(moogle, at[0] + (to[0] - at[0]) * t, at[1] + (to[1] - at[1]) * t, at[2] + (to[2] - at[2]) * t);
+}
+void Remember(uint32_t leader) {
+    const std::array<float, 3> at = {GetF(leader + kAt), GetF(leader + kAt + 4) + 1, GetF(leader + kAt + 8)};
+    auto& steps = g_flight.steps;
+    if (!steps.empty()) {
+        const float d = std::hypot(at[0] - steps.back()[0], at[1] - steps.back()[1], at[2] - steps.back()[2]);
+        if (d < 6) return;
+        if (d > 60) { steps.clear(); g_flight.on = false; }       // carried to another place
+    }
+    if (!g_flight.on)                                        // back at a place of before: the round in between is no part of the way
+        for (size_t i = 0; i < steps.size(); ++i)
+            if (std::hypot(at[0] - steps[i][0], at[1] - steps[i][1], at[2] - steps[i][2]) < 6) { steps.resize(i); break; }
+    steps.push_back(at);
+    if (steps.size() > 80) { steps.erase(steps.begin()); if (g_flight.next > 0) --g_flight.next; }
+}
+void TakeOff(uint32_t moogle) {
+    float best = 1e9f;
+    for (size_t i = 0; i < g_flight.steps.size(); ++i) {
+        const auto& p = g_flight.steps[i];
+        const float d = std::hypot(p[0] - GetF(moogle + kAt), p[1] - GetF(moogle + kAt + 4), p[2] - GetF(moogle + kAt + 8));
+        if (d <= best) { best = d; g_flight.next = i; }           // of two equally near ones the later one
+    }
+    g_flight.on = best < 60;
+}
 // The caravan's option "Fast": he goes as fast as the group does, faster when he is behind, and stops in its middle.
 constexpr float kRun = 2.0f, kSprint = 1.3f * kRun;                   // a frame; a player runs at the first
 constexpr float kAhead = 0.4f * kGameRate, kStart = kSprint * 3 / kGameRate;      // frames he looks ahead; what he gains a frame
@@ -1492,6 +1527,7 @@ void HurryMoogle(CpuContext* ctx, uint32_t moogle, uint32_t leader) {
     const float circle = GetF(kCircle), hx = GetF(moogle + kAt), hz = GetF(moogle + kAt + 8), was = GetF(kSpeedNow);
     const bool stays = (Mem::Read8(kMoogle) & 0x80) != 0, carries = Mem::Read32(moogle + kCarries) != 0;
     if (g_toOne > 0) --g_toOne;
+    Remember(leader);
     const Goal goal = MoogleGoal(moogle, leader, circle);
 
     const float mx = goal.at[0] - g_fast.x, mz = goal.at[2] - g_fast.z;
@@ -1505,13 +1541,49 @@ void HurryMoogle(CpuContext* ctx, uint32_t moogle, uint32_t leader) {
     const float gap = std::hypot(aim[0] - hx, aim[2] - hz), rest = goal.nearest < 16 ? 16.0f : 4.0f;       // not into somebody who stands there
     if (g_fast.walks) g_fast.walks = gap > rest;
     else g_fast.walks = gap > rest + 8 && std::hypot(goal.at[0] - g_fast.stuckX, goal.at[2] - g_fast.stuckZ) > 8;
-    g_halted = carries && !stays && g_fast.walks && Mem::Read32(moogle + kStateNow) == 0 && std::hypot(hx - x, hz - z) < 0.2f ? g_halted + 1 : 0;
-    x = hx; z = hz;
+    // Without it he is on his way to the chalice, and may be below a ledge that a mushroom has thrown it up to.
+    const uint32_t chalice = Mem::Read32(kChalice);
+    const auto held = [&] { for (uint32_t i = 0; i < 4; ++i) if (const uint32_t p = Player(i); p && Mem::Read32(p + kCarries) == chalice) return true; return false; };
+    const bool fetches = !carries && !stays && Valid(chalice) && !held();
+    const float way = fetches ? std::hypot(GetF(chalice + kAt) - hx, GetF(chalice + kAt + 8) - hz) : gap;
+    g_halted = (carries && g_fast.walks || fetches && way > 24) && !stays && Mem::Read32(moogle + kStateNow) == 0 && std::hypot(hx - x, hz - z) < 8 ? g_halted + 1 : 0;      // to and fro at a corner is no way either
+    if (!g_halted) { x = hx; z = hz; }
+    static int apart = 0;                                      // the moogle hangs, or does not want to: say what he thinks
+    apart = !stays && std::hypot(GetF(leader + kAt) - hx, GetF(leader + kAt + 8) - hz) > 45 ? apart + 1 : 0;
+    if (apart && apart % (2 * kGameRate) == 0)
+        RT_LOG(RT_TAG_OS) << "the moogle is far from us: at " << hx << " " << hz << " to " << aim[0] << " " << aim[2] << " gap " << gap << " carries " << carries << " fetches " << fetches << " for " << goal.count << " walks " << g_fast.walks << " state " << Mem::Read32(moogle + kStateNow)
+                          << " halted " << g_halted << " to one " << g_toOne << " flies " << g_flight.on << " step " << g_flight.next << "/" << g_flight.steps.size() << std::endl;
     if (g_halted > kGameRate) {
         g_halted = 0;
-        if (gap < 30) { g_fast.walks = false; g_fast.stuckX = goal.at[0]; g_fast.stuckZ = goal.at[2]; }       // near enough
-        else if (!g_friendsAt.empty()) { g_toOne = g_toOne > 0 ? 0 : 4 * kGameRate; Mem::Write32(kTrail, 0); Mem::Write32(kTrail + 4, 0); }
+        if (fetches) {
+            TakeOff(moogle);
+            if (!g_flight.on) { g_flight.on = true; g_flight.next = g_flight.steps.size(); }       // no trail of player 1 passes here: straight to it
+        }
+        else if (gap < 30) { g_fast.walks = false; g_fast.stuckX = goal.at[0]; g_fast.stuckZ = goal.at[2]; }       // near enough
+        else if (g_friendsAt.empty() || g_toOne > 0) TakeOff(moogle);
+        else { g_toOne = g_toOne > 0 ? 0 : 4 * kGameRate; Mem::Write32(kTrail, 0); Mem::Write32(kTrail + 4, 0); }
     }
+    const float hy = GetF(moogle + kAt + 4);
+    if (!stays && GetF(leader + kAt + 4) - hy > 400) { PutAt(moogle, GetF(leader + kAt), GetF(leader + kAt + 4) + 1, GetF(leader + kAt + 8)); g_flight.on = false; }      // he has fallen out of the level
+    else if (g_flight.on && fetches) {                       // along the way of player 1 and then all the way to the chalice: where that lies, there is ground
+        const std::array<float, 3> lies = {GetF(chalice + kAt), GetF(chalice + kAt + 4), GetF(chalice + kAt + 8)};
+        const bool there = g_flight.next >= g_flight.steps.size() || way <= rest;
+        const auto to = there ? lies : g_flight.steps[g_flight.next];
+        if (!there && std::hypot(to[0] - hx, to[2] - hz) < 3) ++g_flight.next;
+        MoogleFrame(ctx, moogle, leader, {hx, hy, hz}, 1e6f);
+        PutF(kSpeedNow, 0);
+        if (std::hypot(lies[0] - hx, lies[1] - hy, lies[2] - hz) < 8) g_flight.on = false; else Fly(moogle, to, kRun);
+        return;
+    }
+    if (g_flight.on && carries && !stays && g_flight.next < g_flight.steps.size() && gap > rest) {
+        const auto& to = g_flight.steps[g_flight.next];
+        if (std::hypot(to[0] - hx, to[2] - hz) < 3) ++g_flight.next;
+        MoogleFrame(ctx, moogle, leader, {hx, GetF(moogle + kAt + 4), hz}, 1e6f);
+        PutF(kSpeedNow, 0);
+        Fly(moogle, to, kRun);
+        return;
+    }
+    g_flight.on = false;
     const uint32_t pushes = Mem::Read32(kPushes);
     MoogleFrame(ctx, moogle, leader, aim, !carries ? circle : g_fast.walks ? 0.01f : 1e6f);
     if (stays || carries != (Mem::Read32(moogle + kCarries) != 0)) return;
@@ -1550,7 +1622,12 @@ extern "C" void online_moogle_8011a94c(CpuContext* ctx) {
     ctx->gpr[1] -= 0x100;
     if (Mem::Read32(moogle + kStateNow) == 2) Call(ctx, 0x80127838, {moogle, 0, 0, 0});
     const float dx = g_moogle[0] - GetF(moogle + kAt), dy = g_moogle[1] - GetF(moogle + kAt + 4), dz = g_moogle[2] - GetF(moogle + kAt + 8), gap = std::hypot(dx, dz);
-    if (gap > 90) PutAt(moogle, g_moogle[0], g_moogle[1], g_moogle[2]);
+    static float x = 0, z = 0;
+    static int halted = 0;                                                       // an edge that the other one has come around
+    halted = gap > 10 && (halted > 6 || std::hypot(GetF(moogle + kAt) - x, GetF(moogle + kAt + 8) - z) < 0.3f) ? halted + 1 : 0;
+    x = GetF(moogle + kAt); z = GetF(moogle + kAt + 8);
+    if (gap > 90 || std::abs(dy) > 60) PutAt(moogle, g_moogle[0], g_moogle[1], g_moogle[2]);
+    else if (halted > 6 || dy > 8) Fly(moogle, {g_moogle[0], g_moogle[1], g_moogle[2]}, 5.0f);
     else if (gap > 1) { ctx->fpr[1].d = std::min(gap * 0.22f, 5.0f); Call(ctx, kMoveVec, {moogle, Place(dx, dy, dz), 1, 1, 0, 1}); }
     else PutF(moogle + kTurnGoal, g_moogle[3]);
     *ctx = *registers;

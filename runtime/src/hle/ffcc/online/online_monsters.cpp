@@ -169,6 +169,7 @@ void Hear(CpuContext* ctx, const Told& t) {
         const uint32_t object = slot >= 0 ? Object(slot) : 0;
         if (!object || v[2].Int() != Kind(object) || Hp(object) == 0) continue;
         const int a = int(std::clamp<int64_t>(v[3].Int(), -65535, 65535));
+        if (what == kEventHit && a > 0) g_monsters[slot].hitAt = g_now;      // the host's next word on its health may still be from before this blow
         if (what == kEventHit && a > 0) Hurt(ctx, object, a, Follows(slot) || v.size() < 5 ? 0 : Stand(t.from + "/" + std::to_string(v[4].Int())));
         if (what == kEventDead) Hurt(ctx, object, Hp(object));
         if (what == kEventStatus && v.size() >= 5 && a >= 0 && a < 39) {
