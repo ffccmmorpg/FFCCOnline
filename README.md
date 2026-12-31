@@ -8,10 +8,17 @@
 > **Practically everything added in this fork was made with AI** (Anthropic's Claude): code, testing and this readme, directed and
 > play-tested by a person. The projects it is built on are other people's work, see the [credits](#credits).
 
-An unofficial fan project that runs the GameCube game natively on Windows, made for playing it together: one to four players on
-one screen, and caravans that travel together online. It can also use the upgraded textures and the extra characters of the mobile version. No Game Boy Advances, no link cables, no emulator.
+An unofficial fan project that runs the GameCube game natively on Windows, made for one to four players together, on one screen or online.
+What sets it apart:
 
-**You need your own dumped disc, European, American or Japanese.** Nothing from the game is in this repository or in the setup.
+- **A world with other players in it.** Meet other caravans in towns, see their ghosts in levels and follow them on the world map.
+- **No Game Boy Advances, not even emulated ones.** Everybody plays directly with a controller and has a full menu of their own.
+- **Assets from the official remaster.** Sharper textures, seasonal levels and new character looks, from your own copy of the mobile version.
+- **Online without the hassle.** Two public servers are ready to use, with no ports to open. Join a caravan from the game or
+  [the web page](https://ffcconline.duckdns.org), even halfway through a level.
+- **European, American and Japanese discs**, and players of all three can travel together.
+
+**You need your own dumped disc.** Nothing from the game is in this repository or in the setup.
 
 ## Multiplayer
 
