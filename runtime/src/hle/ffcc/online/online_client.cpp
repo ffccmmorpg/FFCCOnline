@@ -1,3 +1,4 @@
+#include "guest_clock.h"
 #include "../ffcc_rate.h"
 #include "online_client.h"
 
@@ -156,6 +157,11 @@ void SplitAddress(const std::string& address, std::string& host, std::string& po
     }
 }
 
+bool OnThisPc(const sockaddr* a) {
+    if (a->sa_family == AF_INET) return (ntohl(reinterpret_cast<const sockaddr_in*>(a)->sin_addr.s_addr) >> 24) == 127;
+    return a->sa_family == AF_INET6 && IN6_IS_ADDR_LOOPBACK(&reinterpret_cast<const sockaddr_in6*>(a)->sin6_addr);
+}
+
 // A connection that speaks one JSON object per line.
 class Line {
 public:
@@ -172,6 +178,7 @@ public:
         hints.ai_socktype = SOCK_STREAM;
         if (getaddrinfo(host.c_str(), port.c_str(), &hints, &found) != 0) return false;
         for (addrinfo* a = found; a && !Open(); a = a->ai_next) {
+            if ((GuestClock::EverFaster() || std::getenv("WIICOMPILED_BOT_PREPARED")) && !OnThisPc(a->ai_addr)) continue;      // a faster clock or a made-up character is for a server on this PC: others play on the rest
             Socket s = ::socket(a->ai_family, a->ai_socktype, a->ai_protocol);
             if (s == kNoSocket) continue;
             SetBlocking(s, false);
@@ -272,6 +279,7 @@ std::vector<Member> ReadMembers(const Json& j) {
         out.push_back({m["name"].Text(), int(m["tribe"].Int()) & 3, int(m["gender"].Int()) & 1, int(m["look"].Int()) & 3,
                        int(m["trade"].Int()) & 7, m["online"].True(), m["out"].True(), int(std::clamp<int64_t>(m["n"].Int(1), 1, 4)), {}});
         out.back().head = m["head"].True();
+        out.back().id = m["id"].Text();
         out.back().ready = int(std::clamp<int64_t>(m["b"].Int(), 0, 3));
         for (const Json& o : m["mates"].Items())
             if (out.back().mates.size() < 3) out.back().mates.push_back({o["name"].Text(), int(o["tribe"].Int()) & 3, int(o["gender"].Int()) & 1, int(o["look"].Int()) & 3});
@@ -488,7 +496,10 @@ struct Session {
         std::lock_guard f(files);
         if (caravanId.empty() || held["id"].Text() != caravanId || !OtherOptions(held, c)) return;
         WriteOptions(held, c);
-        if (out && !Keep(held)) Trouble("The caravan's options could not be saved to this PC!");
+        Json own;
+        if (out) { if (!Keep(held)) Trouble("The caravan's options could not be saved to this PC!"); }
+        else if (ReadJson(CopyFile(caravanId), own) && own["id"].Text() == caravanId && !WriteJson(CopyFile(caravanId), WriteOptions(own, c)))       // still in camp: the progress is not ours yet
+            Trouble("The caravan's options could not be saved to this PC!");
         if (!pending.IsObject()) return;
         WriteOptions(pending, c);
         WriteJson(UnsentFile(caravanId), pending);
@@ -557,6 +568,7 @@ struct Session {
         view.caravan = ReadCaravan(reply["caravan"]);
         view.caravan.id = id;
         view.members = ReadMembers(reply["members"]);
+        view.me = reply["me"].Text();
         return true;
     }
 
@@ -645,7 +657,7 @@ struct Session {
             std::function<void()> job;
             {
                 std::unique_lock g(lock);
-                wake.wait_for(g, std::chrono::milliseconds(out ? 10 : 100), [this] { return stop || myselfNew || !tells.empty() || !jobs.empty(); });
+                wake.wait_for(g, std::chrono::milliseconds(out ? 10 : 100), [this] { return stop || !jobs.empty() || (line.Open() && (myselfNew || !tells.empty())); });
                 if (!jobs.empty()) { job = std::move(jobs.front()); jobs.pop_front(); }
                 else if (stop) break;
             }
@@ -989,6 +1001,7 @@ void Tell(const Json& what) {
     s.wake.notify_all();
 }
 std::vector<Told> TakeTold() { Session& s = Current(); std::lock_guard g(s.lock); return std::exchange(s.told, {}); }
+std::string MyMember() { Session& s = Current(); std::lock_guard g(s.lock); return s.view.me; }
 Scene Around() { Session& s = Current(); std::lock_guard g(s.lock); return s.scene; }
 
 void LeaveCaravan() {

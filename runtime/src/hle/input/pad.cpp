@@ -1,4 +1,5 @@
 #include "../ffcc/ffcc_controls.h"
+#include "../ffcc/online/online_bot.h"
 #include "../ffcc/ffcc_smooth.h"
 #include "hle_stubs.h"
 #include "hle/project_guest_addresses.h"
@@ -147,6 +148,13 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
             statuses[0].err = PAD_ERR_NONE; statuses[0].button = static_cast<uint16_t>(btn);
             statuses[0].stickX = static_cast<int8_t>(sx); statuses[0].stickY = static_cast<int8_t>(sy);
             t += used + (t[used] == ',');
+        }
+        for (int port = 0; port < PAD_CHANMAX; ++port) {
+            uint16_t held = 0;
+            int8_t sx = 0, sy = 0;
+            if (!FfccBotPad(port, held, sx, sy)) continue;
+            statuses[port] = {};
+            statuses[port].button = held; statuses[port].stickX = sx; statuses[port].stickY = sy;
         }
         const char* padFile = tape ? nullptr : std::getenv("WIICOMPILED_PAD_FILE");
         for (int port = 0; padFile != nullptr && port < PAD_CHANMAX; ++port) {

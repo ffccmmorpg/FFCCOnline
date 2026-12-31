@@ -81,6 +81,7 @@ int g_now = 0, g_toldAt = -1000, g_frames = 0, g_idle = 0;
 bool g_ring = false, g_together = false, g_over = false, g_drawing = false, g_news = false;
 struct Place { float x, y, alpha; int number; };
 std::vector<Place> g_places;                     // too high for the game's picture
+std::string g_from;                              // where we have had our prizes
 std::string g_line;                              // whose turn it is
 std::string g_sign;                              // the last sign of life of whoever we wait for
 int g_signAt = 0;
@@ -157,12 +158,16 @@ void Settle(CpuContext* ctx, const Scene& around) {               // the host's 
     int total = 0;
     for (const Entry& e : all) { total += e.card->total; inputs += ";" + e.pc + "," + std::to_string(e.card->slot) + "," + std::to_string(e.card->total) + "," + std::to_string(e.card->artifact); }
     for (const auto& [name, items] : found) for (const int item : items) inputs += "." + std::to_string(item);
+    const int rule = CurrentJourney().caravan.prizes;
+    if (g_plan.known && rule != g_plan.rule && g_mine.picks.empty() && std::all_of(g_friends.begin(), g_friends.end(), [](const auto& f) { return f.second.picks.empty(); })) {
+        g_plan.rule = rule; g_news = true;                         // changed in the level: it counts until somebody has chosen
+    }
     if (all.empty() || (g_plan.known && inputs == g_inputs)) return;
     g_inputs = inputs;
 
     Plan plan;
     plan.known = true;
-    plan.rule = CurrentJourney().caravan.prizes;
+    plan.rule = g_plan.known ? g_plan.rule : rule;
     plan.items.fill(-1);
     size_t n = 0;
     for (const auto& [name, items] : found) for (const int item : items) if (n < 4) plan.items[n++] = item;
@@ -303,7 +308,9 @@ void Begin(CpuContext* ctx) {                                      // in the mid
     g_ring = true;
     g_me = around.me;
     g_frames = g_idle = 0;
-    g_together = g_plan.known && std::any_of(around.others.begin(), around.others.end(), [&](const Traveller& t) { return Friend(t, around); });
+    // The server lists nobody whose body has been put away, but it counts them; whoever has told of their scores is still with us.
+    g_together = g_plan.known && (std::any_of(around.others.begin(), around.others.end(), [&](const Traveller& t) { return Friend(t, around); }) ||
+        (around.friends > 1 && std::any_of(g_plan.order.begin(), g_plan.order.end(), [&](const Turn& t) { return t.pc != g_me && g_friends.count(t.pc); })));
     if (!g_together) { g_plan = Plan(); g_plan.rule = CurrentJourney().caravan.prizes; }
     for (auto& [pc, side] : g_friends) { side.seen = 0; side.passed = false; }
     g_sign.clear();
@@ -388,6 +395,24 @@ void PrizesFrame(CpuContext* ctx, const Scene& around, const std::string& area) 
     if (g_news || g_now - g_toldAt > 75) Say();
 }
 
+const std::string& PrizesFrom(const std::string& now) {
+    using namespace PrizeCode;
+    if (!now.empty() && now != g_from && now != "world" && now.rfind("farewell", 0) != 0 && now.rfind("ffcc_", 0) != 0) g_from.clear();
+    return g_from;
+}
+bool PrizesKnown() { return PrizeCode::g_plan.known; }
+
+// After a level whose tree gives no myrrh the script puts the players away before the choice begins. What was agreed until then
+// counts; without bodies there are no scores of ours to tell any more.
+void PrizesApart(const Scene& around, const std::string& area) {
+    using namespace PrizeCode;
+    ++g_now;
+    g_area = area;
+    for (const Told& t : TakeTold()) if ((*t.what)["a"].Text() == area) PrizesHear(t, around);
+    const bool waited = std::any_of(g_friends.begin(), g_friends.end(), [](const auto& f) { return f.second.ring; });
+    if (g_over ? g_together && waited && g_now - g_toldAt > 25 : g_news || g_now - g_toldAt > 75) Say();
+}
+
 void PrizesGone() {
     using namespace PrizeCode;
     if (g_ring) return;                                            // until the choice is over
@@ -467,6 +492,7 @@ extern "C" void online_destroybonus_8013d410(CpuContext* ctx) {
     func_8013D410(ctx);
     if (!g_ring) return;
     g_ring = g_mine.ring = false;
+    g_from = SceneName();
     g_over = true;                                                 // nothing more to tell until the next level
     g_line.clear();
 }

@@ -14,6 +14,9 @@ class Painter;
 
 void PrizesHear(const Told& told, const Scene& around);
 void PrizesFrame(CpuContext* ctx, const Scene& around, const std::string& area);
+bool PrizesKnown();                                      // the caravan has its common list
+void PrizesApart(const Scene& around, const std::string& area);    // the level is over and the players' bodies are gone
+const std::string& PrizesFrom(const std::string& now);     // the level we have had our prizes from, until we are somewhere else than on the map
 void PrizesGone();                                       // the scene is thrown away
 void PrizesDraw(Painter& p);
 bool PrizesOpen();

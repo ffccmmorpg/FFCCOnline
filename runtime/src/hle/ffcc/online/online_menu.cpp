@@ -4,6 +4,7 @@
 #include "online_make.h"
 #include "online_slots.h"
 #include "online_menu.h"
+#include "online_bot.h"
 #include "online_options.h"
 #include "online_draw.h"
 
@@ -394,6 +395,7 @@ struct Ways { bool join = false, setOut = false; };
 } // namespace
 bool Mine(const Member& m) {
     const Character& me = g_journey.who;
+    if (const std::string id = MyMember(); !id.empty() && !m.id.empty()) return m.online && m.id == id;       // two may look and be called the same
     return m.online && m.name == me.name && m.tribe == me.tribe && m.gender == me.gender && m.look == me.look && m.trade == me.trade;
 }
 namespace {
@@ -883,6 +885,31 @@ MakeOrder MakeWanted() {
     if (CreatingLocal()) { o.map = true; o.slot = g.slot; o.player = g.player; }
     else if (g.made) { o.slot = NewSlot(); o.player = g.player; o.others = Roster(); }
     return o;
+}
+// What the page shows, for a player outside the game (online_bot.h).
+std::string BotMenu() {
+    Json j;
+    j.Set("page", int64_t(g.page));
+    if (g.page == Page::Closed) return j.Dump();
+    const View v = Look();
+    int count = 0;
+    Json rows = Json::List();
+    switch (g.page) {
+    case Page::Mode: count = 2; break;
+    case Page::Servers: count = int(g.servers.size()); for (const SavedServer& s : g.servers) rows.Add(s.address + (StatusOf(s.address).state == ServerStatus::Online ? " online" : "")); break;
+    case Page::Caravans: count = int(g.own.size()); for (const Caravan& c : g.own) rows.Add(c.name); break;
+    case Page::OpenCaravans: count = int(v.caravans.size()); for (const Caravan& c : v.caravans) rows.Add(c.name); break;
+    case Page::Characters: count = int(g.characters.size()); for (const Character& c : g.characters) rows.Add(c.name); break;
+    case Page::Options: count = kOptions; for (int i = 0; i < kOptions; ++i) rows.Add(OptionValue(g.options, i)); break;
+    case Page::Camp: for (const Member& m : v.members) if (m.online) { rows.Add(m.name); ++count; } break;
+    default: break;
+    }
+    const Ways ways = g.page == Page::Camp ? CampWays(v) : Ways();
+    j.Set("cursor", int64_t(g.cursor)).Set("count", int64_t(count)).Set("rows", std::move(rows)).Set("busy", bool(g.pending)).Set("join", ways.join).Set("setout", ways.setOut);
+    j.Set("may", g.page == Page::Options && MayChange());
+    if (g.dialog.open) j.Set("dialog", g.dialog.text).Set("question", g.dialog.question).Set("choice", int64_t(g.dialog.choice));
+    if (g.field.open) j.Set("field", g.field.title).Set("text", g.field.text).Set("row", int64_t(g.field.row)).Set("column", int64_t(g.field.column));
+    return j.Dump();
 }
 uint16_t TakeMakeButtons() { return std::exchange(g.making, uint16_t(0)); }
 void MakeDone(const Character* c) {

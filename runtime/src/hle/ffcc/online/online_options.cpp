@@ -1,4 +1,5 @@
 #include "online_options.h"
+#include "online_bot.h"
 #include "online_draw.h"
 #include "online_menu.h"
 #include "online_people.h"
@@ -33,6 +34,7 @@ struct {
     std::string trouble;
 } g_page;
 
+bool OnLine() { const View v = Look(); return v.connected && v.joined; }
 bool IsHost(const View& v) { return std::any_of(v.members.begin(), v.members.end(), [](const Member& m) { return m.head && Mine(m); }); }
 
 constexpr uint32_t kFirstPad = 0x80244140u + 4, kPadStep = 0x54;
@@ -153,6 +155,13 @@ void OptionsPads(bool may) {
     PadOff();
 }
 
+std::string BotOptions() {
+    using namespace OptionsCode;
+    Json rows = Json::List();
+    if (g_page.open) for (int i = 0; i < kOptions; ++i) rows.Add(OptionValue(g_page.draft, i));
+    return Json().Set("open", g_page.open).Set("cursor", int64_t(g_page.cursor)).Set("mine", g_page.mine).Set("busy", bool(g_page.pending)).Set("rows", std::move(rows)).Dump();
+}
+
 void OptionsDraw(CpuContext* ctx, bool invite) {
     using namespace OptionsCode;
     if (g_page.sound && !FfccSmooth::Drawing()) PlaySound(ctx, std::exchange(g_page.sound, 0));
@@ -179,7 +188,7 @@ void OptionsDraw(CpuContext* ctx, bool invite) {
     }
     const auto fit = [&](float y, const std::string& s, int tint) { p.Line(320, y, s, tint, std::min(0.65f, 0.65f * 476 / std::max(1.0f, p.Width(s, 0.65f))), 0.5f); };
     fit(314, g_page.trouble.empty() ? OptionHelp(g_page.draft, g_page.cursor) : g_page.trouble, g_page.trouble.empty() ? kCream : kGold);
-    fit(342, g_page.pending ? "One moment..." : g_page.mine ? FfccControls::Hint("LEFT, RIGHT: Change   B: Done", 0) : FfccControls::Hint("Only the caravan's host can change these.   B: Back", 0), kGold);
+    fit(342, g_page.pending ? "One moment..." : g_page.mine ? FfccControls::Hint("LEFT, RIGHT: Change   B: Done", 0) : FfccControls::Hint(OnLine() ? "Only the caravan's host can change these.   B: Back" : "This needs the connection to the server.   B: Back", 0), kGold);
 }
 
 } // namespace FfccOnline

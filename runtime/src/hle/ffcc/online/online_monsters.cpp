@@ -169,6 +169,7 @@ void Hear(CpuContext* ctx, const Told& t) {
         const uint32_t object = slot >= 0 ? Object(slot) : 0;
         if (!object || v[2].Int() != Kind(object) || Hp(object) == 0) continue;
         const int a = int(std::clamp<int64_t>(v[3].Int(), -65535, 65535));
+        if (what == kEventHit && a > 0) g_monsters[slot].hitAt = g_now;      // the host's next word on its health may still be from before this blow
         if (what == kEventHit && a > 0) Hurt(ctx, object, a, Follows(slot) || v.size() < 5 ? 0 : Stand(t.from + "/" + std::to_string(v[4].Int())));
         if (what == kEventDead) Hurt(ctx, object, Hp(object));
         if (what == kEventStatus && v.size() >= 5 && a >= 0 && a < 39) {
@@ -312,7 +313,7 @@ void ForgetLevel() {
     g_endAt = g_now;
 }
 
-void MonstersGone() {
+void MonstersGone(bool prizesStay) {
     using namespace MonsterCode;
     if (g_shared && g_eventCount) Tell(Json().Set("a", g_where).Set("e", g_events));      // the last blow may start the ending at once
     for (Monster& m : g_monsters) m = Monster();
@@ -322,13 +323,13 @@ void MonstersGone() {
     g_where.clear(); g_host.clear();
     LevelGone();
     ShareGone();
-    PrizesGone();
+    if (!prizesStay) PrizesGone();
 }
 
 void MonstersFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     using namespace MonsterCode;
     ++g_now;
-    if (g_where != area) { MonstersGone(); g_where = area; g_entered = g_now; g_home = nullptr; NoteHomes(); TakeTold(); return; }
+    if (g_where != area) { MonstersGone(g_where.empty()); g_where = area; g_entered = g_now; g_home = nullptr; NoteHomes(); TakeTold(); return; }
     NoteHomes();
     bool company = around.area == area &&
         std::any_of(around.others.begin(), around.others.end(), [&](const Traveller& t) { return t.caravan == around.caravan; });

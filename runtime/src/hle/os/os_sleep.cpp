@@ -1,6 +1,7 @@
 // OSSleepTicks / OSSleepThread parking plus the host-side sleep-timer table.
 
 #include <algorithm>
+#include "guest_clock.h"
 #include "../ffcc/ffcc_watch.h"
 #include <atomic>
 #include <chrono>
@@ -63,7 +64,7 @@ void ClearOutstandingPark(uint32_t threadPtr)
 
 void ScheduleSleepTimer(uint32_t threadPtr, uint64_t ticks)
 {
-    using Clock = std::chrono::steady_clock;
+    using Clock = GuestClock;
 
     const auto duration = TimeBaseContract::TicksToDuration(ticks);
     const auto deadline = Clock::now() + duration;
@@ -77,7 +78,7 @@ void ScheduleSleepTimer(uint32_t threadPtr, uint64_t ticks)
 
 bool ProcessSleepTimers(CpuContext* cpu)
 {
-    using Clock = std::chrono::steady_clock;
+    using Clock = GuestClock;
 
     // Pop and process ONE due timer at a time, straight from the shared table. Resuming a
     // sleeper re-enters the scheduler (OSResumeThread -> SelectThread) and can switch fibers
@@ -345,7 +346,7 @@ bool SchedulerCanSwitchAway()
 // not. Report once per wait queue and escalate if a site stays wedged long enough to read as a freeze.
 void ReportUnparkableSleep(uint32_t queuePtr, uint32_t thread)
 {
-    using Clock = std::chrono::steady_clock;
+    using Clock = GuestClock;
 
     // thread_local rather than static: guest scheduling normally runs on one
     // host thread, but this is reachable from the host frame loop too and a

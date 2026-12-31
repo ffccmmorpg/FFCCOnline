@@ -1,3 +1,4 @@
+#include "guest_clock.h"
 #include "hle_stubs.h"
 #include "ffcc/ffcc_stats.h"
 #include "ffcc/ffcc_watch.h"
@@ -62,7 +63,7 @@ std::atomic_bool g_auroraFrameHadWork{false};
 namespace {
 
 using namespace std::chrono_literals;
-using Clock = std::chrono::steady_clock;
+using GameClock = GuestClock;
 
 constexpr uint32_t kGuestGxRenderModeCopyBytes = 0x39;
 
@@ -114,7 +115,7 @@ struct ViState {
     uint32_t xfbWidth = 640;
     uint32_t xfbHeight = 480;
     bool fieldOdd = false;
-    Clock::time_point lastRetrace = Clock::now();
+    GameClock::time_point lastRetrace = GameClock::now();
     std::chrono::microseconds retraceInterval{16666us}; // ~60 Hz
     bool hasValidXfb = false; // True once we've received at least one GXCopyDisp
     uint32_t readyXfb = 0;    // XFB address from the most recent GXCopyDisp
@@ -173,9 +174,10 @@ std::chrono::microseconds IntervalForFormat(uint32_t tvFormat) {
 // presenter spin window). Larger windows burn a core for no visible gain.
 constexpr std::chrono::microseconds kFinalSpinWindow{500};
 
-void SleepPreciselyUntil(Clock::time_point deadline, bool finishWithSpin = false,
+void SleepPreciselyUntil(GameClock::time_point deadline, bool finishWithSpin = false,
                          std::chrono::microseconds spinWindow = 750us) {
-    const auto now = Clock::now();
+    deadline = GameClock::RealTime(deadline);                      // the thread sleeps by the wall's clock
+    const auto now = GameClock::Real::now();
     if (now >= deadline) {
         return;
     }
@@ -212,13 +214,13 @@ void SleepPreciselyUntil(Clock::time_point deadline, bool finishWithSpin = false
         std::this_thread::sleep_until(deadline);
         return;
     }
-    if (Clock::now() < timerDeadline) {
+    if (GameClock::Real::now() < timerDeadline) {
         std::this_thread::sleep_until(timerDeadline);
     }
     // This runs only for the final fraction of a VI interval. Do not yield the
     // host thread here: a scheduler quantum is larger than the remaining
     // budget and would recreate the 17-18 ms sawtooth this path removes.
-    while (Clock::now() < deadline) {
+    while (GameClock::Real::now() < deadline) {
 #if defined(_WIN32)
         YieldProcessor();
 #endif
@@ -261,7 +263,7 @@ void EnsureInitializedLocked() {
         g_vi.tvFormat = g_vi.pendingTvFormat = GuestAddr::ViDefaultTvFormat;  // what VIInit reads from the IPL-set DCR
     }
     g_vi.retraceInterval = IntervalForFormat(g_vi.tvFormat);
-    g_vi.lastRetrace = Clock::now();
+    g_vi.lastRetrace = GameClock::now();
     WriteGuestStateLocked();
 }
 
@@ -280,7 +282,7 @@ static std::atomic<bool> s_inAdvanceRetrace{false};
 // end the freshly pre-warmed empty frame and show it as a black frame group.
 static std::atomic<bool> s_presentSequenceActive{false};
 
-void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool serviceAurora) {
+void AdvanceRetrace(CpuContext* ctx, GameClock::time_point retraceStamp, bool serviceAurora) {
     // Prevent re-entry - this can happen if OSWakeupThread triggers SelectThread
     // which goes idle and calls ProcessTimerEvents again
     if (s_inAdvanceRetrace.exchange(true)) {
@@ -405,8 +407,8 @@ bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora)
     bool advancedAny = false;
 
     for (int catchUpCount = 0; catchUpCount < maxToProcess; ++catchUpCount) {
-        Clock::time_point target;
-        auto now = Clock::now();
+        GameClock::time_point target;
+        auto now = GameClock::now();
         {
             std::lock_guard<std::mutex> lock(g_viMutex);
             if (!g_vi.initialized) {
@@ -432,7 +434,7 @@ bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora)
 // has arrived, so the guest's retrace callbacks (AsyncDisplay's counters and
 // friends) run. VI_HLE_PollRetrace below is the time-driven counterpart.
 void VI_HLE_ForceRetrace(CpuContext* ctx) {
-    Clock::time_point target;
+    GameClock::time_point target;
     {
         std::lock_guard<std::mutex> lock(g_viMutex);
         EnsureInitializedLocked();
@@ -477,14 +479,14 @@ void VI_HLE_ProcessRetracesDeferred(int maxToProcess) {
 }
 
 void VI_HLE_WaitForNextRetracePoll() {
-    Clock::time_point retraceDeadline;
+    GameClock::time_point retraceDeadline;
     {
         std::lock_guard<std::mutex> lock(g_viMutex);
         EnsureInitializedLocked();
         retraceDeadline = g_vi.lastRetrace + g_vi.retraceInterval;
     }
 
-    const auto now = Clock::now();
+    const auto now = GameClock::now();
     if (now >= retraceDeadline) {
         return;
     }
@@ -510,10 +512,10 @@ uint64_t s_lastPresentAnchorNanos = 0;
 
 // Sleeps to the same VI retrace boundary VIWaitForRetrace targets, servicing alarms every 1 ms so audio
 // DMA and timers keep running, then delivers that retrace so guest logic starts exactly on the grid.
-void PaceToRetraceBoundary(Clock::time_point deadline) {
+void PaceToRetraceBoundary(GameClock::time_point deadline) {
     constexpr auto kServiceSlice = 1ms;
     for (;;) {
-        const auto now = Clock::now();
+        const auto now = GameClock::now();
         if (now >= deadline) {
             break;
         }
@@ -547,7 +549,7 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
     struct SequenceGuard {
         ~SequenceGuard() { s_presentSequenceActive.store(false, std::memory_order_release); }
     } sequenceGuard;
-    Clock::time_point paceDeadline{};
+    GameClock::time_point paceDeadline{};
     bool paceThisFrame = false;
     if (paceToRetrace) {
         uint64_t baseNanos = 0;
@@ -583,7 +585,7 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
             anchorNanos = s_lastPresentAnchorNanos + intervalNanos;
         }
         s_lastPresentAnchorNanos = anchorNanos;
-        aurora_set_present_schedule(anchorNanos, intervalNanos);
+        if (GameClock::Speed() == 1) aurora_set_present_schedule(anchorNanos, intervalNanos); else aurora_set_present_schedule(0, 0);
     } else {
         // Retrace-context presents (VI black, boot) have no display period of
         // their own to subdivide; present as soon as the frame is ready. The
@@ -916,7 +918,7 @@ extern "C" void VIGetCurrentLine_HLE_801bac48(CpuContext* ctx)
 {
     uint32_t height = 480;
     std::chrono::microseconds interval{16666us};
-    Clock::time_point last;
+    GameClock::time_point last;
     {
         std::lock_guard<std::mutex> lock(g_viMutex);
         EnsureInitializedLocked();
@@ -924,7 +926,7 @@ extern "C" void VIGetCurrentLine_HLE_801bac48(CpuContext* ctx)
         interval = g_vi.retraceInterval;
         last = g_vi.lastRetrace;
     }
-    const auto now = Clock::now();
+    const auto now = GameClock::now();
     const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(now - last);
     uint32_t line = 0;
     if (interval.count() > 0 && height > 0) {
@@ -970,7 +972,7 @@ extern "C" void VIWaitForRetrace_HLE_801b99ec(CpuContext* ctx)
         OS__RestoreInterrupts_801a65d4(irqState);
     } else {
         std::chrono::microseconds interval{16666us};
-        Clock::time_point target;
+        GameClock::time_point target;
         {
             std::lock_guard<std::mutex> lock(g_viMutex);
             EnsureInitializedLocked();
@@ -978,7 +980,7 @@ extern "C" void VIWaitForRetrace_HLE_801b99ec(CpuContext* ctx)
             target = g_vi.lastRetrace + interval;
         }
 
-        const auto now = Clock::now();
+        const auto now = GameClock::now();
         if (now < target) {
             SleepPreciselyUntil(target, true);
         }

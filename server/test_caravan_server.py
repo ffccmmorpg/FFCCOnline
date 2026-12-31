@@ -77,6 +77,25 @@ class Meeting(unittest.IsolatedAsyncioTestCase):
 
 
 class CaravanServer(Meeting):
+    async def test_options_from_another_server_count(self):
+        a = await self.peer()
+        cid = await self.open(a, caravan(1, moogle=1, circle=100))
+        await a.ask("join", id=cid, member=who(1)); await a.ask("leave")
+        await self.open(a, caravan(1, moogle=0, circle=150))                                # changed elsewhere while it was still open here
+        got = (await a.ask("join", id=cid, member=who(1)))["caravan"]
+        self.assertEqual((got["moogle"], got["circle"]), (0, 150)); await a.ask("leave")
+        await self.open(a, caravan(1))                                                      # an older game knows of no options
+        got = (await a.ask("join", id=cid, member=who(1)))["caravan"]
+        self.assertEqual((got["moogle"], got["circle"]), (0, 150))
+
+    async def test_two_who_look_the_same(self):
+        a, b = await self.peer(), await self.peer()
+        cid = await self.open(a, caravan(1))
+        first = await a.ask("join", id=cid, member=who(1))
+        second = await b.ask("join", id=cid, member=who(2))
+        self.assertNotEqual(first["me"], second["me"])
+        self.assertEqual({m["id"]: m["head"] for m in second["members"]}, {first["me"]: True, second["me"]: False})
+
     async def test_the_list_shows_only_caravans_in_use(self):
         a, b = await self.peer(), await self.peer()
         self.assertEqual((await a.ask("status"))["players"], 0)
