@@ -214,6 +214,6 @@ If you believe a component is missing or misattributed here, please open an issu
 
 ### What the Crystal Chronicles setup adds
 
-`CrystalChroniclesPC-Setup.exe` (`installer/`) compiles on the player's PC and therefore also carries parts of LLVM-MinGW
+The setup (`FFCCOnline.exe` in the download, made by `installer/`) compiles on the player's PC and therefore also carries parts of LLVM-MinGW
 (Apache-2.0 with LLVM exception; mingw-w64 runtime licences), the .NET 8 runtime (MIT), Python (PSF licence) and NumPy
 (BSD-3-Clause). Their full texts, and those of the linked libraries, are in the `licenses` folder of an installed game.

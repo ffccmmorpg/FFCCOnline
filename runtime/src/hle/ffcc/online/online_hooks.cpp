@@ -178,8 +178,12 @@ void Load(std::string scene) {
     MapAsked();
 }
 
+// By which entrance somebody comes to friends who are there already. The miasma streams only know their two ends: with any
+// other number we would begin below the ground, in the miasma.
+int JoinEntrance(const std::string& scene) { return scene.rfind("stream_", 0) == 0 ? 0 : 9; }
+
 void Travel(const std::string& scene) {
-    ::Memory::Write32(ScriptVariable(59), 9);
+    ::Memory::Write32(ScriptVariable(59), JoinEntrance(scene));
     ::Memory::Write32(ScriptVariable(60), 1);
     Load(scene);
 }
@@ -237,7 +241,7 @@ std::string ContinueWith(const std::string& next) {
         return next;
     }
     if (to != next) {
-        ::Memory::Write32(ScriptVariable(59), 9);
+        ::Memory::Write32(ScriptVariable(59), JoinEntrance(to));
         ::Memory::Write32(ScriptVariable(60), 1);
         if (to.substr(0, to.find('_')) != next.substr(0, next.find('_'))) ForgetLevel();
     }

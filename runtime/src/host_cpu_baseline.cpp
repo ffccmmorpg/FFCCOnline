@@ -192,7 +192,12 @@ void WriteStdErrEarly(const char* text) {
     WriteStdErrEarly("\n");
 
 #if defined(_WIN32)
-    ::MessageBoxA(nullptr, message.data, "WiiCompiled - Unsupported Processor",
+#if defined(RECOMP_PROJECT_FFCC)
+    constexpr const char* title = "Crystal Chronicles Online - Unsupported Processor";
+#else
+    constexpr const char* title = "WiiCompiled - Unsupported Processor";
+#endif
+    ::MessageBoxA(nullptr, message.data, title,
                   MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TASKMODAL);
     // Leave through the OS rather than exit(): the C++ dynamic initializers
     // have not run yet, so there is no constructed program state to unwind and

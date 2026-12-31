@@ -6,7 +6,7 @@
 <!-- Decomp lines (file:line), symbol map entries or runtime measurement that justify game-facing changes. -->
 
 ## How I tested
-<!-- Scene, players, controllers. Clean clone built from the README quick start? -->
+<!-- Scene, players, controllers. Clean clone built with the steps in docs/ffcc.md? -->
 
 ## Checklist
 - [ ] No game data (DOL, disc files, saves, generated/) is included

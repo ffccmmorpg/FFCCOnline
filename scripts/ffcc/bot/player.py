@@ -430,7 +430,7 @@ class Player:
             return 0
         if any(t["is"] == "ManaTree" and gap(t["at"], me["at"]) < 260 for t in s.get("things", ())) and not self.foes():
             self.say("the letters are read")                 # beside the tree, the moogle with the post: "A: Done"
-            return self.tap(s, A, 40)
+            return self.tap(s, B if me["menu"] else A, 40)   # our own menu still open would take every A
         carried = me["carries"]
         share = me["hp"] / max(1, me["full"])
         near = self.foes(75)

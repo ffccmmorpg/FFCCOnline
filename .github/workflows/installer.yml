@@ -1,10 +1,10 @@
 name: Installer
 
-# Builds CrystalChroniclesPC-Setup.exe. It holds nothing from the game: the setup makes the game on the player's PC from
-# the player's own disc image. Runs only for a tag that starts with v, or by hand: every run stores the file (about 140 MB)
-# under "Artifacts", which has limited space. A tag also makes a release with it: published at once with the notes in
-# docs/releases/<tag>.md, or, without that file, a draft for a person to look at and publish. The release also gets a zip for
-# RecompLauncher, with the same program under another name and recomplauncher.json (installer/make_zip.py).
+# Builds the setup and packs it as FFCCOnline-<version>-Windows-x64.zip, the one download for players and launchers
+# (installer/make_zip.py). It holds nothing from the game: the setup makes the game on the player's PC from the player's
+# own disc image. Runs only for a tag that starts with v, or by hand: every run stores the file (about 150 MB) under
+# "Artifacts" for a week, which has limited space. A tag also makes a release with it: published at once with the notes in
+# docs/releases/<tag>.md, or, without that file, a draft for a person to look at and publish.
 on:
   push:
     tags: ['v*']
@@ -66,12 +66,16 @@ jobs:
           $more = @{}
           if ($env:SERVERS) { $env:SERVERS -split ';' | ForEach-Object { $_.Trim() } | Set-Content -Encoding utf8 servers.build.txt; $more.Servers = 'servers.build.txt' }
           ./installer/Build-Setup.ps1 @more
+          python installer/make_zip.py dist/CrystalChroniclesPC-Setup.exe dist
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - uses: actions/upload-artifact@v7
         with:
-          name: CrystalChroniclesPC-Setup
-          path: dist/CrystalChroniclesPC-Setup.exe
+          name: FFCCOnline
+          path: dist/FFCCOnline-*.zip
           if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -80,23 +84,18 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
       - uses: actions/download-artifact@v8
         with:
-          name: CrystalChroniclesPC-Setup
+          name: FFCCOnline
 
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          python3 installer/make_zip.py CrystalChroniclesPC-Setup.exe dist
-          set -- "$TAG" CrystalChroniclesPC-Setup.exe dist/FFCCOnline-*.zip --repo "$GITHUB_REPOSITORY" --title "$TAG"
+          set -- "$TAG" FFCCOnline-*.zip --repo "$GITHUB_REPOSITORY" --title "$TAG"
           if gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/docs/releases/$TAG.md?ref=$TAG" > notes.md; then
             gh release create "$@" --notes-file notes.md
           else
-            gh release create "$@" --draft --notes "Needs your own disc image of the European version. See docs/ffcc.md."
+            gh release create "$@" --draft --notes "Needs your own disc image of the European, American or Japanese version. See docs/ffcc.md."
           fi

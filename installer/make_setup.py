@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes the one file players download out of a kit:
+"""Makes the setup out of a kit; make_zip.py then packs it for players:
 
     python installer/make_setup.py <kit> <Setup.exe> [--servers <servers.txt>]
 
@@ -24,7 +24,8 @@ def main():
     about = a.out.parent / "SetupVersion.cs"       # shown in the window and in the file's properties
     about.write_text('using System.Reflection;\n[assembly: AssemblyVersion("%s.0")]\n[assembly: AssemblyFileVersion("%s.0")]\n[assembly: AssemblyInformationalVersion("%s")]\n' % ((version(),) * 3))
     subprocess.check_call([str(CSC), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/utf8output", "/out:%s" % a.out.resolve(),
-                           "/win32manifest:%s" % (HERE / "setup.manifest"), *["/r:" + r for r in refs], str(HERE / "Setup.cs"), str(about)])
+                           "/win32manifest:%s" % (HERE / "setup.manifest"),
+                           "/win32icon:%s" % (HERE.parent / "runtime/assets/icon/caravan.ico"), *["/r:" + r for r in refs], str(HERE / "Setup.cs"), str(about)])
     about.unlink()
     with tempfile.TemporaryFile(dir=a.out.parent) as t:
         with zipfile.ZipFile(t, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:

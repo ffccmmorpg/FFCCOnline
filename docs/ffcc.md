@@ -31,6 +31,9 @@ Working:
   are taken, and nobody can join a full one: friends who are still choosing a character and other players on the same PC count.
 - Whoever comes to a caravan first is its host: everybody plays the host's progress, and only the host can set out first. When the
   host leaves, a friend takes over.
+- The other caravans of the server on the world map, as small see-through carts (a ship at sea) with their names. The preview of a
+  town or level says how many players are there.
+- New looks for the players from the Android remaster, see [below](#new-looks-and-mimics).
 - Two extra players on one keyboard when only two gamepads are present.
 
 Known limits:
@@ -66,7 +69,11 @@ A new hook whose place does not exist in another version stops this step with a 
 
 ## The setup
 
-`CrystalChroniclesPC-Setup.exe` asks for the disc image, a folder, optionally the `.obb` of the Android remaster, and the online
+Every release has one download, `FFCCOnline-<version>-Windows-x64.zip`. `FFCCOnline.exe` in it is the setup, for players and for
+[launchers](#recomplauncher). Unpack it into a folder of its own: the finished game's program has the same name. (Build-Setup.ps1 calls
+it `CrystalChroniclesPC-Setup.exe`.)
+
+Opened directly, it asks for the disc image, a folder, optionally the `.obb` of the Android remaster, and the online
 servers to put into the game. It then unpacks the disc, translates its program, compiles that and links it with this
 project's own, already compiled code. It works in the chosen folder only, needs no administrator rights, no internet
 connection and no other programs. If something fails, `setup.log` in the folder has the details.
@@ -80,19 +87,18 @@ they would come out different, so neither file is asked for again. The folder ca
 these two folders alone are enough to build the rest anew. A game that got its textures before `remaster` existed needs
 the `.obb` once more. To be rid of the textures for good, delete `remaster` and `UserData/texture_replacements`.
 
-Without its window: `CrystalChroniclesPC-Setup.exe /quiet /iso <image> /to <folder> [/obb <file>] [/servers <file>] [/noshortcut] [/nolinks]`.
+Without its window: `FFCCOnline.exe /quiet /iso <image> /to <folder> [/obb <file>] [/servers <file>] [/noshortcut] [/nolinks]`.
 
 To pass it on with a server of your own, any of these does:
 
 - change `projects/ffcc/servers.txt` in your copy of the repository; every setup built from it has that list;
 - start the **Installer** workflow by hand and fill in the servers there, for that one setup;
-- put a `servers.txt` in the same folder as the setup, for instance in one zip. It wins over the list inside.
+- put a `servers.txt` beside `FFCCOnline.exe`, for instance into the zip. It wins over the list inside.
 
 ### RecompLauncher
 
-[RecompLauncher](https://github.com/elripalda/RecompLauncher) runs no setups. For it, every release has
-`FFCCOnline-<version>-Windows-x64.zip`: the same program, called `FFCCOnline.exe`, with [`recomplauncher.json`](../recomplauncher.json),
-which tells the launcher how to use it. Opened directly, it is the setup with its window, as always.
+[RecompLauncher](https://github.com/elripalda/RecompLauncher) opens no setup windows. The zip therefore
+also has [`recomplauncher.json`](../recomplauncher.json), which tells the launcher how to use the same program without one.
 
 - `FFCCOnline.exe /prepare [/iso=<image>] [/obb=<file>] [/nolinks]` builds the game into `app` in the launcher's data folder (`RECOMPLAUNCHER_DATA`,
   or else `recompdata` beside the program). The launcher runs it after every new release. `built.txt` there says what the game
@@ -103,8 +109,6 @@ which tells the launcher how to use it. Opened directly, it is the setup with it
 - With the launcher (`RECOMPLAUNCHER=1`) the game does not look for updates, and it registers the `ffcconline://` links each time
   it starts, as `/prepare` does when it has built it. They open the game that was built or played last, should there be several.
 
-`python installer/make_zip.py <setup> <folder>` makes the zip.
-
 [Quiver](https://github.com/QuiverLauncher/quiver-launcher) reads the same file. It offers an input that is `optional`,
 like the `.obb`, only when the game's entry in its catalog lists it (`portInput`: `remaster`), so not for a folder added by hand.
 
@@ -114,6 +118,7 @@ Building the setup (no disc needed; the .NET 8 SDK, and Python with numpy):
 ./Launcher/Prepare-PortableTools.ps1
 ./Launcher/Prepare-Dependencies.ps1
 ./installer/Build-Setup.ps1
+python installer/make_zip.py dist/CrystalChroniclesPC-Setup.exe dist
 ```
 
 `.github/workflows/installer.yml` does the same on GitHub. `scripts/ffcc/check_clean.py <disc folder>` compares everything that
@@ -179,11 +184,11 @@ camera goes and how far the party can walk apart. The code is `runtime/src/hle/f
 
 ### High Framerates
 
-The game works out 25 frames a second and counts everything in them: rules, enemies, scripts, hits. It still does. In between,
+The game works out 25 frames a second (30 in the American and Japanese versions) and counts everything in them: rules, enemies, scripts, hits. It still does. In between,
 the port draws as many extra pictures as the screen shows (up to 240 Hz): each has characters posed and the camera, effects,
 hair, scenery and menus placed for its own moment, and then the game's memory is put back as it was, so fights, saves and
-online play come out the same. If there is no time for all of them it draws every second or third. F10 > Graphics > "Smooth
-motion" (`dynamic_framerate` under `[video]`) turns it off for the original 25; it can be switched during play.
+online play come out the same. If there is no time for all of them it draws every second or third. F10 > Graphics > "High
+Framerates" (`dynamic_framerate` under `[video]`) turns it off for the original rate; it can be switched during play.
 
 ### VSync
 
@@ -201,7 +206,7 @@ numpy):
 python scripts/ffcc/remaster_textures.py <the remaster's .obb> <disc folder> <folder with Config.toml>
 ```
 
-The whole pack takes about 1.2 GB. `--area river-belle` (repeatable) limits it to some parts; `characters`, `menus` and `fonts` are parts too.
+The whole pack takes about 1.2 GB. `--area river-belle` (repeatable) limits it to some parts; `characters`, `menus`, `fonts` and `looks` are parts too.
 
 Where each texture is in the remaster is known already: `scripts/ffcc/remaster/known` lists names and positions, nothing of the
 pictures. It fits one version of the remaster and of the disc; with another one the tool stops and says what differs, so that
@@ -221,6 +226,21 @@ leaves these looks out.
 After a restart, F10 > Graphics > "Sharper textures" switches between the pack and the disc's textures at any time. Without
 a pack, or for a texture that is not in it, the game uses its own. Do not share packs: they are the game's artwork.
 
+### New looks and mimics
+
+The same `.obb` holds characters that the GameCube game does not have: a fifth look for each people, men and women, and 35 more to
+mimic. The setup (or the tool above) makes them into `UserData/looks`. Everybody can mimic any of them, whatever their people.
+
+- **Choosing one:** a moogle that stamps cards, in its nest, has "I want to mimic." among its answers, and "I'll stop mimicking now." for
+  somebody who does. On the world map, Z opens the same page; online it is also the last row of the caravan's options.
+- **The fifth looks** are there from the start. A mimic needs its memory crystal, and the page says how to get it:
+  - 9 come with complete sets of mog stamps, and the moogle hands over the crystal;
+  - 18 are loot from bosses in a level's third cycle or later: Goblin Wall, the Mine of Cathuriges, Mt. Kilanda, the Lynari Desert,
+    Conall Curach and Rebena Te Ra. In the remaster they were in dungeons that only it has;
+  - 8, which were sold separately, come with the end of the story.
+- A crystal counts for everybody on that PC. Who wears what, and the crystals, are in `UserData/looks.json`; the game's own save stays as it is.
+- Friends see it when they have these files too, and the usual look otherwise.
+
 ### First start, and moving the game to another PC
 
 Without a disc folder the game looks for a `.iso`/`.gcm` of the disc it was built from beside `FFCCOnline.exe`, or asks for one, and
@@ -233,13 +253,22 @@ settings, characters and saves are in `UserData`, the unpacked disc in `game`. T
 code on the disc, so a finished build is not free of the game's own work: whoever wants to stay clear of that builds it from
 their own disc with the steps above.
 
-`servers.txt` beside the program lists the online servers that come with it, one `name = address` per line. At first that is
-Moonbase, a private server without any promise that it stays up. The game never writes to the file. Servers a player adds are kept in `UserData/online/servers.json`.
+`servers.txt` beside the program lists the online servers that come with it, one `name = address` per line. At first those are
+Moonbase and New York, private servers without any promise that they stay up. The game never writes to the file. Servers a player adds are kept in `UserData/online/servers.json`.
 
 Caravans are kept in `UserData/online/caravans` on every member's PC, characters in `UserData/online/characters`. A server only
-lists the caravans that are being played and connects their players. A caravan also has options, such as the rule for the prizes after a level
-or the size of the chalice's circle. Its host changes them in camp (Y), on the world map or with the menu open in a level (Z); see
-[the server's guide](../server/README.md).
+lists the caravans that are being played and connects their players. A caravan also has options. Its host changes them in camp (Y), on the
+world map or with the menu open in a level (Z), and they count for everybody at once:
+
+| Option | Choices |
+| --- | --- |
+| Players | 2, up to 3 or up to 4, those on one PC included |
+| Prizes | **One each:** after a level you choose in turn, and each prize goes to one player. **Shared:** several may choose the same one |
+| Loot | **Shared:** what monsters and chests drop goes to whoever is first. **One each:** every PC gets its own |
+| Moogle | **Off:** one of you carries the chalice. **Standard:** he follows the host. **Fast:** he keeps up with the group and stops in its middle |
+| Chalice's circle | Original, 125%, 150% or 200% |
+
+How they work is in [the server's guide](../server/README.md#playing-together).
 
 Then edit `build-ffcc/UserData/Config.toml` (created on first start, or write it yourself):
 
@@ -261,6 +290,18 @@ All optional; the config file covers normal use.
 | `WIICOMPILED_AUDIO_DUMP`, `WIICOMPILED_AX_VOLWB` | Audio debugging. |
 | `WIICOMPILED_HOME=<folder>` | Use `<folder>/UserData` and `<folder>/servers.txt` instead of those beside the program (several games at a time). |
 | `WIICOMPILED_PAD_FILE`, `WIICOMPILED_SHOT_DIR`, `WIICOMPILED_NO_POPUP`, `WIICOMPILED_FAIL_FAST` | Automation: scripted pad input, frame captures, no dialogs, fail fast. |
+| `WIICOMPILED_BOT=<name>`, `WIICOMPILED_SPEED=<1..8>`, `WIICOMPILED_BOT_PREPARED=<levels>` | For the [test bots](#test-bots): control through shared memory, a faster clock, practised characters. The last two only connect to a server on the same PC. |
+
+### Test bots
+
+`scripts/ffcc/bot` has bots that play a finished build through the controller, alone or as host and guests online, on a server of
+their own on this PC. They write down events, pictures and alarms for whoever looks at the run afterwards:
+
+```
+python scripts/ffcc/bot/play.py <run name> --pcs 2 --start river_0
+```
+
+`--help` lists the rest. What is known about levels, bosses, the map and the smiths is in `scripts/ffcc/bot/notes`.
 
 ## Adapting the runtime to another game
 
@@ -306,8 +347,9 @@ scene while the only player here is in a menu, the menu moves to its corner unti
 PC in the same place has at least one player in a menu; somebody who is still loading or has lost the connection is not
 waited for.
 
-**Skipping a level's opening.** Start skips it, as in the original, but with company only once everybody has pressed it, on this
+**Skipping openings.** Start skips a level's opening, as in the original, but with company only once everybody has pressed it, on this
 PC and on the others; the bottom of the screen counts, "1/4". Who leaves or has lost the connection is not waited for.
+Online, the opening of a new game is skipped the same way.
 
 **New characters** of a local caravan are made one player after the other, full screen.
 

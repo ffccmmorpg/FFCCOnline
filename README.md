@@ -9,7 +9,7 @@
 > play-tested by a person. The projects it is built on are other people's work, see the [credits](#credits).
 
 An unofficial fan project that runs the GameCube game natively on Windows, made for playing it together: one to four players on
-one screen, and caravans that travel together online. It can also use the upgraded textures of the mobile version. No Game Boy Advances, no link cables, no emulator.
+one screen, and caravans that travel together online. It can also use the upgraded textures and the extra characters of the mobile version. No Game Boy Advances, no link cables, no emulator.
 
 **You need your own dumped disc, European, American or Japanese.** Nothing from the game is in this repository or in the setup.
 
@@ -40,7 +40,7 @@ IP addresses of its players and keeps a log.
 **[ffcconline.duckdns.org](https://ffcconline.duckdns.org)** shows the caravans that are open on both servers right now, the server with the
 shortest ping to you first, and how many players are online. Press **Join** beside one, and the game starts and takes you to it.
 
-- **You need the game first**, installed with the setup of v0.3.0 or newer: that is what teaches Windows to open these links.
+- **You need the newest version of the game first.** Installing it is what teaches Windows to open these links.
   Your browser asks before it opens the game.
 - **Locked caravans** ask for their password on the page.
 - **Already in the game?** At the title or in the menus it takes the link over. If you are playing, it asks you to go back to the title first.
@@ -53,16 +53,19 @@ When there is a newer version, the title screen shows **Update Available**. Go u
 Most updates leave the servers alone, so you can keep playing with friends who haven't updated. If the server list says
 **Outdated client**, you need the newest setup from **Releases** to play there.
 
-## Upgraded textures from the mobile version
+## Upgraded textures and new looks from the mobile version
 
-If you own the Android remaster, give the setup its `.obb` file and the game uses the remaster's scenery textures:
+If you own the Android remaster, give the setup its `.obb` file and the game uses what is better or new in there:
 
 - **Sharper scenery**, most of all in River Belle Path. In many other levels the remaster kept the original size.
+- **Sharper characters, monsters, menus and text.**
 - **Seasons:** eight levels get the remaster's repainted look when your caravan returns in a later year, such as an autumn River Belle
   Path or a snowed-in Veo Lu Sluice.
+- **New looks:** a fifth look for every people, and 35 characters to mimic. Ask a moogle that stamps cards in its nest, or press **Z** on
+  the world map. The mimics are [earned](docs/ffcc.md#new-looks-and-mimics) by playing.
 
-It is optional, and **F10 > Graphics > "Sharper textures"** switches it on and off. The textures are made on your PC from your own file;
-none are included here.
+It is optional, and **F10 > Graphics > "Sharper textures"** switches the textures on and off. Everything is made on your PC from your own
+file; nothing of it is included here.
 
 ## Setup
 
@@ -71,28 +74,29 @@ none are included here.
 | File | Where it goes |
 | --- | --- |
 | Your **disc image** as `.iso` or `.gcm`: European (`GCCP01`), American (`GCCE01`) or Japanese (`GCCJGC`) | Anywhere. You pick it in the setup, and it is only read. |
-| *Optional:* the **`.obb`** of your own copy of the Android remaster | Anywhere. Pick it in the setup for sharper and seasonal textures. |
-| *Optional:* a **`servers.txt`** from a friend who runs a server | In the same folder as the setup, before you start it. |
+| *Optional:* the **`.obb`** of your own copy of the Android remaster | Anywhere. Pick it in the setup for sharper and seasonal textures and new looks. |
+| *Optional:* a **`servers.txt`** from a friend who runs a server | In the unpacked folder, beside the setup, before you start it. |
 
-Simplest: put them all in one folder with the setup, and it fills them in by itself.
+Simplest: put them all in the unpacked folder beside the setup, and it fills them in by itself.
 
 RVZ, GCZ and CISO images have to be converted to ISO first (Dolphin can). Windows 10 or
 11, 64-bit, on a processor with AVX2 (most since about 2015); about 6 GB of room while installing, about 1.5 GB afterwards (9 GB and 4.5 GB with the `.obb`).
 
 **Install**
 
-1. Download `CrystalChroniclesPC-Setup.exe` from **Releases** and start it. If Windows says "Windows protected your PC", choose
+1. Download `FFCCOnline-<version>-Windows-x64.zip` from **Releases** and unpack it into a folder of its own, not into the game's. Start
+   `FFCCOnline.exe` in there: that is the setup. If Windows says "Windows protected your PC", choose
    **More info**, then **Run anyway**: the setup is not signed. Smart App Control, if switched on, blocks it.
 2. Pick your disc image, a folder for the game and, if you have it, the `.obb`. Press **Install**.
 3. The setup builds the game on your PC from your disc, which takes from a minute to several minutes. It needs nothing else, not even the internet.
 
-**Update** by running a newer setup over the same folder; saves and settings stay, and you need neither the disc image nor
-the `.obb` again. **To add the textures later**, do the same and pick the `.obb`. If something fails, `setup.log` in that folder says why.
+**Update** by unpacking the newer zip and choosing the same game folder in its setup; saves and settings stay, and you need neither the disc image nor
+the `.obb` again (textures from v0.3.1 or older need it one last time). **To add the textures later**, do the same and pick the `.obb`. If something fails, `setup.log` in that folder says why.
 
-`FFCCOnline-<version>-Windows-x64.zip` is for [RecompLauncher](https://recomplauncher.com): it needs no setup, asks for your disc image, builds
-the game and brings updates.
+The same zip works with [RecompLauncher](https://recomplauncher.com), which asks for your disc image, builds the game and brings updates
+without the setup's window.
 
-Send friends the setup, never your installed folder or texture packs: those are made from the game.
+Send friends the zip, never your installed folder or texture packs: those are made from the game.
 
 **First steps:** controllers are given out in the order they are connected, and players 1 and 2 can use the keyboard instead. **F1** shows
 the controls, **F10** the settings, **Start** or **Y** opens your own menu. More in the [guide](docs/ffcc.md).
@@ -105,7 +109,7 @@ the controls, **F10** the settings, **Start** or **Y** opens your own menu. More
 **Resolution**
 - Widescreen: the cameras show more at the sides, in windows of any shape.
 - 2x, 4x and more, with shadows and heat haze to match, and blurs that stay as soft as they were meant to be.
-- Sharper and seasonal textures from the [mobile version](#upgraded-textures-from-the-mobile-version).
+- Sharper and seasonal textures from the [mobile version](#upgraded-textures-and-new-looks-from-the-mobile-version).
 
 **Framerate**
 - High Framerates, up to 240 Hz. It replaces WiiCompiled's experimental interpolation: the game itself draws each extra picture, with
@@ -126,6 +130,7 @@ the controls, **F10** the settings, **Start** or **Y** opens your own menu. More
 - Enemies scale with the whole caravan, and it can choose how prizes are shared.
 - The host can change the caravan's options at any time: the number of players, prizes, shared or individual loot, the moogle (off, standard or fast) and how
   wide the chalice's circle reaches. A standard moogle follows the host, a fast one keeps to the middle of the group.
+- New looks and 35 mimics from the [mobile version](#upgraded-textures-and-new-looks-from-the-mobile-version).
 - Characters are made on the game's own screen, with typing on the keyboard, and button hints follow your controller.
 - Safer saves with daily backups.
 

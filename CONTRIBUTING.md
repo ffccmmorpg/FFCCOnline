@@ -59,10 +59,10 @@ and vice versa. Check each project's own CONTRIBUTING file.
 
 ---
 
-## The FFCC port branch
+## The FFCC port
 
-Everything above applies. The following is specific to the Final Fantasy Crystal Chronicles port on the
-`ffcc-port` branch.
+Everything above applies. The following is specific to the Final Fantasy Crystal Chronicles port, on the
+`main` branch.
 
 ### Ground rules
 
@@ -80,11 +80,12 @@ Everything above applies. The following is specific to the Final Fantasy Crystal
 
 ### Before opening a pull request
 
-1. **Clean clone builds.** Follow the README quick start in a fresh clone (not your working tree)
+1. **Clean clone builds.** Follow the steps in [the guide](docs/ffcc.md#build) in a fresh clone (not your working tree)
    and boot the game. Most first-time failures live in steps the working tree has absorbed.
 2. **Diagnostics out.** Temporary logs, counters and test modes are fine while you work; strip them
    before the PR or gate them behind an environment variable that is documented in `docs/ffcc.md`.
-3. **Say how you tested.** Which scene, how many players, which controllers, on one PC or online.
+3. **Say how you tested.** Which scene, how many players, which controllers, on one PC or online, which
+   version of the disc. `scripts/ffcc/bot` has [bots](docs/ffcc.md#test-bots) that can play it for you.
 4. **Small and separable.** One concern per PR. A rendering fix, an online change and a doc edit are
    three PRs, each reviewable in one sitting.
 5. **Commit messages** explain the why and the evidence, not just the what. Reference decomp lines
@@ -92,8 +93,8 @@ Everything above applies. The following is specific to the Final Fantasy Crystal
 
 ### Reporting a bug
 
-Open an issue with: the commit you built, your OS and GPU, the number of players and controllers,
-what you did, what happened, and the runtime log (`build-ffcc/UserData/Logs` or the console output).
+Open an issue with: the version shown at the title (or the commit you built), your disc's region, your OS and GPU, the number of players and controllers,
+what you did, what happened, and the runtime log (`UserData/Logs` in the game's folder, or the console output).
 For rendering
 problems a Dolphin capture of the same scene is the single most useful thing you can attach.
 
@@ -102,5 +103,7 @@ problems a Dolphin capture of the same scene is the single most useful thing you
 - `projects/ffcc/recomp.yml` - project manifest (memory layout, entry points, hooks, DOL hash).
 - `runtime/src/hle/project_guest_addresses.h` - per-project SDK addresses.
 - `runtime/src/hle/ffcc/` - FFCC-only runtime modules; the players' menus are `ffcc_menus.cpp`, the online game is in `online/`.
-- `scripts/ffcc/` - unpacking a disc and packing a build.
+- `projects/ffcc/regions/` - the addresses of the American and the Japanese version.
+- `scripts/ffcc/` - unpacking a disc, packing a build, the remaster's textures and looks (`remaster/`), the test bots (`bot/`).
+- `server/` - the caravan server and its web pages.
 - `docs/ffcc.md` - the full guide, environment variables, and how to adapt the runtime to another game.
