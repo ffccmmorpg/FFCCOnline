@@ -5,7 +5,7 @@ of each. The caravans themselves are kept on the players' own PCs. It needs Pyth
 
     python3 caravan_server.py --name "Moonbase"
 
-The game comes with two servers in its list, Moonbase and New York. They may be switched off at any time, so for anything you want to count on, run
+The game comes with two servers in its list, Australia and New York. They may be switched off at any time, so for anything you want to count on, run
 your own. Caravans and characters move along by themselves: they are on the players' PCs.
 
 Players then add a line with the machine's address to `servers.txt` in their game's folder (`Our server = play.example.org`, or

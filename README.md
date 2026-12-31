@@ -37,7 +37,7 @@ quarter of the screen each as soon as several play, where the original needed a 
 - **The caravan is yours.** Every member keeps a copy of its progress, so anybody can open it again. Whoever opens it is the host:
   everybody plays the host's progress, and when the host sets out, everybody in the camp goes along.
 
-In the game, choose **Multiplayer**, then **Online**. Two servers are in the list from the start, **Moonbase** and **New York**, so you can play right away.
+In the game, choose **Multiplayer**, then **Online**. Two servers are in the list from the start, **Australia** and **New York**, so you can play right away.
 Pick the one that is nearest to all of you. They are run privately and for free, with no promise that they stay up. Your caravans and characters are on your own PCs, so nothing is
 lost if one goes: [run your own server](server/README.md), or join a friend's, and carry on there. Like any server, it sees the
 IP addresses of its players and keeps a log.

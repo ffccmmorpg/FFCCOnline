@@ -256,7 +256,7 @@ code on the disc, so a finished build is not free of the game's own work: whoeve
 their own disc with the steps above.
 
 `servers.txt` beside the program lists the online servers that come with it, one `name = address` per line. At first those are
-Moonbase and New York, private servers without any promise that they stay up. Our own servers in it are brought up to date from GitHub at the title. The game never writes to the file. To play on another server, add a line for it there and
+Australia and New York, private servers without any promise that they stay up. Our own servers in it are brought up to date from GitHub at the title. The game never writes to the file. To play on another server, add a line for it there and
 open the server list again; the game shows servers by name only. Servers added in the game up to v0.4.0 are still in the list (`UserData/online/servers.json`).
 
 Caravans are kept in `UserData/online/caravans` on every member's PC, characters in `UserData/online/characters`. A server only

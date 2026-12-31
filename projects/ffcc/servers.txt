@@ -3,5 +3,5 @@
 # Our own servers (ffcconline...) are shown as they are in this file on GitHub today, whatever stands here.
 # To play on another server, add a line for it below.
 
-Moonbase = ffcconline.duckdns.org:27440
+Australia = ffcconline.duckdns.org:27440
 New York = ffcconline-us.duckdns.org:27440
