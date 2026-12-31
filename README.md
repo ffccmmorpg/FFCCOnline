@@ -30,15 +30,15 @@ the screen, where the original needed a Game Boy Advance for everybody.
 - **The caravan is yours.** Every member keeps a copy of its progress, so anybody can open it again. Whoever opens it is the host:
   everybody plays the host's progress, and the host sets out first.
 
-In the game, choose **Multiplayer**, then **Online**. One server, **Moonbase**, is in the list from the start, so you can play right away.
-It is run privately and for free, with no promise that it stays up. Your caravans and characters are on your own PCs, so nothing is
-lost if it goes: [run your own server](server/README.md), or join a friend's, and carry on there. Like any server, it sees the
+In the game, choose **Multiplayer**, then **Online**. Two servers are in the list from the start, **Moonbase** and **New York**, so you can play right away.
+Pick the one that is nearest to all of you. They are run privately and for free, with no promise that they stay up. Your caravans and characters are on your own PCs, so nothing is
+lost if one goes: [run your own server](server/README.md), or join a friend's, and carry on there. Like any server, it sees the
 IP addresses of its players and keeps a log.
 
 ### Join from the web page
 
-**[ffcconline.duckdns.org](https://ffcconline.duckdns.org)** shows the caravans that are open on Moonbase right now, and how many players
-are online. Press **Join** beside one, and the game starts and takes you to it.
+**[ffcconline.duckdns.org](https://ffcconline.duckdns.org)** shows the caravans that are open on both servers right now, the server with the
+shortest ping to you first, and how many players are online. Press **Join** beside one, and the game starts and takes you to it.
 
 - **You need the game first**, installed with the setup of v0.3.0 or newer: that is what teaches Windows to open these links.
   Your browser asks before it opens the game.
@@ -77,7 +77,7 @@ none are included here.
 Simplest: put them all in one folder with the setup, and it fills them in by itself.
 
 RVZ, GCZ and CISO images have to be converted to ISO first (Dolphin can). Windows 10 or
-11, 64-bit, on a processor with AVX2 (most since about 2015); about 6 GB of room while installing, about 1.5 GB afterwards.
+11, 64-bit, on a processor with AVX2 (most since about 2015); about 6 GB of room while installing, about 1.5 GB afterwards (9 GB and 4.5 GB with the `.obb`).
 
 **Install**
 
@@ -86,8 +86,8 @@ RVZ, GCZ and CISO images have to be converted to ISO first (Dolphin can). Window
 2. Pick your disc image, a folder for the game and, if you have it, the `.obb`. Press **Install**.
 3. The setup builds the game on your PC from your disc, which takes from a minute to several minutes. It needs nothing else, not even the internet.
 
-**Update** by running a newer setup over the same folder; saves and settings stay. **To add the textures later**, do the same and pick
-the `.obb`. If something fails, `setup.log` in that folder says why.
+**Update** by running a newer setup over the same folder; saves and settings stay, and you need neither the disc image nor
+the `.obb` again. **To add the textures later**, do the same and pick the `.obb`. If something fails, `setup.log` in that folder says why.
 
 `FFCCOnline-<version>-Windows-x64.zip` is for [RecompLauncher](https://recomplauncher.com): it needs no setup, asks for your disc image, builds
 the game and brings updates.

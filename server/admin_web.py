@@ -5,11 +5,13 @@ caravan_server.py starts it when --admin-port is given; admin.html beside this f
     stats.txt            every login since the statistics were last cleared, with hashes in place of characters and addresses
     bans.json            banned addresses
     admin.json           the login (a PBKDF2 hash) and the browsers that stay logged in (hashes of their cookies)
+    servers.json         only if you put it there: {"key": "...", "others": ["https://b.example.org/admin"]}. This page then shows those
+                         servers too. They let it in by the same key, which is in a file like this one beside them
 The first start makes up a password and prints it. Whoever forgets it deletes admin.json and restarts the server.
 
 It speaks plain HTTP and listens on this machine only, unless told otherwise: put a web server with HTTPS in front.
 """
-import asyncio, collections, datetime, hashlib, hmac, ipaddress, json, os, re, secrets, time, urllib.parse
+import asyncio, collections, datetime, hashlib, hmac, http.client, ipaddress, json, os, re, secrets, ssl, threading, time, urllib.parse
 
 ROUNDS = 200000
 YEAR, DAY = 365 * 86400, 86400
@@ -348,6 +350,69 @@ class Login:
             write(self.path, self.data)
 
 
+# ---------------------------------------------------------------- other servers on this page
+class Other:
+    """The admin's page of another server, asked by this one. One request at a time, over a connection that stays open."""
+    PATIENCE = 6
+    PAUSE = 5                 # seconds without trying again, after it did not answer
+    LOOK = ("state", "stats", "logs")
+    DO = ("ban", "unban", "kick", "clearstats")
+
+    def __init__(self, url, key):
+        self.url, self.key = urllib.parse.urlsplit(url.rstrip("/")), key
+        if self.url.scheme not in ("http", "https") or not self.url.hostname:
+            raise SystemExit(f"servers.json: {url} is not like https://b.example.org/admin")
+        self.name = self.url.hostname
+        self.line, self.lock, self.silent = None, threading.Lock(), 0
+
+    def connect(self):
+        if self.url.scheme == "https":
+            return http.client.HTTPSConnection(self.url.hostname, self.url.port, timeout=self.PATIENCE, context=ssl.create_default_context())
+        return http.client.HTTPConnection(self.url.hostname, self.url.port, timeout=self.PATIENCE)
+
+    def hang_up(self):
+        if self.line:
+            self.line.close()
+        self.line = None
+
+    def talk(self, what, body):
+        """Runs beside the server."""
+        headers = {"X-Servers-Key": self.key, "X-Admin": "1", "Content-Type": "application/json"}
+        with self.lock:
+            if time.monotonic() < self.silent:
+                raise Wrong(f"{self.name} does not answer.")
+            while True:
+                used = self.line is not None
+                try:
+                    self.line = self.line or self.connect()
+                    self.line.request("POST" if body is not None else "GET", f"{self.url.path}/api/{what}", body, headers)
+                    r = self.line.getresponse()
+                    status, value = r.status, json.loads(r.read())
+                    break
+                except (OSError, http.client.HTTPException, ValueError) as e:
+                    self.hang_up()
+                    if used and isinstance(e, ConnectionError):      # it had been closed in the meantime (RemoteDisconnected is one of these)
+                        continue
+                    self.silent = time.monotonic() + self.PAUSE
+                    raise Wrong(f"{self.name} does not answer.")
+        if status in (401, 403):
+            raise Wrong(f"{self.name} does not accept the key of this server.")
+        if status != 200 or not isinstance(value, dict):
+            raise Wrong(str(value.get("error")) if isinstance(value, dict) else f"{self.name} gave a strange answer.")
+        return value
+
+    async def ask(self, what, body=None):
+        return await asyncio.to_thread(self.talk, what, body)
+
+    async def brief(self):
+        try:
+            about = await self.ask("brief")
+            self.name = str(about["name"])
+            return {"name": self.name, "players": int(about["players"]), "there": True}
+        except (Wrong, KeyError, TypeError, ValueError):
+            return {"name": self.name, "players": 0, "there": False}
+
+
 # ---------------------------------------------------------------- the page
 class Admin:
     def __init__(self, server, cs, folder, days):
@@ -357,6 +422,11 @@ class Admin:
         self.journal = Journal(folder, days, cs.log)
         self.bans = Bans(os.path.join(folder, "bans.json"))
         self.login = Login(os.path.join(folder, "admin.json"), cs.log)
+        shared = load(os.path.join(folder, "servers.json"), {})
+        self.key = shared.get("key", "")
+        if shared and len(self.key) < 32:
+            raise SystemExit("servers.json: the key needs 32 characters or more")
+        self.others = [Other(url, self.key) for url in shared.get("others", [])]
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin.html"), "rb") as f:
             self.page = f.read()
         self.open = 0
@@ -428,6 +498,9 @@ class Admin:
                          for d, c in reversed(self.journal.caravans.items()) if d not in s.caravans][:300],
                 "people": sorted(people, key=lambda p: (not p["caravan"], p["name"].lower())),
                 "bans": [{k: b[k] for k in ("address", "since", "until", "reason")} for b in reversed(self.bans.current())]}
+
+    def brief(self):
+        return {"name": self.server.name, "players": self.players(), "there": True}
 
     async def logs(self, ask):
         def number(key, usual):
@@ -532,6 +605,17 @@ class Admin:
         what = path[5:]
         token = next((v for k, _, v in (c.strip().partition("=") for c in headers.get("cookie", "").split(";")) if k == COOKIE), "")
         known = bool(token) and self.login.knows(token)
+        friend = bool(self.key) and hmac.compare_digest(headers.get("x-servers-key", "").encode(), self.key.encode())      # the page of another server
+        if friend and what not in ("brief", *Other.LOOK, *Other.DO):
+            return reply("403 Forbidden", {"error": "Not allowed."})
+        known = known or friend
+        there = re.fullmatch(r"at/(\d{1,2})/([a-z]+)", what)
+        if there:
+            if not known:
+                return reply("401 Unauthorized", {"error": "login"})
+            n, what = int(there[1]), there[2]
+            if not 0 < n <= len(self.others) or what not in (Other.LOOK if first[0] == "GET" else Other.DO):
+                return reply("404 Not Found", {"error": "There is nothing here."})
         # The cookie goes to the folder it came from (api/), whatever address the page has.
         def cookie(value, age):
             return f"Set-Cookie: {COOKIE}={value}; HttpOnly; SameSite=Strict" + ("; Secure" if secure else "") + (f"; Max-Age={age}" if age is not None else "")
@@ -539,6 +623,15 @@ class Admin:
         if first[0] == "GET":
             if not known:
                 return reply("401 Unauthorized", {"error": "login"})
+            if there:
+                try:
+                    return reply("200 OK", await self.others[n - 1].ask(what + ("?" + query if query else "")))
+                except Wrong as e:
+                    return reply("502 Bad Gateway", {"error": str(e)})
+            if what == "servers":
+                return reply("200 OK", {"servers": [self.brief(), *await asyncio.gather(*(o.brief() for o in self.others))]})
+            if what == "brief":
+                return reply("200 OK", self.brief())
             if what == "state":
                 return reply("200 OK", self.state())
             if what == "stats":
@@ -558,6 +651,8 @@ class Admin:
         if not isinstance(m, dict):
             return reply("400 Bad Request", {"error": "Not a request."})
         try:
+            if there:
+                return reply("200 OK", await self.others[n - 1].ask(what, json.dumps(m).encode()))
             if what == "login":
                 if not await self.login.right(self.asked(m, "password"), host):
                     self.note("admin", "gave a wrong password for this page", ip=host)

@@ -64,6 +64,7 @@ class Wishes {
     public string Iso = "", To = "", Obb = "", Servers = null;       // Servers: the text of the list, null: leave it as it is
     public bool Shortcut = true;
     public bool Links = true;                                        // "Join" on a server's web page opens this game
+    public bool OnlyTextures = false;                                // of a game that is there already
     public bool Ours = true;                                         // false: a launcher looks after the folder, so only the links are noted in Windows
 }
 
@@ -93,7 +94,7 @@ class Work {
         string kit = Path.Combine(w.To, "setup.kit");
         bool ours = !Directory.Exists(w.To);
         try {
-            if (!ours && !Installed.In(w.To) && !File.Exists(Path.Combine(w.To, "setup.log")) && Directory.GetFileSystemEntries(w.To).Length > 0 && !Directory.Exists(kit))
+            if (!ours && !Installed.In(w.To) && !Installed.HasDisc(w.To) && !File.Exists(Path.Combine(w.To, "setup.log")) && Directory.GetFileSystemEntries(w.To).Length > 0 && !Directory.Exists(kit))
                 throw new Failure("The folder " + w.To + " has other files in it. Please choose an empty or a new one.");
             foreach (string left in new string[] { kit, Path.Combine(w.To, "setup.tmp") }) Clear(left);        // of one that was cut short
             Directory.CreateDirectory(kit);
@@ -105,6 +106,7 @@ class Work {
             if (w.Iso != "") args += " --iso " + Quote(w.Iso);
             if (w.Obb != "") args += " --obb " + Quote(w.Obb);
             if (list != null) args += " --servers " + Quote(list);
+            if (w.OnlyTextures) args += " --only-textures";
             Python(Path.Combine(kit, "python\\python.exe"), args);
             if (w.Links) { if (w.Ours) Installed.TakeLinks(Exe, ""); else Installed.TakeLinks(Application.ExecutablePath, " /play"); }
             if (!w.Ours) return;
@@ -112,6 +114,7 @@ class Work {
             if (w.Shortcut || Installed.OldShortcut(w.To)) Link();
         } finally {
             Clear(kit);
+            try { File.Delete(Path.Combine(w.To, "remaster\\pictures.zip.part")); Directory.Delete(Path.Combine(w.To, "remaster")); } catch (Exception) { }       // the folder only when nothing is in it
             if (Exe == "") foreach (string left in new string[] { "setup.tmp", "game.unpacking" }) Clear(Path.Combine(w.To, left));
             if (ours && stopped && Exe == "") {                      // the player changed their mind: as if nothing had been
                 Clear(Path.Combine(w.To, "game"));
@@ -280,6 +283,14 @@ static class Installed {
         } catch (Exception) { return false; }
     }
 
+    /// Whether the pictures of the remaster's .obb are kept there, so that it is not needed again. install.py puts them there.
+    public static bool HasPictures(string folder) {
+        try { return File.Exists(Path.Combine(folder, "remaster\\pictures.zip")); } catch (Exception) { return false; }
+    }
+    public static bool HasTextures(string folder) {
+        try { return Directory.Exists(Path.Combine(folder, "UserData\\texture_replacements")); } catch (Exception) { return false; }
+    }
+
     /// Windows lets nobody write to a program that is running.
     public static bool Running(string folder) {
         foreach (string n in Names) {
@@ -293,7 +304,7 @@ static class Installed {
 
 class Window : Form {
     readonly TextBox iso, to, obb, servers;
-    readonly Label disc;
+    readonly Label disc, remaster;
     readonly bool given;                                             // the list of servers came with the setup or the command
     string remarks;
     Label above;
@@ -319,12 +330,12 @@ class Window : Form {
         ask = new Panel(); ask.SetBounds(0, 80, 640, 410); Controls.Add(ask);
         iso = Row("", 4, w.Iso, "Disc images|*.iso;*.gcm|All files|*.*", null); disc = above;
         to = Row("Install to", 68, w.To, null, "Choose where the game goes");
-        obb = Row("Sharper and seasonal textures: the .obb of the Android remaster (optional)", 132, w.Obb, "Android data file|*.obb|All files|*.*", null);
+        obb = Row("Sharper and seasonal textures: the .obb of the Android remaster (optional)", 132, w.Obb, "Android data file|*.obb|All files|*.*", null); remaster = above;
         Say(ask, "Servers for playing online, one per line:  name = address", 26, 198, 590, 22);
         servers = new TextBox(); servers.Multiline = true; servers.AcceptsReturn = true; servers.ScrollBars = ScrollBars.Vertical; servers.Font = new Font("Consolas", 9.5f);
         servers.SetBounds(26, 222, 588, 118); given = w.Servers != null; if (given) List(w.Servers); ask.Controls.Add(servers);
         shortcut = new CheckBox(); shortcut.Text = "Put a shortcut on the desktop"; shortcut.Checked = w.Shortcut; shortcut.SetBounds(26, 350, 400, 26); ask.Controls.Add(shortcut);
-        Say(ask, "Needs about 7 GB of room for a while, then 1.5 GB, or 3 GB with textures. Works without internet.", 26, 378, 590, 22);
+        Say(ask, "Needs 7 GB of room for a while, then 1.5 GB (with textures 9 GB, then 4.5 GB). No internet needed.", 26, 378, 590, 22);
 
         state = Say(this, "", 26, 494, 590, 22);
         bar = new ProgressBar(); bar.SetBounds(26, 518, 588, 10); bar.Visible = false; Controls.Add(bar);
@@ -355,6 +366,9 @@ class Window : Form {
             string own = there ? Path.Combine(folder, "servers.txt") : "";
             try { List(File.Exists(own) ? File.ReadAllText(own) : Work.KitText("app/servers.txt")); } catch (IOException) { }
         }
+        remaster.Text = Installed.HasPictures(folder) ? "The .obb of the Android remaster: not needed, its pictures are already kept in this folder"
+                      : there && Installed.HasTextures(folder) ? "The .obb of the Android remaster: choose it once more, so updates can renew textures"
+                      : "Sharper and seasonal textures: the .obb of the Android remaster (optional)";
     }
 
     TextBox Row(string text, int y, string value, string kinds, string folder) {
@@ -415,6 +429,33 @@ class Window : Form {
     }
 }
 
+// While the textures are made before a start of the game. Closing it, or "Skip", starts the game without them.
+class Waiting : Form {
+    readonly Label state = new Label(); readonly ProgressBar bar = new ProgressBar(); readonly Button skip = new Button();
+    readonly Work work = new Work(); bool done;
+
+    public Waiting(Wishes w) {
+        Text = "FFCC Online"; Font = new Font("Segoe UI", 9.75f); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen;
+        AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96); ClientSize = new Size(480, 132); Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        Label why = new Label(); why.Text = "Making the sharper textures from your .obb. This is only needed once and takes a few minutes; the game starts afterwards."; why.SetBounds(20, 14, 440, 40);
+        state.SetBounds(20, 60, 440, 20); bar.SetBounds(20, 86, 330, 12);
+        skip.Text = "Skip"; skip.SetBounds(370, 82, 90, 30); skip.Click += delegate { Close(); };
+        Controls.AddRange(new Control[] { why, state, bar, skip });
+        work.Tell = delegate(string title, int part) { try { BeginInvoke((Action)delegate { state.Text = Regex.Replace(title, " \\(\\d of \\d\\)$", ""); bar.Value = part; }); } catch (InvalidOperationException) { } };
+        Shown += delegate {
+            new Thread(delegate() {
+                try { work.Run(w); } catch (Exception) { }
+                done = true;
+                try { BeginInvoke((Action)Close); } catch (InvalidOperationException) { }
+            }).Start();
+        };
+    }
+    protected override void OnFormClosing(FormClosingEventArgs e) {
+        if (!done) { skip.Enabled = false; work.Stop(); e.Cancel = e.CloseReason == CloseReason.UserClosing; }      // the window stays until everything is cleared away
+        base.OnFormClosing(e);
+    }
+}
+
 static class Program {
     public const string Folder = "Crystal Chronicles PC";
     const int LongestFolder = 140;                                   // the longest name in the kit has 100 letters, and 259 are allowed
@@ -457,13 +498,13 @@ static class Program {
         try { using (FileStream f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) f.Read(id, 0, 6); } catch (Exception) { return ""; }
         return Encoding.ASCII.GetString(id);
     }
-    static string TextureTools() {
-        StringBuilder all = new StringBuilder();
-        using (Attached a = Attached.Open(Application.ExecutablePath)) using (ZipArchive z = new ZipArchive(a, ZipArchiveMode.Read))
-            foreach (ZipArchiveEntry e in z.Entries) if (e.FullName.StartsWith("tools/remaster")) using (Stream s = e.Open()) all.Append(e.FullName + Hash(s));
-        return Hash(new MemoryStream(Encoding.UTF8.GetBytes(all.ToString())));
-    }
     static string About(string file) { FileInfo f = new FileInfo(file); return f.Length + " " + f.LastWriteTimeUtc.Ticks; }
+
+    // An .obb whose pictures could not be kept is not tried again at every start.
+    static string Tried(string folder) { return Path.Combine(folder, "remaster.failed.txt"); }
+    static void NoteTried(Wishes w) {
+        try { if (w.Obb != "" && !Installed.HasPictures(w.To)) File.WriteAllText(Tried(w.To), About(w.Obb)); else File.Delete(Tried(w.To)); } catch (Exception) { }
+    }
 
     /// The launcher runs this after every new release, so it looks first whether there is anything to do.
     static int Prepare(Wishes w) {
@@ -476,29 +517,33 @@ static class Program {
             if (wrong != null) throw new WrongDisc(wrong);
             string kit; using (Attached a = Attached.Open(Application.ExecutablePath)) kit = Hash(a);
             string list = w.Servers == null ? "" : Hash(new MemoryStream(Encoding.UTF8.GetBytes(w.Servers)));
-            string textures = w.Obb != "" && File.Exists(w.Obb) ? About(w.Obb) + " " + TextureTools() : "";
+            string textures = w.Obb != "" && File.Exists(w.Obb) ? About(w.Obb) : "";
             string[] was = File.Exists(built) ? File.ReadAllLines(built) : new string[0];
             string id = w.Iso != "" ? DiscOf(w.Iso) : DiscOf(disc);
             string[] now = { kit, id, list, textures };
-            bool there = Installed.In(w.To) && Installed.HasDisc(w.To);
-            if (there && was.Length == 4 && was[0] == now[0] && was[1] == now[1] && was[2] == now[2] && (was[3] == now[3] || textures == "")) { say.WriteLine("progress 1 Already built"); return 0; }
-            if (there && id == DiscOf(disc)) w.Iso = "";             // the unpacked files do
+            bool unpacked = Installed.HasDisc(w.To), there = unpacked && Installed.In(w.To);
+            bool same = there && was.Length == 4 && was[0] == now[0] && was[1] == now[1] && was[2] == now[2];
+            if (same && (textures == "" || was[3] == textures && Installed.HasPictures(w.To))) { say.WriteLine("progress 1 Already built"); return 0; }
+            w.OnlyTextures = same;
+            if (unpacked && id == DiscOf(disc)) w.Iso = "";          // the unpacked files do, also in a folder copied from elsewhere
             else if (w.Iso == "") throw new WrongDisc("Please choose your disc image.");
             wrong = w.To.Length > LongestFolder ? "The game's folder has too long a path for Windows. Please move your library to a folder with a shorter one: " + w.To
                   : w.Obb != "" && !File.Exists(w.Obb) ? "The remaster's data file was not found: " + w.Obb
                   : Installed.Running(w.To) ? "The game is still running. Please close it first." : null;
             if (wrong != null) throw new Failure(wrong);
-            if (there && was.Length == 4 && was[1] == now[1] && was[3] == now[3]) w.Obb = "";        // the textures made before stay
-            if (File.Exists(built)) File.Delete(built);
+            if (File.Exists(built) && !same) File.Delete(built);
             Work job = new Work(); double at = .02;
             job.Tell = delegate(string title, int part) {
                 Match m = Regex.Match(title, "^(.*) \\((\\d) of (\\d)\\)$");
-                double[] ends = m.Success && m.Groups[3].Value == "5" ? new double[] { .05, .1, .2, .5, .52, .99 } : new double[] { .05, .15, .35, .95, .99 };
+                string steps = m.Success ? m.Groups[3].Value : "";
+                double[] ends = steps == "6" ? new double[] { .05, .1, .18, .45, .47, .53, .99 } : steps == "5" ? new double[] { .05, .1, .2, .5, .52, .99 }
+                              : w.OnlyTextures ? new double[] { .1, steps == "1" ? .99 : .2, .99 } : new double[] { .05, .15, .35, .95, .99 };
                 int step = m.Success ? int.Parse(m.Groups[2].Value) : 0; double from = step == 0 ? .02 : ends[step - 1];
                 at = Math.Max(at, from + (ends[step] - from) * part / 100);
                 say.WriteLine("progress " + at.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) + " " + (m.Success ? m.Groups[1].Value : title));
             };
             job.Run(w);
+            NoteTried(w);
             if (job.Note != "") { say.WriteLine(job.Note); now[3] = ""; }          // tried again the next time
             File.WriteAllLines(built, now);
             say.WriteLine("progress 1 Done");
@@ -509,9 +554,10 @@ static class Program {
     }
 
     /// Stays until the game ends, so that the launcher knows how long it was played.
-    static int Play(string link) {
+    static int Play(string link, string obb) {
         string folder = LaunchersFolder(), game = Path.Combine(folder, "FFCCOnline.exe");
         if (!File.Exists(game)) { MessageBox.Show("The game is not set up yet. Please set it up in RecompLauncher first.", "FFCC Online", MessageBoxButtons.OK, MessageBoxIcon.Information); return 1; }
+        if (obb != "" && !Installed.HasPictures(folder) && !Installed.Running(folder)) KeepPictures(folder, obb);
         ProcessStartInfo i = new ProcessStartInfo(game, link == null ? "" : "\"" + link + "\"");
         i.UseShellExecute = false; i.WorkingDirectory = folder;
         i.EnvironmentVariables["RECOMPLAUNCHER"] = "1";              // also when a web page started us
@@ -519,9 +565,21 @@ static class Program {
         using (Process p = Process.Start(i)) { Together.Add(p, false); p.WaitForExit(); return p.ExitCode; }
     }
 
+    /// The .obb is chosen, but its pictures are not there: they and the textures are made before the game starts. It starts whatever comes of it.
+    static void KeepPictures(string folder, string obb) {
+        try {
+            Wishes w = new Wishes(); w.To = folder; w.Obb = obb; w.OnlyTextures = true; w.Links = w.Shortcut = w.Ours = false;
+            if (!File.Exists(obb) || File.Exists(Tried(folder)) && File.ReadAllText(Tried(folder)) == About(obb)) return;
+            SetProcessDPIAware(); Application.EnableVisualStyles();
+            using (Waiting wait = new Waiting(w)) Application.Run(wait);
+            NoteTried(w);
+        } catch (Exception) { }
+    }
+
     [STAThread] static int Main(string[] args) {
         // A link comes from a web page: whatever is with it, it only ever starts the game that is here.
-        if (args.Length > 0 && args[0].ToLowerInvariant() == "/play") return Play(args.Length == 2 && args[1].StartsWith("ffcconline:", StringComparison.OrdinalIgnoreCase) && args[1].IndexOf('"') < 0 && !args[1].EndsWith("\\") ? args[1] : null);
+        if (args.Length == 2 && args[0].ToLowerInvariant() == "/play" && args[1].StartsWith("/obb=")) return Play(null, args[1].Substring(5));
+        if (args.Length > 0 && args[0].ToLowerInvariant() == "/play") return Play(args.Length == 2 && args[1].StartsWith("ffcconline:", StringComparison.OrdinalIgnoreCase) && args[1].IndexOf('"') < 0 && !args[1].EndsWith("\\") ? args[1] : null, "");
         Wishes w = new Wishes(); bool quiet = false, prepare = false;
         for (int i = 0; i < args.Length; ++i) {
             string a = args[i].ToLowerInvariant(), next = i + 1 < args.Length ? args[i + 1] : "";
@@ -558,7 +616,7 @@ static class Program {
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
         try {
             if (w.Iso == "") foreach (string f in Directory.GetFiles(here, "*.iso")) { w.Iso = f; break; }
-            if (w.Obb == "" && !Directory.Exists(Path.Combine(w.To, "UserData\\texture_replacements"))) foreach (string f in Directory.GetFiles(here, "*.obb")) { w.Obb = f; break; }
+            if (w.Obb == "" && !Installed.HasPictures(w.To)) foreach (string f in Directory.GetFiles(here, "*.obb")) { w.Obb = f; break; }
             Application.Run(new Window(w));
             return 0;
         } catch (Exception e) { MessageBox.Show(e.Message, "Crystal Chronicles PC port setup", MessageBoxButtons.OK, MessageBoxIcon.Error); return 1; }

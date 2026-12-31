@@ -4,6 +4,9 @@ caravan_server.py starts it when --public-port is given; public.html beside this
 the game shows, no addresses, and stores nothing. A password typed there is checked here. The link then opens the game, which
 joins by itself: nobody gets a place in a caravan from this page.
 
+With --public-others the page shows the caravans of other servers too, the nearest server first. The browser asks each of them
+itself, since only it can tell how far away they are; so they have to name this page in their --public-others as well.
+
 It speaks plain HTTP and listens on this machine only, unless told otherwise: put a web server with HTTPS in front.
 """
 import asyncio, json, os, re
@@ -11,13 +14,21 @@ import asyncio, json, os, re
 CONNECTIONS = 64
 MAX_BODY = 1024
 LOCAL = ("127.0.0.1", "::1")
-PAGE = ["Content-Type: text/html; charset=utf-8", "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
-        "connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"]
+PAGE = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src {}; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+
+def sites(text):
+    """The pages of the other servers, written the way a browser names them: no path, no slash at the end."""
+    out = [u.strip().rstrip("/").lower() for u in text.split(",") if u.strip()]
+    for u in out:
+        if not re.fullmatch(r"https?://[a-z0-9.-]+(:\d{1,5})?", u):
+            raise SystemExit(f"--public-others: {u} is not like https://play.example.org")
+    return out
 
 
 class Public:
-    def __init__(self, server, cs, port):
-        self.server, self.cs, self.port, self.open = server, cs, port, 0
+    def __init__(self, server, cs, port, others=()):
+        self.server, self.cs, self.port, self.others, self.open = server, cs, port, list(others), 0
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "public.html"), "rb") as f:
             self.page = f.read()
 
@@ -32,7 +43,7 @@ class Public:
         s, rows = self.server, []
         for c in s.op_list(None, {})["caravans"]:
             rows.append({**{k: c[k] for k in ("id", "name", "crest", "locked", "players", "limit", "year", "head")}, "where": self.place(c["id"])})
-        return {"name": s.name, "version": self.cs.VERSION, "port": self.port, "max": s.max_players,
+        return {"name": s.name, "version": self.cs.VERSION, "port": self.port, "max": s.max_players, "others": self.others,
                 "players": sum(c.players for c in s.clients if c.caravan), "caravans": rows}
 
     async def serve(self, reader, writer):
@@ -54,20 +65,28 @@ class Public:
             writer.close()
 
     async def answer(self, reader, writer):
+        allow = []                               # lets the pages of the other servers, and no others, read the answer
+
         def reply(status, value):
-            return status, ["Content-Type: application/json"], json.dumps(value).encode()
+            return status, ["Content-Type: application/json", *allow], json.dumps(value).encode()
 
         lines = (await reader.readuntil(b"\r\n\r\n")).decode("latin-1").split("\r\n")
         first = lines[0].split(" ")
-        if len(first) != 3 or first[0] not in ("GET", "POST"):
+        if len(first) != 3 or first[0] not in ("GET", "POST", "OPTIONS"):
             return reply("400 Bad Request", {"error": "Not a request."})
         headers = {}
         for line in lines[1:]:
             name, _, value = line.partition(":")
             headers[name.strip().lower()] = value.strip()
         path = first[1].partition("?")[0]
+        if headers.get("origin") in self.others:
+            allow += [f"Access-Control-Allow-Origin: {headers['origin']}", "Vary: Origin"]
+        if first[0] == "OPTIONS":                # a browser asks first whether another server's page may send a password here
+            return "204 No Content", allow and [*allow, "Access-Control-Allow-Methods: POST", "Access-Control-Allow-Headers: Content-Type", "Access-Control-Max-Age: 600"], b""
         if first[0] == "GET" and path == "/":
-            return "200 OK", PAGE, self.page
+            return "200 OK", ["Content-Type: text/html; charset=utf-8", "Content-Security-Policy: " + PAGE.format(" ".join(["'self'", *self.others]))], self.page
+        if first[0] == "GET" and path == "/api/ping":
+            return reply("200 OK", {})
         if first[0] == "GET" and path == "/api/caravans":
             return reply("200 OK", self.state())
         if first[0] != "POST" or path != "/api/password":
@@ -97,7 +116,7 @@ class Public:
 
 
 async def start(server, cs, args):
-    public = Public(server, cs, args.port)
+    public = Public(server, cs, args.port, sites(args.public_others))
     public.listener = await asyncio.start_server(public.serve, args.public_host or None, args.public_port, limit=16 * 1024)
     cs.log(f"public page: http://{args.public_host or '<this machine>'}:{args.public_port}/")
     return public

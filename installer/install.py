@@ -3,11 +3,13 @@
 
     python install.py --kit <kit> --iso <disc image> --to <folder> [--obb <remaster .obb>] [--servers <servers.txt>] [--jobs n]
 
-An update needs no --iso: the disc is already unpacked in the folder.
+An update needs no --iso: the disc is already unpacked in the folder. Nor --obb: its pictures are kept in the folder
+"remaster", and the sharper textures are made from them again whenever they would come out different.
+With --only-textures nothing else is done.
 
 Lines that begin with "@" are for the program in front:  @step <number> <of> <title>   @part <0..100>   @fail <reason>   @done <exe>
 """
-import argparse, hashlib, json, os, pathlib, re, shutil, struct, subprocess, sys, threading, time
+import argparse, hashlib, json, os, pathlib, re, shutil, struct, subprocess, sys, threading, time, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -115,7 +117,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for n in ("--kit", "--to"): ap.add_argument(n, type=pathlib.Path, required=True)
     ap.add_argument("--iso", type=pathlib.Path); ap.add_argument("--obb", type=pathlib.Path); ap.add_argument("--servers", type=pathlib.Path)
-    ap.add_argument("--jobs", type=int, default=0)
+    ap.add_argument("--jobs", type=int, default=0); ap.add_argument("--only-textures", action="store_true")
     a = ap.parse_args()
     kit, to = a.kit.resolve(), a.to.resolve()
     work, log = to / "setup.tmp", None
@@ -125,22 +127,33 @@ def main():
         boot = to / "game/sys/boot.bin"
         unpack = version(to / "game") is None or bool(a.iso and boot.is_file() and disc_id(a.iso) != boot.read_bytes()[:6].decode("ascii", "replace"))      # none there, or another version than the one given now
         if unpack:
-            if not a.iso: raise Stop("Please choose your disc image first.")
+            if not a.iso or a.only_textures: raise Stop("Please choose your disc image first.")
             check_disc(a.iso)
         if busy(to): raise Stop("The game is still running. Please close it first.")
         if a.obb and not a.obb.is_file(): raise Stop("The remaster's data file was not found: %s" % a.obb)
-        ours = {"setup.kit", "setup.tmp", "setup.log", "game", "game.unpacking", "UserData"}
-        if to.exists() and not any((to / n).exists() for n in (GAME, OLD, "setup.log")) and any(f.name not in ours for f in to.iterdir()):
+        ours = {"setup.kit", "setup.tmp", "setup.log", "game", "game.unpacking", "UserData", "remaster"}
+        if unpack and to.exists() and not any((to / n).exists() for n in (GAME, OLD, "setup.log")) and any(f.name not in ours for f in to.iterdir()):
             raise Stop("The folder %s has other files in it. Please choose an empty or a new one." % to)
         to.mkdir(parents=True, exist_ok=True)
+        copy = bool(a.obb) and not kept(to, a.obb)
+        make = copy or (to / PICTURES).is_file() and (unpack or made(to) != wanted(to))
         free = shutil.disk_usage(to).free
-        need = NEEDED - (0 if unpack else 2_000_000_000) + (1_000_000_000 if a.obb else 0)
+        need = (0 if a.only_textures else NEEDED - (0 if unpack else 2_000_000_000)) + (3_000_000_000 if copy else 0)
         if free < need: raise Stop("There is not enough room on this drive: about %d GB are needed, %.1f are free." % (need // 10**9, free / 1e9))
         if work.exists(): shutil.rmtree(work)
         log = open(to / "setup.log", "w", encoding="utf8", errors="replace")
         jobs = a.jobs or max(1, min(os.cpu_count() or 4, memory_gb() * 2 // 3 or 1))
         log.write("kit %s, %d at a time\n" % (json.loads((kit / "kit.json").read_text())["version"], jobs))
-        steps = Steps(["Unpacking your disc", "Translating the game", "Compiling the game", "Putting it in place"] + (["Making the sharper textures"] if a.obb else []))
+        steps = Steps(([] if a.only_textures else ["Unpacking your disc", "Translating the game", "Compiling the game", "Putting it in place"])
+                      + ["Keeping the remaster's pictures"] * copy + ["Making the sharper textures"] * make)
+        def sharper():
+            try:
+                if copy: steps.next(); keep_pictures(to, a.obb, steps)
+                if make: steps.next(); textures(to, steps, log, jobs)
+            except (Stop, OSError) as e: say("@note The game is installed, but the sharper textures could not be made: %s" % e)
+        if a.only_textures:
+            sharper(); say("@done", to / GAME)
+            return 0
 
         steps.next()
         project = work / "projects/ffcc"
@@ -187,10 +200,7 @@ def main():
         shutil.move(str(exe), str(to / GAME))
         (to / OLD).unlink(missing_ok=True)
 
-        if a.obb:
-            steps.next()
-            try: textures(a.obb, game, to / "UserData", steps, log, jobs)
-            except Stop as e: say("@note The game is installed, but the sharper textures could not be made: %s" % e)
+        sharper()
         say("@done", to / GAME)
         return 0
     except Stop as e: say("@fail", e); return 1
@@ -200,12 +210,69 @@ def main():
         if log: log.close()
         shutil.rmtree(work, ignore_errors=True)
 
-def textures(obb, game, user, steps, log, jobs):
-    """Every level by itself, several at a time; each takes 1 to 2 GB."""
+# What the .obb has in pictures, as a zip with the same names in it. The sound, movements and scripts, a third of it, are left out.
+PICTURES, SOURCE, MADE = "remaster/pictures.zip", "remaster/source.txt", "remaster/made.txt"
+
+def about(obb): return "%d %d" % (obb.stat().st_size, obb.stat().st_mtime_ns // 1000)
+def text(file): return file.read_text(encoding="utf8") if file.is_file() else ""
+def kept(to, obb): return (to / PICTURES).is_file() and text(to / SOURCE) == about(obb)
+
+def wanted(to):
+    """What the textures depend on: the tool, the disc and the remaster."""
+    h = hashlib.sha256((to / "game/sys/main.dol").read_bytes())
+    for f in sorted([HERE / "remaster_textures.py", *(HERE / "remaster").rglob("*.*")]):
+        if f.suffix in (".py", ".json"): h.update(f.relative_to(HERE).as_posix().encode() + f.read_bytes())
+    return "%s %s" % (h.hexdigest(), text(to / SOURCE))
+
+def pack(to): return sum(1 for _ in (to / "UserData/texture_replacements").rglob("*.dds"))
+
+def made(to):
+    """The same of the textures that are there, or nothing if some of them are gone."""
+    count, _, what = text(to / MADE).partition(" ")
+    return what if count.isdigit() and pack(to) >= int(count) else ""
+
+def areas():
     sys.path.insert(0, str(HERE))
     from remaster_textures import AREAS
-    areas = sorted(AREAS, key=lambda n: not AREAS[n]["season"])                # the ones with two looks first
-    shares, lock = dict.fromkeys(areas, 0.0), threading.Lock()
+    return AREAS
+
+def keep_pictures(to, obb, steps):
+    folder, part = (to / PICTURES).parent, to / (PICTURES + ".part")
+    first = not (to / PICTURES).is_file()
+    folder.mkdir(exist_ok=True)
+    try:
+        with zipfile.ZipFile(obb) as old, zipfile.ZipFile(part, "w") as new:
+            names = set(old.namelist())
+            if not all("assets/Android/" + b in names for area in areas().values() for b in area.get("bundles", ())):
+                raise Stop("%s is not the remaster's data file. It should be the large .obb file of the Android version (its name starts with \"main.\")." % obb)
+            todo = [i for i in old.infolist() if i.filename.startswith(("assets/Android/", "assets/bin/Data/")) and not i.filename.endswith(("_anim", "/"))]
+            size, done = sum(i.file_size for i in todo) or 1, 0
+            for i in todo:
+                new.writestr(zipfile.ZipInfo(i.filename), old.read(i), i.compress_type, 1)
+                done += i.file_size; steps.part(done / size)
+        (to / SOURCE).unlink(missing_ok=True)
+        os.replace(part, to / PICTURES)
+        (to / SOURCE).write_text(about(obb), encoding="utf8")
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError): raise Stop("%s is not a usable .obb file: it is damaged, incomplete or something else." % obb)
+    finally:
+        part.unlink(missing_ok=True)
+        if not any(folder.iterdir()): folder.rmdir()
+    if first: switch_on(to / "UserData/Config.toml")
+
+def switch_on(config):
+    """Whoever gives the .obb wants to see it. After that the game's own menu decides."""
+    if config.is_file():
+        old = config.read_bytes()
+        new = re.sub(rb"(?m)^(\s*texture_replacements\s*=\s*)false\b", rb"\1true", old)
+        if new != old: config.write_bytes(new)
+
+def textures(to, steps, log, jobs):
+    """Every level by itself, several at a time; each takes 1 to 2 GB."""
+    obb, game, user = to / PICTURES, to / "game", to / "UserData"
+    (to / MADE).unlink(missing_ok=True)
+    AREAS = areas()
+    names = sorted(AREAS, key=lambda n: not AREAS[n]["season"])                # the ones with two looks first
+    shares, lock = dict.fromkeys(names, 0.0), threading.Lock()
     at_once = max(1, min(8, jobs // 2, memory_gb() // 3))
     def one(area):
         p = subprocess.Popen([sys.executable, "-u", str(HERE / "remaster_textures.py"), str(obb), str(game), str(user), "--area", area,
@@ -214,15 +281,16 @@ def textures(obb, game, user, steps, log, jobs):
         said = []
         for line in p.stdout:
             if line.startswith("@part "):
-                with lock: shares[area] = float(line[6:]); steps.part(sum(shares.values()) / len(areas))
+                with lock: shares[area] = float(line[6:]); steps.part(sum(shares.values()) / len(names))
             else: said.append(line)
         code = p.wait()
         with lock:
-            log.write("\n" + "".join(said)); log.flush(); shares[area] = 1.0; steps.part(sum(shares.values()) / len(areas))
+            log.write("\n" + "".join(said)); log.flush(); shares[area] = 1.0; steps.part(sum(shares.values()) / len(names))
             if code: wrong.append(said[-1].strip() if said else "")
     wrong = []
-    with ThreadPoolExecutor(at_once) as pool: list(pool.map(one, areas))
+    with ThreadPoolExecutor(at_once) as pool: list(pool.map(one, names))
     if wrong: raise Stop("%s%s" % (wrong[0], " (and %d more levels, see setup.log)" % (len(wrong) - 1) if len(wrong) > 1 else ""))
+    (to / MADE).write_text("%d %s" % (pack(to), wanted(to)), encoding="utf8")
 
 def memory_gb():
     if os.name != "nt": return 16

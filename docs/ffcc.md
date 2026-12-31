@@ -74,6 +74,12 @@ connection and no other programs. If something fails, `setup.log` in the folder 
 Running a newer setup over an installed game updates it and keeps saves, settings and textures. It finds the folder by itself,
 needs no disc image as long as the unpacked disc is there, and asks to close the game if it is running.
 
+What the setup needs from your files stays in the game's folder: the unpacked disc in `game`, and the pictures of the `.obb` in
+`remaster` (about 1.4 GB; its sound, movements and scripts are left out). An update makes the sharper textures again from there when
+they would come out different, so neither file is asked for again. The folder can be copied or moved, also to another PC of yours;
+these two folders alone are enough to build the rest anew. A game that got its textures before `remaster` existed needs
+the `.obb` once more. To be rid of the textures for good, delete `remaster` and `UserData/texture_replacements`.
+
 Without its window: `CrystalChroniclesPC-Setup.exe /quiet /iso <image> /to <folder> [/obb <file>] [/servers <file>] [/noshortcut] [/nolinks]`.
 
 To pass it on with a server of your own, any of these does:
@@ -90,8 +96,9 @@ which tells the launcher how to use it. Opened directly, it is the setup with it
 
 - `FFCCOnline.exe /prepare [/iso=<image>] [/obb=<file>] [/nolinks]` builds the game into `app` in the launcher's data folder (`RECOMPLAUNCHER_DATA`,
   or else `recompdata` beside the program). The launcher runs it after every new release. `built.txt` there says what the game
-  was made from; when that is still the same, it ends at once. The unpacked disc stays, so the image is needed only once.
-- `FFCCOnline.exe /play` starts that game and ends with it.
+  was made from; when that is still the same, it ends at once. The unpacked disc and the pictures of the `.obb` stay, so both files are needed only once.
+- `FFCCOnline.exe /play [/obb=<file>]` starts that game and ends with it. If an `.obb` is given but its pictures are not kept yet, it
+  makes them and the textures first. One that failed is not tried again until another is chosen.
 - With the launcher (`RECOMPLAUNCHER=1`) the game does not look for updates, and it registers the `ffcconline://` links each time
   it starts, as `/prepare` does when it has built it. They open the game that was built or played last, should there be several.
 

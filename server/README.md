@@ -53,6 +53,32 @@ only. To reach it from elsewhere, put a web server with HTTPS in front, for exam
 
 The service above then needs `--admin-port 8092` in `ExecStart` and a line `StateDirectory=caravans`.
 
+### Several servers on one page
+
+If you run more than one server, the admin's page of one can show them all, behind its one login. Put a file `servers.json` in the data
+folder of each. On the server whose page you use, with a key that you make up (32 characters or more):
+
+    {"key": "<the key>", "others": ["https://b.example.org/admin"]}
+
+and on the others only `{"key": "<the same key>"}`. Whoever has the key can do there what the page can, except log in or change the password,
+so make the file readable for the server alone, and let only the first server's address in:
+
+    b.example.org {
+        @first remote_ip 203.0.113.7
+        handle /admin/* {
+            handle @first {
+                uri strip_prefix /admin
+                reverse_proxy 127.0.0.1:8092
+            }
+            respond 404
+        }
+        handle {
+            reverse_proxy 127.0.0.1:8094
+        }
+    }
+
+Players, logs, statistics and bans stay apart: a ban on one server does not count on the others.
+
 A game reports a completed level itself. Games from before that was added are only noticed when friends finish a level together.
 
 ## The page for everybody
@@ -65,6 +91,10 @@ for the game:
     play.example.org {
         reverse_proxy 127.0.0.1:8094
     }
+
+With `--public-others https://b.example.org` (several with commas between them) the page shows the caravans of those servers too, the one with
+the shortest ping first. The visitor's browser asks them directly and measures the ping, so each of them needs HTTPS and has to name
+the other pages in its own `--public-others`.
 
 **Join** opens the game with a link, `ffcconline://join/<caravan>?s=<server>&p=<password>`; the setup registers these links, and with RecompLauncher the game does as well. The page
 reserves no place: the game connects and joins as if the player had chosen the caravan in its list, and a character is chosen there.
