@@ -798,7 +798,8 @@ void ShowRuntimeFatalPopup(std::string_view category, std::string_view details) 
             return;
         }
 #if defined(_WIN32)
-        ::MessageBoxA(nullptr, message.c_str(), "WiiCompiled - Fatal Error",
+        const std::string title = std::string(RuntimeProduct::Active().displayName) + " - Fatal Error";
+        ::MessageBoxA(nullptr, message.c_str(), title.c_str(),
                       MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TASKMODAL);
 #else
         // The shipped product is Windows-first. Keep non-Windows builds safe

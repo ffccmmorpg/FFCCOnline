@@ -301,6 +301,18 @@ add_executable(WiiCompiled "${MKW_BASE_PRODUCT_SOURCE}" ${MKW_BASE_REGISTRATION_
 mkw_configure_product(WiiCompiled)
 if(CMAKE_CXX_FLAGS MATCHES "RECOMP_PROJECT_FFCC")
     set_target_properties(WiiCompiled PROPERTIES OUTPUT_NAME FFCCOnline)
+    if(MKW_PLATFORM_WINDOWS)
+        # Its icon and name. A library of its own, so that the C++ options do not reach the resource compiler.
+        file(STRINGS "${MKW_RUNTIME_SOURCE_DIR}/src/hle/ffcc/online/online_client.h" FFCC_VERSION REGEX "kVersion = \"[0-9.]+\"")
+        string(REGEX REPLACE ".*kVersion = \"([0-9.]+)\".*" "\\1" FFCC_VERSION "${FFCC_VERSION}")
+        string(REPLACE "." "," FFCC_VERSION_WORDS "${FFCC_VERSION}.0")
+        configure_file("${MKW_RUNTIME_SOURCE_DIR}/cmake/ffcc.rc.in" "${CMAKE_BINARY_DIR}/ffcc.rc" @ONLY)
+        enable_language(RC)
+        set_source_files_properties("${CMAKE_BINARY_DIR}/ffcc.rc" PROPERTIES
+            OBJECT_DEPENDS "${MKW_RUNTIME_SOURCE_DIR}/assets/icon/caravan.ico")
+        add_library(ffcc_resources OBJECT "${CMAKE_BINARY_DIR}/ffcc.rc")
+        target_sources(WiiCompiled PRIVATE $<TARGET_OBJECTS:ffcc_resources>)
+    endif()
 endif()
 target_precompile_headers(WiiCompiled PRIVATE
     "${MKW_RUNTIME_SOURCE_DIR}/include/mkw_pch.h")
