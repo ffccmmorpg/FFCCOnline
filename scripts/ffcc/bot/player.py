@@ -66,9 +66,13 @@ class Player:
         self.page, self.patient = 0, False
         self.wipe, self.wiped = (lambda: False), False       # a test of what comes after everybody has fallen
         self.idle, self.before_that, self.told_at = 0, None, 0
+        self.why = None
         self.trail, self.heading, self.ring, self.offered = [], None, 80, None
         self.look_round = 25 + self.dice.randrange(15)
         self.back_until = self.together_since = 0
+        self.ordered = False                             # have the commands been put in order once?
+        self.pushed, self.inward = 0, False
+        self.theirs = []                                     # where the leader was in the last frames
 
     @property
     def host(self):
@@ -86,7 +90,7 @@ class Player:
         return buttons if s["frame"] % every < 2 else 0
 
     def frame(self, s):
-        self.s = s
+        self.s, self.why = s, None                           # why: what keeps the hands still in this frame, for whoever reads the track
         if not s["online"]:
             return self.title(s)
         if s["options"]["open"]:
@@ -130,6 +134,7 @@ class Player:
         self.without = 0 if s.get("moogle") or not s.get("chalice") else self.without or s["frame"]
         self.trail = self.trail[-15:] + [(round(me["at"][0], 1), round(me["at"][1], 1), round(me["at"][2], 1), self.k.held)]
         self.land.frame(s, "%s/%d" % (s["scene"], s["map"]), [l["open"] for l in sorted(s["locks"], key=lambda l: l["n"])], (s.get("stage") or [])[:4 if s["scene"].startswith("mine") else 8])
+        self.land.doors(s["exits"])
         self.learn(s)
         if me["hp"] <= 0:
             self.act = None
@@ -215,6 +220,7 @@ class Player:
             self.still_at = None
             return 0
         if leash and self.waits_for_circle(to):
+            self.why = "circle ends"
             self.count["waits"] += 1
             self.still_at = None
             if self.lost is None or now - self.lost[1] > 25:
@@ -227,8 +233,11 @@ class Player:
                 self.back_until = now + 400
             return 0
         if self.still_at is None or gap(self.still_at, me) > 4 or not self.me["free"] or not self.k.held & (LEFT | RIGHT | UP | DOWN):
-            self.still_at, self.still_since = me, now
-        elif now - self.still_since > 14:
+            self.still_at, self.still_since, self.pushed = me, now, 0
+        else:
+            self.pushed += 1                                 # only frames that were seen: while a way was worked out the game went on
+        if self.pushed > 13 and self.still_at is not None:
+            self.pushed = 0
             self.stuck += 1
             self.count["stuck"] += 1
             self.vain[self.told] = self.vain.get(self.told, 0) + 1
@@ -256,12 +265,13 @@ class Player:
         if here and gap(me, to) < 70 and self.land.clear(me, to):
             self.route = None
             return self.steer(to)
-        if self.route is None or now - self.route_at > 40 or gap(self.route_to, to) > 12:
+        if self.route is None or now - self.route_at > (40 if self.foes(90) else 150) or gap(self.route_to, to) > 12:
             self.route, self.route_to, self.route_at = self.land.path(me, to, self.shun()), to, now
         if not self.route:
             if self.land.walls and now - self.away.get("forgot", 0) > 500:       # walled in by walls I only guessed
                 self.away["forgot"] = now
                 self.land.forget()
+            self.why = "no way"
             return self.steer(to) if here and gap(me, to) < 60 else 0
         i = min(range(len(self.route)), key=lambda i: gap(self.route[i], me) + 2 * max(0, abs(self.route[i][1] - me[1]) - 8))
         for j in range(min(i + 7, len(self.route) - 1), i, -1):
@@ -498,8 +508,10 @@ class Player:
             self.begin("dodge", self.dodge(s))
             return 0
         c = s.get("chalice")                                 # left outside of the circle: into it again, before anything else
-        if c and carried // 1000 != CHALICE and s["circle"] > 10 and gap(c["at"], me["at"]) > 1.05 * s["circle"] and (self.friends() or s.get("moogle")) and not [m for m in close if m["state"] == 1]:
+        self.inward = self.inward and bool(c) and gap(c["at"], me["at"]) > 0.75 * s["circle"]       # really inside before I turn round again: to and fro at its edge costs a heart each time
+        if c and carried // 1000 != CHALICE and s["circle"] > 10 and gap(c["at"], me["at"]) > (0.75 if self.inward else 1.05) * s["circle"] and (self.friends() or s.get("moogle")) and not [m for m in close if m["state"] == 1]:
             if gap(me["at"], c["at"]) < 60 or self.land.path(me["at"], c["at"]):
+                self.inward = True
                 self.say("goes back into the circle")
                 return self.walk(c["at"], 0.6 * s["circle"], leash=False)
         if self.back_until > now and s.get("chalice"):       # back to the chalice: then he gets going again
@@ -931,10 +943,23 @@ class Player:
 
     def take(self, what, at, button=B):
         """Up to it, looking at it, and the button."""
+        if what == "chest" and self.tried.get((what, round(at[0]), round(at[-1])), 0) % 4:
+            c, n = math.cos(self.s["yaw"]), math.sin(self.s["yaw"])      # missed: stand so that one of the eight directions leads straight to it
+            dx, dz = self.me["at"][0] - at[0], self.me["at"][-1] - at[-1]
+            a = round(math.atan2(-dx * n + dz * c, dx * c + dz * n) / (math.pi / 4)) * math.pi / 4
+            x, z = 17 * math.cos(a), 17 * math.sin(a)
+            spot = [at[0] + x * c - z * n, at[1], at[-1] + x * n + z * c]
+            for _ in range(20):
+                if gap(self.me["at"], spot) < 2.5:
+                    break
+                yield self.steer(spot)
+        still = 0
         for _ in range(30):
-            if gap(self.me["at"], at) < 7:
+            before = self.me["at"]
+            if gap(before, at) < 7 or still > 1:             # touched: what is solid lets nobody come nearer
                 break
             yield self.steer(at)
+            still = still + 1 if gap(self.me["at"], before) < 0.7 and gap(self.me["at"], at) < 18 else 0
         yield self.steer(at)
         yield 0
         yield 0
@@ -968,7 +993,9 @@ class Player:
             return self.walk(l["at"], 8)
         # what lies around
         loot = [i for i in s["items"] if i["kind"] not in (10, 12, 13, 14, 26) and i["mode"] == 300 and i["state"] == 0 and gap(i["at"], at) < 70 and abs(i["at"][1] - at[1]) < 12 and free("loot", i["at"])
-                and not [f for f in friends if gap(f["at"], i["at"]) < gap(at, i["at"])]]
+                and not [f for f in friends if gap(f["at"], i["at"]) < gap(at, i["at"])]
+                and (not friends or not s.get("chalice") or s["circle"] < 10 or gap(i["at"], s["chalice"]["at"]) < 0.85 * s["circle"])
+                and (not lead or gap(i["at"], lead["at"]) < 60)]       # two who pull to opposite edges of the circle keep the moogle between them, and nobody gets on
         if loot and not me["carries"] and len(me["bag"]) < 62:
             i = min(loot, key=lambda i: gap(i["at"], at))
             self.say("picks up", i["n"])
@@ -1002,14 +1029,13 @@ class Player:
             if not late:
                 self.together_since = now
             elif now - self.together_since < 125:
+                self.why = "waits for a friend"
                 self.say("waits for", late[0]["name"])
                 return 0
             elif now - self.together_since > 700:
                 self.together_since = now
         if lead and self.kind != "carrier":
-            if gap(lead["at"], at) > 34 + 8 * self.type["lead"]:
-                self.say("goes with", lead["name"])
-                return self.walk(lead["at"], 24)
+            return self.accompany(s, lead, locks)
         if leader or self.kind == "carrier" or not lead or gap(lead["at"], at) < 60:
             if not self.foes() and (pad := self.boss.talk(s)) is not None:
                 return pad
@@ -1020,12 +1046,48 @@ class Player:
             if goal:
                 what, to, near = goal
                 self.say(what, *[round(v) for v in to])
-                if lead and not leader and self.kind != "carrier":
-                    return 0 if what in ("exit", "hunt", "search") else self.walk(to, near)
                 if gap(to, at) <= near + 2 and what in ("key", "chest"):
                     self.begin(what, self.take(what, to, A if what == "chest" else B))
                     return 0
                 return self.walk(to, near)
+        return 0
+
+    def accompany(self, s, lead, locks):
+        """Not the one who leads: what is at hand first, else beside the leader and level with them, not behind. The moogle flies to the
+        middle of us all, so whoever hangs back holds the circle back, and the leader runs into its edge."""
+        now, at, to = s["frame"], self.me["at"], lead["at"]
+        apart = gap(to, at)
+        self.theirs = [p for p in self.theirs if 0 < now - p[0] <= 12 and gap(p[1], to) < 90] + [(now, to)]
+        before = self.theirs[0]
+        steps = max(1, now - before[0])
+        vx, vz = (to[0] - before[1][0]) / steps, (to[-1] - before[1][-1]) / steps
+        speed = math.hypot(vx, vz)
+        if apart < 60:
+            if not self.foes() and (pad := self.boss.talk(s)) is not None:
+                return pad
+            goal = self.way_on(s, locks, False)
+            if goal and goal[0] in ("chest", "hunt") and gap(goal[1], to) < 75 and (goal[0] == "hunt" or gap(goal[1], at) < gap(goal[1], to) + 6):
+                what, there, near = goal
+                self.say(what, *[round(v) for v in there])
+                if what == "chest" and gap(there, at) <= near + 2:
+                    self.begin(what, self.take(what, there, A))
+                    return 0
+                if now > self.away.get("own way", 0):
+                    pad = self.walk(there, near)
+                    if self.why != "circle ends":
+                        return pad
+                    self.away["own way"] = now + 150         # the circle does not come along: it goes where the leader goes
+        self.say("goes with", lead["name"])
+        if speed > 0.6:                                      # ahead by what they walk in a second, and a little to the side
+            side = 9 if (at[0] - to[0]) * vz - (at[-1] - to[-1]) * vx >= 0 else -9
+            for far, wide in ((25, side), (25, 0), (12, 0)):
+                p = [to[0] + vx * far + vz / speed * wide, to[1], to[-1] + vz * far - vx / speed * wide]
+                if self.land.clear(to, p):
+                    return self.walk(p, 5)
+            return self.walk(to, 10)
+        if apart > 22:
+            return self.walk(to, 18)
+        self.why = "beside the leader, who stands"
         return 0
 
     def way_on(self, s, locks, leader):
@@ -1048,7 +1110,7 @@ class Player:
             if i["kind"] == KEY and i["mode"] not in (64, 306, 78) and not i["held"] and locks and free("key", i["at"]):
                 out.append(("key", i["at"], 6, 0, -120))
         for c in s["chests"]:
-            if not c["open"] and free("chest", c["at"]):
+            if not c["open"] and free("chest", c["at"]) and (leader or not [f for f in self.friends() if gap(f["at"], c["at"]) < gap(at, c["at"])]):
                 out.append(("chest", c["at"], 12, 0, 10))
         for m in self.foes():
             out.append(("hunt", m["at"], 12, m["n"], (-60 if m["holds"] and locks else 25) + 80 * (not m.get("open", 1)) - self.boss.weight(s, m)))

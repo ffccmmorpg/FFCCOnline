@@ -65,6 +65,7 @@ def bot(args):
     a = json.loads(args)
     out = pathlib.Path(a["out"])
     diary = open(out / "bot.jsonl", "a", buffering=1)
+    track = open(out / "track.jsonl", "a", buffering=1 << 14)      # where it was, every five frames: see track.py
     trace = open(out / "trace.jsonl", "w") if a["trace"] else None
     began = a["began"]                                       # the same clock as the pictures and events
     k = Link(a["name"], lambda: pid_alive(a["pid"]))
@@ -116,7 +117,15 @@ def bot(args):
             if still and still % 400 == 200:                 # hands in the lap for so long: which thought ends in doing nothing?
                 k.hold(thinks(p, s, player, log))
             else:
+                began_at, worked, asked = time.perf_counter(), time.process_time(), player.land.asked
                 k.hold(p.frame(s))
+                took = time.perf_counter() - began_at
+                if took > 0.06 and s["scene"] != "world":    # the game does not wait: at 4x speed these are six frames
+                    log("slow", ms=round(took * 1000), worked=round((time.process_time() - worked) * 1000), ways=player.land.asked - asked, goal=" ".join(map(str, player.told or ()))[:40], act=player.act_name)
+            if s["frame"] % 5 == 0 and s.get("me") and s["scene"] != "world":
+                m = s["me"][0]
+                track.write(json.dumps((s["frame"], s["scene"], [round(v, 1) for v in m["at"]], k.held, player.act_name if player.act else None, player.why, " ".join(map(str, player.told or ()))[:40],
+                                        m["state"], m["free"], m["hp"], int(s["shown"] & 1 and not s["windows"] and not m["menu"] and not s["prizes"]), player.host, round(time.time(), 3))) + "\n")
             if a["trace"] and k.s.get("me"):
                 m = k.s["me"][0]
                 foes = [(f["n"], f["kind"], f["state"], f["sub"], f["frame"], f["hp"], round(f["at"][0], 1), round(f["at"][2], 1), f["turn"], f["size"]) for f in k.s["monsters"] if f["hp"] > 0 and abs(f["at"][0] - m["at"][0]) + abs(f["at"][2] - m["at"][2]) < 70]
