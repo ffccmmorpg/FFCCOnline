@@ -47,6 +47,7 @@ ServerStatus StatusOf(const std::string& address);
 std::string WhyNot(const ServerStatus& s);                 // why this game may not join there; empty: it may
 
 // ---- the connection
+constexpr int kWidestCircle = 150;    // the chalice's circle, in percent of the original (up to 0.4.0: 200; a caravan from then gets this)
 struct Caravan {
     std::string id;                 // known to its members only; empty for others' caravans
     std::string door;               // what the server calls it

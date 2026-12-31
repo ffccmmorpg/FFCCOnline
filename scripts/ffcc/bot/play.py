@@ -248,7 +248,7 @@ def main():
     p.add_argument("--by-hand", type=float, default=3600, help="seconds that a run with its bots switched off waits before it ends by itself")
     p.add_argument("--moogle", default="fast", choices=MOOGLE)
     p.add_argument("--loot", default="shared", choices=("shared", "each"), help="each: every PC gets its own, so everybody has magic soon")
-    p.add_argument("--circle", type=int, default=100, choices=(100, 125, 150, 200))
+    p.add_argument("--circle", type=int, default=100, choices=(100, 125, 150))
     p.add_argument("--kinds", default="fighter,healer,mage,fighter")
     p.add_argument("--no-joint", action="store_true")
     p.add_argument("--probe", action="store_true", help="also try what a guest must not be able to do")
