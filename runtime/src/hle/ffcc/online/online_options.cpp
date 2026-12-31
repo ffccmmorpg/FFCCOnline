@@ -22,7 +22,7 @@ namespace FfccOnline {
 namespace OptionsCode {
 
 enum Row { kLimit, kPrizes, kLootRow, kMoogleRow, kCircle };
-constexpr std::array<int, 4> kPercent = {100, 125, 150, 200};
+constexpr std::array<int, 3> kPercent = {100, 125, kWidestCircle};
 std::string Percent(int v) { return v == 100 ? "Original" : std::to_string(v) + "%"; }
 
 struct {

@@ -269,7 +269,7 @@ world map or with the menu open in a level (Z), and they count for everybody at 
 | Prizes | **One each:** after a level you choose in turn, and each prize goes to one player. **Shared:** several may choose the same one |
 | Loot | **Shared:** what monsters and chests drop goes to whoever is first. **One each:** every PC gets its own, except for artefacts and quest items, which go to whoever is first |
 | Moogle | **Off:** one of you carries the chalice. **Standard:** he follows the host. **Fast:** he keeps up with the group and stops in its middle |
-| Chalice's circle | Original, 125%, 150% or 200% |
+| Chalice's circle | Original, 125% or 150% |
 
 How they work is in [the server's guide](../server/README.md#playing-together).
 

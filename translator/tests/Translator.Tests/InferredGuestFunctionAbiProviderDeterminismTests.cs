@@ -56,6 +56,35 @@ public sealed class InferredGuestFunctionAbiProviderDeterminismTests
         }
     }
 
+    [Fact]
+    public void ArgumentReadOnlyByPairedInstruction_IsAScalarArgument()
+    {
+        // PSVECScale: the factor in f1 is read by ps_muls0 and by nothing else. A caller that holds
+        // f1 as a packed pair (the result of an inlined PSVECDotProduct) has to convert it.
+        uint[] words =
+        {
+            0xE0030000, // psq_l f0, 0(r3), 0, 0
+            0xE0438008, // psq_l f2, 8(r3), 1, 0
+            0x10000058, // ps_muls0 f0, f0, f1
+            0xF0040000, // psq_st f0, 0(r4), 0, 0
+            0x10020058, // ps_muls0 f0, f2, f1
+            0xF0048008, // psq_st f0, 8(r4), 1, 0
+            0x4E800020  // blr
+        };
+        var memory = new byte[words.Length * 4];
+        for (var index = 0; index < words.Length; index++)
+        {
+            WriteWord(memory, index * 4, words[index]);
+        }
+
+        var range = AddressRange.FromStartAndSize(MemoryLayout.RamBase, (uint)memory.Length);
+        var image = new ProgramImage(memory, range, range, default, "abi-paired-scalar-argument");
+
+        var snapshot = GetSnapshot(new InferredGuestFunctionAbiProvider(image), FunctionA);
+
+        Assert.Equal("f1", snapshot.ScalarFloatArgumentRegisters);
+    }
+
     private static InferredGuestFunctionAbiProvider CreateProvider()
     {
         var memory = new byte[0x18];

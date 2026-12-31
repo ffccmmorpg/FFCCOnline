@@ -255,7 +255,7 @@ private:
 constexpr const char* kOptionNames[] = {"prizes", "loot", "limit", "moogle", "circle", "pace"};
 void ReadOptions(const Json& j, Caravan& c) {
     c.prizes = int(j["prizes"].Int()) & 1; c.loot = int(j["loot"].Int()) & 1; c.limit = int(std::clamp<int64_t>(j["limit"].Int(4), 2, 4)); c.moogle = j["moogle"].Int(1) != 0;
-    c.circle = int(std::clamp<int64_t>(j["circle"].Int(100), 100, 200)); c.pace = int(std::clamp<int64_t>(j["pace"].Int(100), 100, 200));
+    c.circle = int(std::clamp<int64_t>(j["circle"].Int(100), 100, kWidestCircle)); c.pace = int(std::clamp<int64_t>(j["pace"].Int(100), 100, 200));
 }
 Json& WriteOptions(Json& j, const Caravan& c) {
     return j.Set("prizes", c.prizes).Set("loot", c.loot).Set("limit", c.limit).Set("moogle", c.moogle ? 1 : 0).Set("circle", c.circle).Set("pace", c.pace);
