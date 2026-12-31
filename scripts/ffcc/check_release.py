@@ -8,7 +8,6 @@ So a server may only be updated once a game for it can be downloaded; otherwise 
 import json, pathlib, re, subprocess, sys, urllib.error, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SETUP = "CrystalChroniclesPC-Setup.exe"
 LATEST = "https://api.github.com/repos/ffccmmorpg/FFCCOnline/releases/latest"      # never a draft or a pre-release
 CLIENT = "runtime/src/hle/ffcc/online/online_client.h"
 WANTS = r'kServerVersion = "([\d.]+)"'
@@ -51,8 +50,9 @@ def main(args):
     if args and args[0] == "--deploy":
         release = latest()
         tag = str(release.get("tag_name"))
-        if not any(a["name"] == SETUP and a.get("state") == "uploaded" for a in release.get("assets", [])):
-            fail(f"{tag} has no {SETUP} yet.")
+        download = f"FFCCOnline-{tag[1:]}-Windows-x64.zip"
+        if not any(a["name"] == download and a.get("state") == "uploaded" for a in release.get("assets", [])):
+            fail(f"{tag} has no {download} yet.")
         if git("rev-parse", "-q", "--verify", f"refs/tags/{tag}").returncode:
             fail(f"the tag {tag} is not here. Fetch it: git fetch origin tag {tag}")
         released = re.search(WANTS, git("show", f"{tag}:{CLIENT}").stdout)

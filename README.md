@@ -75,27 +75,28 @@ file; nothing of it is included here.
 | --- | --- |
 | Your **disc image** as `.iso` or `.gcm`: European (`GCCP01`), American (`GCCE01`) or Japanese (`GCCJGC`) | Anywhere. You pick it in the setup, and it is only read. |
 | *Optional:* the **`.obb`** of your own copy of the Android remaster | Anywhere. Pick it in the setup for sharper and seasonal textures and new looks. |
-| *Optional:* a **`servers.txt`** from a friend who runs a server | In the same folder as the setup, before you start it. |
+| *Optional:* a **`servers.txt`** from a friend who runs a server | In the unpacked folder, beside the setup, before you start it. |
 
-Simplest: put them all in one folder with the setup, and it fills them in by itself.
+Simplest: put them all in the unpacked folder beside the setup, and it fills them in by itself.
 
 RVZ, GCZ and CISO images have to be converted to ISO first (Dolphin can). Windows 10 or
 11, 64-bit, on a processor with AVX2 (most since about 2015); about 6 GB of room while installing, about 1.5 GB afterwards (9 GB and 4.5 GB with the `.obb`).
 
 **Install**
 
-1. Download `CrystalChroniclesPC-Setup.exe` from **Releases** and start it. If Windows says "Windows protected your PC", choose
+1. Download `FFCCOnline-<version>-Windows-x64.zip` from **Releases** and unpack it into a folder of its own, not into the game's. Start
+   `FFCCOnline.exe` in there: that is the setup. If Windows says "Windows protected your PC", choose
    **More info**, then **Run anyway**: the setup is not signed. Smart App Control, if switched on, blocks it.
 2. Pick your disc image, a folder for the game and, if you have it, the `.obb`. Press **Install**.
 3. The setup builds the game on your PC from your disc, which takes from a minute to several minutes. It needs nothing else, not even the internet.
 
-**Update** by running a newer setup over the same folder; saves and settings stay, and you need neither the disc image nor
+**Update** by unpacking the newer zip and choosing the same game folder in its setup; saves and settings stay, and you need neither the disc image nor
 the `.obb` again (textures from v0.3.1 or older need it one last time). **To add the textures later**, do the same and pick the `.obb`. If something fails, `setup.log` in that folder says why.
 
-`FFCCOnline-<version>-Windows-x64.zip` is for [RecompLauncher](https://recomplauncher.com): it needs no setup, asks for your disc image, builds
-the game and brings updates.
+The same zip works with [RecompLauncher](https://recomplauncher.com), which asks for your disc image, builds the game and brings updates
+without the setup's window.
 
-Send friends the setup, never your installed folder or texture packs: those are made from the game.
+Send friends the zip, never your installed folder or texture packs: those are made from the game.
 
 **First steps:** controllers are given out in the order they are connected, and players 1 and 2 can use the keyboard instead. **F1** shows
 the controls, **F10** the settings, **Start** or **Y** opens your own menu. More in the [guide](docs/ffcc.md).

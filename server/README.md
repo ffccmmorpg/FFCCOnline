@@ -125,7 +125,7 @@ stay in one.
 
     python3 scripts/ffcc/check_release.py --deploy
 
-It wants the latest published release to have the setup in it and a game for this server, and the server's files to be the ones of its
+It wants the latest published release to have the zip with the setup in it and a game for this server, and the server's files to be the ones of its
 tag. The workflow does not build a release whose tag is not the game's version, or whose game is not made for the server beside it.
 
 The game itself asks GitHub for the latest published release when the title appears, and shows "Update Available" there when that one is

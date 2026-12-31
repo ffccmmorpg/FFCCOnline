@@ -69,7 +69,11 @@ A new hook whose place does not exist in another version stops this step with a 
 
 ## The setup
 
-`CrystalChroniclesPC-Setup.exe` asks for the disc image, a folder, optionally the `.obb` of the Android remaster, and the online
+Every release has one download, `FFCCOnline-<version>-Windows-x64.zip`. `FFCCOnline.exe` in it is the setup, for players and for
+[launchers](#recomplauncher). Unpack it into a folder of its own: the finished game's program has the same name. (Build-Setup.ps1 calls
+it `CrystalChroniclesPC-Setup.exe`.)
+
+Opened directly, it asks for the disc image, a folder, optionally the `.obb` of the Android remaster, and the online
 servers to put into the game. It then unpacks the disc, translates its program, compiles that and links it with this
 project's own, already compiled code. It works in the chosen folder only, needs no administrator rights, no internet
 connection and no other programs. If something fails, `setup.log` in the folder has the details.
@@ -83,19 +87,18 @@ they would come out different, so neither file is asked for again. The folder ca
 these two folders alone are enough to build the rest anew. A game that got its textures before `remaster` existed needs
 the `.obb` once more. To be rid of the textures for good, delete `remaster` and `UserData/texture_replacements`.
 
-Without its window: `CrystalChroniclesPC-Setup.exe /quiet /iso <image> /to <folder> [/obb <file>] [/servers <file>] [/noshortcut] [/nolinks]`.
+Without its window: `FFCCOnline.exe /quiet /iso <image> /to <folder> [/obb <file>] [/servers <file>] [/noshortcut] [/nolinks]`.
 
 To pass it on with a server of your own, any of these does:
 
 - change `projects/ffcc/servers.txt` in your copy of the repository; every setup built from it has that list;
 - start the **Installer** workflow by hand and fill in the servers there, for that one setup;
-- put a `servers.txt` in the same folder as the setup, for instance in one zip. It wins over the list inside.
+- put a `servers.txt` beside `FFCCOnline.exe`, for instance into the zip. It wins over the list inside.
 
 ### RecompLauncher
 
-[RecompLauncher](https://github.com/elripalda/RecompLauncher) runs no setups. For it, every release has
-`FFCCOnline-<version>-Windows-x64.zip`: the same program, called `FFCCOnline.exe`, with [`recomplauncher.json`](../recomplauncher.json),
-which tells the launcher how to use it. Opened directly, it is the setup with its window, as always.
+[RecompLauncher](https://github.com/elripalda/RecompLauncher) opens no setup windows. The zip therefore
+also has [`recomplauncher.json`](../recomplauncher.json), which tells the launcher how to use the same program without one.
 
 - `FFCCOnline.exe /prepare [/iso=<image>] [/obb=<file>] [/nolinks]` builds the game into `app` in the launcher's data folder (`RECOMPLAUNCHER_DATA`,
   or else `recompdata` beside the program). The launcher runs it after every new release. `built.txt` there says what the game
@@ -106,8 +109,6 @@ which tells the launcher how to use it. Opened directly, it is the setup with it
 - With the launcher (`RECOMPLAUNCHER=1`) the game does not look for updates, and it registers the `ffcconline://` links each time
   it starts, as `/prepare` does when it has built it. They open the game that was built or played last, should there be several.
 
-`python installer/make_zip.py <setup> <folder>` makes the zip.
-
 [Quiver](https://github.com/QuiverLauncher/quiver-launcher) reads the same file. It offers an input that is `optional`,
 like the `.obb`, only when the game's entry in its catalog lists it (`portInput`: `remaster`), so not for a folder added by hand.
 
@@ -117,6 +118,7 @@ Building the setup (no disc needed; the .NET 8 SDK, and Python with numpy):
 ./Launcher/Prepare-PortableTools.ps1
 ./Launcher/Prepare-Dependencies.ps1
 ./installer/Build-Setup.ps1
+python installer/make_zip.py dist/CrystalChroniclesPC-Setup.exe dist
 ```
 
 `.github/workflows/installer.yml` does the same on GitHub. `scripts/ffcc/check_clean.py <disc folder>` compares everything that

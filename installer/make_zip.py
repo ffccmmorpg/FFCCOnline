@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Makes the download for RecompLauncher out of a finished setup:
+"""Makes the release's download out of a finished setup:
 
     python installer/make_zip.py <Setup.exe> <out folder>
 
-It is the same program under the game's name, with recomplauncher.json beside it. See "RecompLauncher" in docs/ffcc.md.
+The program has the game's name in there. Opened by a player it is the setup with its window; recomplauncher.json beside it tells
+launchers how to use it without. See "RecompLauncher" in docs/ffcc.md.
 """
 import pathlib, sys, zipfile
 from make_setup import version

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes the one file players download out of a kit:
+"""Makes the setup out of a kit; make_zip.py then packs it for players:
 
     python installer/make_setup.py <kit> <Setup.exe> [--servers <servers.txt>]
 
