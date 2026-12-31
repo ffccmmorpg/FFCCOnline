@@ -107,11 +107,20 @@ const std::set<int>& There() {
     }();
     return all;
 }
+bool g_damaged = false;                 // the file as it is now cannot be read
 std::map<std::string, int>& Worn() {
     static std::map<std::string, int> all = [] {
-        std::ifstream f(Folder() / "looks.json", std::ios::binary);
+        const auto read = [](const char* name, Json& j) {
+            std::ifstream f(Folder() / name, std::ios::binary);
+            return Json::Parse(std::string(std::istreambuf_iterator<char>(f), {}), j);
+        };
         Json j;
-        return Json::Parse(std::string(std::istreambuf_iterator<char>(f), {}), j) ? j.Numbers() : std::map<std::string, int>();
+        std::error_code ec;
+        if (read("looks.json", j) || !fs::exists(Folder() / "looks.json", ec)) return j.Numbers();
+        g_damaged = true;                // the crystals in it are hard to come by: the one before has nearly all of them
+        const bool before = read("looks.json.old", j);
+        RT_LOG(RT_TAG_OS) << "looks: looks.json is damaged, " << (before ? "the one before counts" : "and there is none from before") << std::endl;
+        return before ? j.Numbers() : std::map<std::string, int>();
     }();
     return all;
 }
@@ -121,6 +130,9 @@ void Keep() {
     const fs::path file = Folder() / "looks.json", fresh = Folder() / "looks.json.new";
     { std::ofstream f(fresh, std::ios::binary); f << j.Dump(); if (!f.flush()) return; }
     std::error_code ec;
+    if (g_damaged) fs::rename(file, Folder() / "looks.json.damaged", ec);
+    else fs::copy_file(file, Folder() / "looks.json.old", fs::copy_options::overwrite_existing, ec);
+    g_damaged = false;
     fs::rename(fresh, file, ec);
 }
 std::string Name(uint32_t work) {
