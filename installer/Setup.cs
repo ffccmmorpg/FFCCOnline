@@ -6,7 +6,7 @@
 // An update needs no /iso, and no /to when this setup (or its shortcut) put the game there.
 //
 // The same program is FFCCOnline.exe in the zip for RecompLauncher (recomplauncher.json, "RecompLauncher" in docs/ffcc.md):
-//   /prepare [/iso=<image>] [/obb=<file>] [/textures] [/nolinks]   builds the game in the launcher's data folder and says how far it is
+//   /prepare [/iso=<image>] [/obb=<file>] [/nolinks]   builds the game in the launcher's data folder and says how far it is
 //   /play [ffcconline://...]                           starts that game
 using System;
 using System.Collections.Generic;
@@ -65,7 +65,6 @@ class Wishes {
     public string Iso = "", To = "", Obb = "", Servers = null;       // Servers: the text of the list, null: leave it as it is
     public bool Shortcut = true;
     public bool Links = true;                                        // "Join" on a server's web page opens this game
-    public bool Textures = false;                                    // the launcher's tick for them: without an .obb it has to ask for one
     public bool OnlyTextures = false;                                // of a game that is there already
     public bool Ours = true;                                         // false: a launcher looks after the folder, so only the links are noted in Windows
 }
@@ -517,7 +516,7 @@ static class Program {
             if (!Installed.HasPictures(w.To)) return "The remaster's data file was not found: " + w.Obb;
             w.Obb = "";
         }
-        if (w.Obb == "") return w.Textures && !Installed.HasPictures(w.To) ? "Please choose the .obb of your Android remaster, or turn the sharper textures off." : null;
+        if (w.Obb == "") return null;
         byte[] start = new byte[4];
         using (FileStream f = new FileStream(w.Obb, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) f.Read(start, 0, 4);
         return start[0] == 'P' && start[1] == 'K' && start[2] == 3 && start[3] == 4 ? null : "This is not the remaster's data file. It should be the large .obb file of the Android version (its name starts with \"main.\").";
@@ -604,7 +603,6 @@ static class Program {
             string a = args[i].ToLowerInvariant(), next = i + 1 < args.Length ? args[i + 1] : "";
             if (a == "/quiet") quiet = true;
             else if (a == "/prepare") prepare = true;
-            else if (a == "/textures") w.Textures = true;
             else if (a.StartsWith("/iso=")) w.Iso = args[i].Substring(5);
             else if (a.StartsWith("/obb=")) w.Obb = args[i].Substring(5);
             else if (a == "/noshortcut") w.Shortcut = false;
