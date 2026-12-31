@@ -205,21 +205,29 @@ void ShareStory() {                                  // what a talk has changed 
     if (any && g_company) Tell(Json().Set("a", g_area).Set("F", std::move(rows)).Set("D", std::move(pages)));
 }
 
-// Who stands inside of a friend, as after joining him, would be pushed out, and that also through walls and over the edge of the
-// level: the game moves the pushed after it has looked for walls. So there is no pushing until the two have walked apart.
+uint32_t g_placed[4] = {};                           // our players who were just put beside a friend
+
+// Who has just been put beside a friend stands inside of him and would be pushed out, and that also through walls and over the edge
+// of the level: the game moves the pushed after it has looked for walls. So there is no pushing until they have walked apart.
 void NoPushing(const Scene& around) {
     constexpr uint32_t kHits = 0x1C0, kPush = 2;
-    static uint32_t inside[4] = {}, left[4] = {};      // left: the setting without pushing; a script that has changed it since is right
+    static uint32_t off[4] = {}, left[4] = {};       // left: the setting without pushing; a script that has changed it since is right
     for (uint32_t i = 0; i < 4; ++i) {
         const uint32_t p = Player(i);
+        if (off[i] != p) off[i] = 0;
+        if (g_placed[i] != p) g_placed[i] = 0;
+        if (!p || !g_placed[i]) continue;
         float gap = 1000;
-        if (p) for (const Traveller& t : around.others) if (t.caravan == around.caravan) for (const Actor& a : t.actors)
-            if (std::fabs(a.y - GetF(p + 0x160)) < 20) gap = std::min(gap, std::hypot(a.x - GetF(p + 0x15C), a.z - GetF(p + 0x164)));
-        if (inside[i] != p) inside[i] = 0;
-        const uint32_t hits = p ? Mem::Read32(p + kHits) : 0;
-        if (p && gap < (inside[i] ? 14.0f : 5.0f)) {
-            if (hits & kPush) { inside[i] = p; Mem::Write32(p + kHits, left[i] = hits & ~kPush); }
-        } else if (inside[i]) { inside[i] = 0; if (hits == left[i]) Mem::Write32(p + kHits, hits | kPush); }
+        const auto measure = [&](float x, float y, float z) { if (std::fabs(y - GetF(p + 0x160)) < 20) gap = std::min(gap, std::hypot(x - GetF(p + 0x15C), z - GetF(p + 0x164))); };
+        for (const Traveller& t : around.others) if (t.caravan == around.caravan) for (const Actor& a : t.actors) measure(a.x, a.y, a.z);
+        for (uint32_t k = 0; k < 4; ++k) if (const uint32_t o = Player(k); o && k != i && g_placed[k] == o) measure(GetF(o + 0x15C), GetF(o + 0x160), GetF(o + 0x164));
+        const uint32_t hits = Mem::Read32(p + kHits);
+        if (gap < 14) {
+            if (hits & kPush) { off[i] = p; Mem::Write32(p + kHits, left[i] = hits & ~kPush); }
+            continue;
+        }
+        if (off[i] && hits == left[i]) Mem::Write32(p + kHits, hits | kPush);
+        off[i] = g_placed[i] = 0;
     }
 }
 
@@ -235,7 +243,7 @@ void CatchFalling(const Scene& around) {
         falling[i] = 0;
         for (const Traveller& t : around.others) if (t.caravan == around.caravan) for (const Actor& a : t.actors) if (a.hp > 0 && a.y > y && falling[i] == 0) {
             for (const uint32_t at : {0x15Cu, 0x168u}) { PutF(p + at, a.x); PutF(p + at + 4, a.y + 1); PutF(p + at + 8, a.z); }
-            was[i] = a.y; falling[i] = 1;
+            was[i] = a.y; falling[i] = 1; g_placed[i] = p;
             Note("fell out of the level, now beside " + a.name);
         }
     }
@@ -258,7 +266,7 @@ void StandBeside(const Scene& around) {
     if (!early) g_joining = false;
     if (const uint32_t p = Player(0); g_unlessNear && p && std::hypot(best->x - GetF(p + 0x15C), best->z - GetF(p + 0x164)) < 60) return;
     const bool one = Mem::Read8(kGameAt + 8) != 0;   // then the second place is the moogle's
-    for (uint32_t i = 0; i < (one ? 1u : 4u); ++i) if (const uint32_t p = Player(i)) for (const uint32_t at : {0x15Cu, 0x168u}) {
+    for (uint32_t i = 0; i < (one ? 1u : 4u); ++i) if (const uint32_t p = g_placed[i] = Player(i)) for (const uint32_t at : {0x15Cu, 0x168u}) {
         PutF(p + at, best->x); PutF(p + at + 4, best->y + 1); PutF(p + at + 8, best->z);
     }
     if (early) return;
