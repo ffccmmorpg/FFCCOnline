@@ -1,0 +1,16 @@
+name: Suggestion
+description: An idea for something new, or for making something better.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to see?
+      description: Describe how it would work in the game, and what it would make better. Pictures are welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else?
+      description: For example how you get by without it now, or another game that does it well.

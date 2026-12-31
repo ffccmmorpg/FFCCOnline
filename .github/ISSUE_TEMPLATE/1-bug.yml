@@ -1,0 +1,74 @@
+name: Bug report
+description: Something went wrong, in the game, online or in the setup.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Fill in what you can. Please don't attach anything from the game itself, such as the disc image, the `.obb` or saves.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is it about?
+      options:
+        - Crash or freeze
+        - Online play
+        - Graphics
+        - Sound
+        - Controls or menus
+        - Something in the game works differently than it should
+        - Slow or stuttering
+        - Saves
+        - Setup or update
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Where you were, what you did, and what you expected instead. If you can make it happen again, say how. Screenshots and clips can be dropped in here.
+      placeholder: "e.g. In River Belle Path, my friend joined halfway and could not pick up the chalice…"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Shown on the title screen. For a setup problem, the number in the name of the zip.
+      placeholder: "e.g. v0.4.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: region
+    attributes:
+      label: Your disc
+      options:
+        - European
+        - American
+        - Japanese
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: players
+    attributes:
+      label: Players
+      description: How many, on one PC or online, and with which controllers. Online, also which server, and whether you were the host.
+      placeholder: "e.g. 3 online on New York, I was the host, Xbox controller"
+  - type: input
+    id: pc
+    attributes:
+      label: Your PC
+      description: Windows version and graphics card. For slowness, also the processor.
+      placeholder: "e.g. Windows 11, RTX 3060"
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        This helps a lot, most of all with crashes. Drop the files in here:
+        - **The game:** in the game's folder, open `UserData`, then `Logs`, then the newest folder. Attach `console.log` and any `crash_` file.
+        - **The setup:** `setup.log` in the game's folder.
+
+        Logs can contain folder names from your PC, so have a look first if yours are private.
