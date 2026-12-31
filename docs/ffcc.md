@@ -29,8 +29,8 @@ Working:
   decides what hits them, without waiting for the host.
 - A caravan is for up to four players at a time; whoever creates it can choose two or three. The list shows how many places
   are taken, and nobody can join a full one: friends who are still choosing a character and other players on the same PC count.
-- Whoever comes to a caravan first is its host: everybody plays the host's progress, and only the host can set out first. When the
-  host leaves, a friend takes over.
+- Whoever comes to a caravan first is its host: everybody plays the host's progress, and only the host can set out first.
+  Everybody in the camp then goes along by themselves; whoever comes later chooses "Join Your Friends". When the host leaves, a friend takes over.
 - The other caravans of the server on the world map, as small see-through carts (a ship at sea) with their names. The preview of a
   town or level says how many players are there.
 - New looks for the players from the Android remaster, see [below](#new-looks-and-mimics).

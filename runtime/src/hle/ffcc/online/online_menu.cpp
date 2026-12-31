@@ -86,6 +86,8 @@ struct State {
     int slot = 0;                                      // on the map: the place in the caravan
     int place = -1;                                    // in camp: the empty place that was chosen
     std::function<void(const Character*)> made;
+    bool together = false;                             // in camp since before the host set out: we go along by ourselves
+    bool going = false;                                // and are doing so
     int gettingReady = 0;                              // what the caravan was told: the player choosing a character
     uint16_t making = 0;                               // pressed since the game's own creation screen looked
 
@@ -240,6 +242,7 @@ void EnterCamp() {
     const std::vector<Character> all = Roster();
     g_journey.party = {all.empty() ? 0 : all.front().slot, -1, -1, -1};
     TellCamp();
+    g.together = Look().caravan.party == 0;
     Go(Page::Camp);
     g.sound = 11;
 }
@@ -389,6 +392,15 @@ Ways CampWays(const View& v) {
     return {host ? !v.caravan.where.empty() || v.caravan.opening : v.caravan.party > 0, host};
 }
 
+// Whoever is in camp when the host sets out goes along without pressing anything. Soon: the host is still loading, or is asked
+// whether to watch the opening, which everybody then does. Who comes to the camp later chooses for themselves.
+enum class Along { No, Soon, Now };
+Along WithHost(const View& v) {
+    const Caravan& c = v.caravan;
+    if (!g.together || !c.party || CampWays(v).setOut) return Along::No;
+    return c.onMap || c.opening || !c.where.empty() ? Along::Now : Along::Soon;
+}
+
 // The options of the caravan that is being created, or of the one whose camp this is.
 bool ForNew() { return !g.back.empty() && g.back.back().first == Page::NewCaravan; }
 bool MayChange() { return ForNew() || CampWays(Look()).setOut; }
@@ -409,23 +421,27 @@ void InputOptions(uint16_t p) {
 
 void Depart();
 void InputCamp(uint16_t p) {
+    const View v = Look();
+    if (!v.caravan.party) g.together = true;
+    const Along along = WithHost(v);
+    if (along == Along::Now) { g.together = false; g.going = g_journey.join = true; Depart(); return; }
     if (p & kY) { g.options = Look().caravan; Go(Page::Options); return; }
-    const Ways ways = CampWays(Look());
+    const Ways ways = CampWays(v);
     if (!ways.join || !ways.setOut) g.cursor = 0;
     else if (p & (kUp | kDown)) { g.cursor = g.cursor ? 0 : 1; g.sound = 1; return; }
     if (p & kB) { Ask("Leave the caravan's camp?", [] { Leave(); }); return; }
-    if (!(p & (kA | kStart)) || (!ways.join && !ways.setOut)) return;
+    if (!(p & (kA | kStart)) || (!ways.join && !ways.setOut) || along == Along::Soon) return;
     g_journey.join = ways.join && g.cursor == 0;
-    for (const Member& m : Look().members) {
+    for (const Member& m : v.members) {
         if (!m.online || m.ready <= 0) continue;
-        Ask("Player " + std::to_string(m.ready + 1) + " on " + m.name + "'s PC is still getting ready. Go without them? They can join you on the way.", Depart);
+        Ask("Player " + std::to_string(m.ready + 1) + " on " + m.name + "'s PC is still getting ready. Go without them? They follow as soon as they are ready.", Depart);
         return;
     }
     Depart();
 }
 void Depart() {
     WaitFor("Getting the caravan ready...", SetOut(), [](const Result& r) {
-        if (r.state != Result::Done) { Say(r.error); return; }
+        if (r.state != Result::Done) { g.going = false; Say(r.error); return; }
         g_journey.caravan = Look().caravan;
         TakeOptions(g_journey.caravan, r.mine);
         g_journey.progress = r.data;
@@ -749,8 +765,10 @@ void DrawCamp(Painter& p, const View& v) {
         p.Help(std::string(g.cursor ? "Begin on the world map." : "Go straight to where your friends are.") + "   Y: Options");
         return;
     }
-    if (!ways.join && !ways.setOut) {
-        if (!v.caravan.head.empty()) p.Line(320, 352, v.caravan.head + " is the host and sets out first.", kGold, 0.8f, 0.5f);
+    const bool soon = g.going || WithHost(v) != Along::No;
+    if (soon || (!ways.join && !ways.setOut)) {
+        if (soon) p.Line(320, 352, v.caravan.out + " sets out, and you go along...", kGold, 0.8f, 0.5f);
+        else if (!v.caravan.head.empty()) p.Line(320, 352, "You set out together with " + v.caravan.head + ", the host.", kGold, 0.8f, 0.5f);
         p.Help("Y: Options   B: Leave the camp");
         return;
     }
@@ -894,7 +912,8 @@ std::string BotMenu() {
     case Page::Camp: for (const Member& m : v.members) if (m.online) { rows.Add(m.name); ++count; } break;
     default: break;
     }
-    const Ways ways = g.page == Page::Camp ? CampWays(v) : Ways();
+    Ways ways = g.page == Page::Camp ? CampWays(v) : Ways();
+    if (WithHost(v) != Along::No) ways = Ways();             // nothing to press
     j.Set("cursor", int64_t(g.cursor)).Set("count", int64_t(count)).Set("rows", std::move(rows)).Set("busy", bool(g.pending)).Set("join", ways.join).Set("setout", ways.setOut);
     j.Set("may", g.page == Page::Options && MayChange());
     if (g.dialog.open) j.Set("dialog", g.dialog.text).Set("question", g.dialog.question).Set("choice", int64_t(g.dialog.choice));
@@ -957,6 +976,7 @@ void MenuInput(uint16_t pressed) {
     }
     if (g.field.open) { InputField(pressed); return; }
     if (g.dialog.open) { InputDialog(pressed); return; }
+    if (g.page == Page::Options && !ForNew() && WithHost(Look()) == Along::Now) Back();
     switch (g.page) {
     case Page::Closed: break;
     case Page::Mode: InputMode(pressed); break;
