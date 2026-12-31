@@ -286,7 +286,7 @@ void MoveCharacters(CpuContext* ctx) {
 }
 
 // ---- the map
-constexpr uint32_t kTreeSize = 0x94, kMapObjSize = 0xF0, kMeshVertices = 0x2C, kBlockMark = 0x4B41;
+constexpr uint32_t kTreeSize = 0x4C, kMapObjSize = 0xF0, kMeshVertices = 0x2C, kBlockMark = 0x4B41;
 
 void MixWrapped(uint32_t at) {                        // a texture going round and round: 0.98 to 0.02 is a small step
     const float a = WasF(at), b = NowF(at), d = b - a;
