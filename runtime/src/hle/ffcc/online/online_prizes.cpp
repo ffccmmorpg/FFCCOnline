@@ -4,6 +4,7 @@
 #include "online_draw.h"
 #include "online_json.h"
 #include "online_looks.h"
+#include "online_make.h"
 #include "online_menu.h"
 #include "online_people.h"
 
@@ -128,7 +129,7 @@ void Say() {
         Json row = Json::List(), found = Json::List();
         for (const int v : {c.slot, c.total, c.artifact, c.food}) row.Add(v);
         for (const int item : c.found) found.Add(item);
-        row.Add(c.name); row.Add(found);
+        row.Add(PlainName(c.name)); row.Add(found);
         cards.Add(row);
     }
     for (const auto& [slot, prize] : g_mine.picks) { Json row = Json::List(); row.Add(slot); row.Add(prize); picks.Add(row); }
