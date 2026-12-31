@@ -927,6 +927,7 @@ if __name__ == "__main__":
     ap.add_argument("--admin-host", default="127.0.0.1", help="address of the page (default: this machine only, for a proxy with HTTPS)")
     ap.add_argument("--public-port", type=int, default=0, help="serve a page for everybody on this port: the open caravans and how many play (default: no page)")
     ap.add_argument("--public-host", default="127.0.0.1", help="address of that page (default: this machine only, for a proxy with HTTPS)")
+    ap.add_argument("--public-others", default="", metavar="URLS", help="the same page of other servers, whose caravans that page shows as well: https://a.example.org,https://b.example.org")
     ap.add_argument("--data", default=os.environ.get("STATE_DIRECTORY") or "caravan-data", help="folder for the log, the bans and the admin's login")
     ap.add_argument("--keep-days", type=int, default=90, help="how long the log is kept (default: 90 days)")
     a = ap.parse_args()

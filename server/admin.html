@@ -32,6 +32,9 @@
   .err { color:var(--bad); min-height:1.5em; margin-top:8px; }
   header { display:flex; flex-wrap:wrap; gap:6px 24px; align-items:center; padding:12px 18px 8px; background:var(--panel); }
   header h1 { font-size:16px; }
+  #servers { display:flex; flex-wrap:wrap; gap:6px; }
+  #servers button[aria-pressed=true] { border-color:var(--acc); color:var(--acc); font-weight:600; }
+  #servers .off { color:var(--bad); }
   #online { font-size:20px; font-weight:600; color:var(--acc); }
   header .end { margin-left:auto; }
   nav { display:flex; padding:0 8px; background:var(--panel); border-bottom:1px solid var(--line); overflow-x:auto; }
@@ -98,6 +101,7 @@
 <div id="app" hidden>
   <header>
     <h1 id="name"></h1>
+    <div id="servers" role="group" aria-label="Server" hidden></div>
     <span><span id="online" class="num">0</span> <span id="onlineWord">players online</span></span>
     <span class="dim" id="more"></span>
     <button id="logout" class="end">Log out</button>
@@ -105,6 +109,7 @@
   <nav id="tabs">
     <a href="#caravans">Caravans</a><a href="#players">Players</a><a href="#logs">Logs</a><a href="#stats">Statistics</a><a href="#bans">IP bans</a><a href="#account">Account</a>
   </nav>
+  <p class="empty" id="wait" role="status" hidden></p>
   <main>
     <section data-tab="caravans">
       <div class="split" id="split">
@@ -135,6 +140,7 @@
     </section>
     <section data-tab="account">
       <h2 style="margin-top:0">Change the password</h2>
+      <p class="dim" id="oneLogin" hidden>This password opens this page, with all of its servers.</p>
       <form class="form" id="pw">
         <input type="text" name="username" value="admin" autocomplete="username" hidden>
         <input id="old" type="password" aria-label="Current password" placeholder="Current password" autocomplete="current-password" required>
@@ -165,12 +171,14 @@ const many = (n, one, more) => n + " " + (n === 1 ? one : more || one + "s");
 const TRIBES = ["Clavat", "Lilty", "Yuke", "Selkie"];
 const KINDS = [["", "Everything"], ["join,leave", "Joining and leaving"], ["area", "Travels"], ["clear", "Completed levels"], ["fall", "Falls"], ["save,caravan", "Caravans and saves"], ["ban,admin,server", "Admin and server"]];
 let state = null, timer = 0, tab = "caravans", chosen = "", offline = false;
+let servers = [], at = 0, asked = 0;         // at: the server that is shown; 0 is the one this page came from
+const HERE = ["login", "logout", "password", "servers"];
 
 async function api(path, body) {
-  const r = await fetch("api/" + path, body ? { method:"POST", headers:{ "X-Admin":"1", "Content-Type":"application/json" }, body:JSON.stringify(body) } : undefined);
+  const r = await fetch("api/" + (at && !HERE.includes(path) ? "at/" + at + "/" : "") + path, body ? { method:"POST", headers:{ "X-Admin":"1", "Content-Type":"application/json" }, body:JSON.stringify(body) } : undefined);
   const j = await r.json().catch(() => ({ error:"The server answered with error " + r.status + "." }));
   if (r.status === 401) { showLogin(); throw new Error("login"); }
-  if (!r.ok) throw new Error(j.error);
+  if (!r.ok) throw Object.assign(new Error(j.error), { said:true });
   return j;
 }
 let toastTimer = 0;
@@ -272,8 +280,10 @@ function drawDetail() {
 }
 
 async function drawStats() {
+  const from = at;
   let s;
   try { s = await api("stats"); } catch (e) { return; }
+  if (from !== at) return;
   const row = (name, r) => `<tr><td>${esc(name)}</td>${[r.logins, r.players, r.addresses, r.caravans, r.peak].map(n => `<td class="num">${n.toLocaleString()}</td>`).join("")}</tr>`;
   $("statsSince").textContent = "Counting since " + when(s.since) + (s.peakAt ? ". The most players at once were there on " + when(s.peakAt) : "") + ".";
   const all = s.periods[3], total = (k, n) => `<div><dt>${k}</dt><dd class="num">${n.toLocaleString()}</dd></div>`;
@@ -292,7 +302,7 @@ function askBan(ip, who) {
 }
 function whoIsThere() {
   const ip = $("bAddress").value.trim(), there = state.people.filter(p => p.ip === ip).map(p => p.name || "somebody choosing a caravan");
-  $("bWho").textContent = there.length ? "Disconnects everybody at this address: " + there.join(", ") + "." : "Everybody at this address is disconnected and cannot come back.";
+  $("bWho").textContent = (servers.length > 1 ? "On " + state.name + " only. " : "") + (there.length ? "Disconnects everybody at this address: " + there.join(", ") + "." : "Everybody at this address is disconnected and cannot come back.");
 }
 $("bAddress").oninput = whoIsThere;
 $("bCancel").onclick = () => $("banBox").close();
@@ -325,16 +335,44 @@ function logs() {
   if (tab === "caravans" && caravanLog) caravanLog.fetch();
   if (tab === "stats") drawStats();
 }
+// ---- the servers of this page
+async function askServers() {
+  asked = Date.now();
+  try { servers = (await api("servers")).servers; } catch (e) { return; }
+  $("servers").hidden = servers.length < 2; $("name").hidden = servers.length > 1; $("oneLogin").hidden = servers.length < 2;
+  drawServers();
+}
+function drawServers() {
+  put("servers", servers.map((s, i) => `<button data-at="${i}" aria-pressed="${i === at}">${esc(s.name)} ${s.there ? `<span class="num">(${s.players})</span>` : '<span class="off">(no answer)</span>'}</button>`).join(""));
+}
+$("servers").onclick = e => {
+  const b = e.target.closest("button");
+  if (!b || +b.dataset.at === at) return;
+  at = +b.dataset.at; state = null; offline = false; globalLog = caravanLog = null; chosen = "";
+  for (const k in drawn) if (k !== "servers") delete drawn[k];
+  drawServers();
+  document.querySelector(`#servers [data-at="${at}"]`).focus();
+  $("wait").textContent = "Asking " + servers[at].name + "..."; $("wait").hidden = false; document.querySelector("main").hidden = true;
+  $("online").textContent = $("onlineWord").textContent = $("more").textContent = "";
+  if (tab === "caravans" && location.hash.includes("/")) location.hash = "caravans";
+  poll();
+};
 async function poll() {
   clearTimeout(timer);
+  const from = at;
   try {
-    state = await api("state");
+    const got = await api("state");
+    if (from !== at) return;
+    state = got;
     $("login").hidden = true; $("app").hidden = false;
+    $("wait").hidden = true; document.querySelector("main").hidden = false;
+    if (Date.now() - asked > 10000) askServers();
     if (offline) { offline = false; toast("Connected again."); }
     draw(); logs();
   } catch (e) {
-    if (e.message === "login") return;
-    offline = true; toast("The server does not answer. Trying again...", true);
+    if (e.message === "login" || from !== at) return;
+    offline = true; toast((e.said ? e.message : "The server does not answer.") + " Trying again...", true);
+    if (Date.now() - asked > 10000) askServers();
   }
   clearTimeout(timer);
   timer = setTimeout(poll, document.hidden ? 10000 : 2000);

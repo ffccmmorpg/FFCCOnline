@@ -20,7 +20,10 @@
   h2 { font-size:22px; overflow-wrap:anywhere; }
   .now { margin:8px 0 28px; color:var(--dim); font-variant-numeric:tabular-nums; }
   .now b { color:var(--gold); font-weight:600; }
+  .server { display:flex; flex-wrap:wrap; justify-content:space-between; gap:2px 16px; margin:28px 0 8px; font:600 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .server span { color:var(--dim); font-weight:400; font-variant-numeric:tabular-nums; }
   ul { list-style:none; margin:0; padding:0; border-top:1px solid var(--line); }
+  .quiet { margin:0; padding:14px 4px; border-block:1px solid var(--line); color:var(--dim); }
   li { display:grid; grid-template-columns:22px minmax(0, 1fr) auto auto; gap:4px 16px; align-items:center; padding:16px 4px; border-bottom:1px solid var(--line); }
   svg { display:block; }
   .about { color:var(--dim); font-size:14px; overflow-wrap:anywhere; }
@@ -49,10 +52,10 @@
 <body>
 <div class="wrap">
   <h1>Open caravans</h1>
-  <p class="now" id="now" role="status">Asking the server...</p>
-  <ul id="list" hidden></ul>
-  <div class="none" id="none" hidden><h2>Nobody is on the road right now</h2><p>Caravans appear here while somebody is playing them. Start one in the game under Multiplayer, Online.</p></div>
-  <p class="foot"><span id="needs"></span> <a href="https://github.com/ffccmmorpg/FFCCOnline/releases" rel="noopener">Get the game</a></p>
+  <p class="now" id="now" role="status">Looking for caravans...</p>
+  <div id="list" hidden></div>
+  <div class="none" id="none" hidden><h2>Nobody is on the road right now</h2><p>Caravans appear here while somebody is playing them. Start one in the game under Multiplayer, Online.</p><p id="reach"></p></div>
+  <p class="foot">Joining needs the newest version of the game, installed with its setup. <a href="https://github.com/ffccmmorpg/FFCCOnline/releases" rel="noopener">Get the game</a></p>
 </div>
 
 <dialog id="ask" aria-labelledby="askName">
@@ -67,14 +70,17 @@
 <dialog id="opening" aria-labelledby="openName">
   <h2 id="openName"></h2>
   <p>Your browser may ask whether it may open FFCC Online. The game then goes to this caravan, and you choose a character there.</p>
-  <p><span id="nothing"></span> <a href="https://github.com/ffccmmorpg/FFCCOnline/releases" rel="noopener">Get the game</a></p>
+  <p>Nothing happens, or the game does not know the server? Joining from here needs the newest version of the game. <a href="https://github.com/ffccmmorpg/FFCCOnline/releases" rel="noopener">Get the game</a></p>
   <div class="buttons"><button type="button" id="again">Open again</button><button type="button" class="main" data-close>Close</button></div>
 </dialog>
 
 <script>
 "use strict";
 const $ = id => document.getElementById(id), COLOURS = ["#6fc5c9", "#e08f6a", "#9cc46c", "#c59be0"];
-let state = null, shown = "", chosen = null, link = "";
+const PINGS = 4, PATIENCE = 8000, FIRST = 2500;
+// url "" is the server this page came from. ping: the quickest of a few answers, undefined until measured. state: null while it does not answer.
+const servers = [{ url: "", host: location.hostname, state: null }];
+let shown = "", chosen = null, link = "", ready = false;
 
 function make(tag, text, name) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (name) e.className = name; return e; }
 function crystal(colour) {
@@ -85,57 +91,96 @@ function crystal(colour) {
 const count = (n, one, many) => n + " " + (n === 1 ? one : many);
 
 function show() {
-  const now = $("now"); now.textContent = "";
-  now.append(make("b", count(state.players, "player", "players")), " online in " + count(state.caravans.length, "caravan", "caravans") + " on " + state.name);
-  $("needs").textContent = "Joining needs the newest version of the game, installed with its setup.";
-  $("nothing").textContent = "Nothing happens? Joining from here needs the newest version of the game.";
-  const text = JSON.stringify(state.caravans);
+  if (!ready) return;
+  const there = servers.filter(s => s.state).sort((a, b) => a.ping - b.ping), away = servers.filter(s => !s.state), now = $("now");
+  if (!there.length) { now.textContent = "The server does not answer right now. This page keeps trying."; $("list").hidden = $("none").hidden = true; shown = ""; return; }
+  const sum = f => there.reduce((n, s) => n + f(s.state), 0), caravans = sum(s => s.caravans.length);
+  now.textContent = "";
+  now.append(make("b", count(sum(s => s.players), "player", "players")), " online in " + count(caravans, "caravan", "caravans") + " on " + (servers.length > 1 ? count(there.length, "server", "servers") : there[0].state.name));
+  const reach = there.map(s => s.state.name + " (" + s.ping + " ms)").concat(away.map(s => (s.name || s.host) + " (does not answer)")).join(", ");
+  $("reach").textContent = servers.length > 1 ? "Servers: " + reach : "";
+  const text = JSON.stringify([reach, there.map(s => s.state.caravans)]);
+  $("list").hidden = !caravans; $("none").hidden = !!caravans;
   if (text === shown) return;                     // keeps the keyboard's place in the list
   shown = text;
   const had = document.activeElement && document.activeElement.dataset.id;
-  $("list").replaceChildren(...state.caravans.map(c => {
-    const row = make("li"), what = make("div"), seats = make("div", c.players + "/" + c.limit, "seats"), join = make("button", c.players >= c.limit ? "Full" : "Join");
-    what.append(make("h2", c.name), make("div", [c.where, "Year " + c.year, c.head && "hosted by " + c.head].filter(Boolean).join(", "), "about"));
-    seats.append(make("small", c.locked ? "password" : "open to all"));
-    join.disabled = c.players >= c.limit; join.dataset.id = c.id; join.setAttribute("aria-label", join.textContent + ": " + c.name);
-    join.onclick = () => start(c);
-    row.append(crystal(COLOURS[c.crest & 3]), what, seats, join);
-    return row;
+  $("list").replaceChildren(...there.concat(away).flatMap(s => {
+    const out = [];
+    if (servers.length > 1) {
+      const head = make("h2", s.state ? s.state.name : s.name || s.host, "server");
+      if (s.state) head.append(make("span", s.ping + " ms"));
+      out.push(head);
+    }
+    if (!s.state) out.push(make("p", "This server does not answer right now.", "quiet"));
+    else if (!s.state.caravans.length) out.push(make("p", "Nobody is on the road here right now.", "quiet"));
+    else { const list = make("ul"); list.append(...s.state.caravans.map(c => row(s, c))); out.push(list); }
+    return out;
   }));
-  $("list").hidden = !state.caravans.length; $("none").hidden = !!state.caravans.length;
   if (had) document.querySelector(`[data-id="${CSS.escape(had)}"]`)?.focus();
 }
-
-async function load() {
-  if (document.hidden) return;
-  try {
-    const r = await fetch("api/caravans");
-    if (!r.ok) throw 0;
-    state = await r.json(); show();
-  } catch { $("now").textContent = "The server does not answer right now. This page keeps trying."; $("list").hidden = $("none").hidden = true; shown = ""; }
+function row(s, c) {
+  const row = make("li"), what = make("div"), seats = make("div", c.players + "/" + c.limit, "seats"), join = make("button", c.players >= c.limit ? "Full" : "Join");
+  what.append(make("h2", c.name), make("div", [c.where, "Year " + c.year, c.head && "hosted by " + c.head].filter(Boolean).join(", "), "about"));
+  seats.append(make("small", c.locked ? "password" : "open to all"));
+  join.disabled = c.players >= c.limit; join.dataset.id = s.host + "/" + c.id; join.setAttribute("aria-label", join.textContent + ": " + c.name);
+  join.onclick = () => start(s, c);
+  row.append(crystal(COLOURS[c.crest & 3]), what, seats, join);
+  return row;
 }
 
-function start(c) {
-  chosen = c;
-  if (!c.locked) { open(c, ""); return; }
+async function get(s, path) {
+  const r = await fetch((s.url && s.url + "/") + path, { signal: AbortSignal.timeout(PATIENCE) });
+  if (!r.ok) throw 0;
+  return r.json();
+}
+async function ask(s) {
+  if (s.busy) return;
+  s.busy = true;
+  try {
+    const state = await get(s, "api/caravans");   // also opens the connection, which would count as ping otherwise
+    if (s.ping === undefined) {
+      let best = Infinity;
+      for (let i = 0; i < PINGS; i++) { const from = performance.now(); await get(s, "api/ping"); best = Math.min(best, performance.now() - from); }
+      s.ping = Math.max(1, Math.round(best));     // measured once, so that the list does not jump about
+    }
+    s.state = state; s.name = state.name;
+  } catch { s.state = null; }
+  s.busy = false;
+  show();
+}
+async function load() {
+  if (document.hidden) return;
+  if (servers.length > 1) { servers.forEach(ask); return; }
+  const own = servers[0];
+  if (own.busy) return;
+  await ask(own);
+  if (servers.length === 1) for (const url of own.state?.others || []) servers.push({ url, host: new URL(url).hostname, state: null });
+  // The first list waits a moment for all of them, and does not change its order under the mouse.
+  if (!ready) await Promise.race([Promise.all(servers.slice(1).map(ask)), new Promise(done => setTimeout(done, FIRST))]);
+  ready = true; show();
+}
+
+function start(s, c) {
+  chosen = { s, c };
+  if (!c.locked) { open(s, c, ""); return; }
   $("askName").textContent = c.name; $("password").value = ""; $("error").textContent = "";
   $("ask").showModal();
 }
-function open(c, password) {
-  link = "ffcconline://join/" + c.id + "?s=" + encodeURIComponent(location.hostname + ":" + state.port) + (password ? "&p=" + encodeURIComponent(password) : "");
+function open(s, c, password) {
+  link = "ffcconline://join/" + c.id + "?s=" + encodeURIComponent(s.host + ":" + s.state.port) + (password ? "&p=" + encodeURIComponent(password) : "");
   $("openName").textContent = "Joining " + c.name;
   $("opening").showModal();
   location.href = link;
 }
 $("form").onsubmit = async e => {
   e.preventDefault();
-  const c = chosen, password = $("password").value;
+  const mine = chosen, { s, c } = mine, password = $("password").value;
   $("go").disabled = true; $("error").textContent = "";
   try {
-    const r = await fetch("api/password", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: c.id, password }) });
+    const r = await fetch((s.url && s.url + "/") + "api/password", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: c.id, password }) });
     const m = await r.json();
-    if (!$("ask").open || chosen !== c) return;
-    if (r.ok) { $("ask").close(); open(c, password); }
+    if (!$("ask").open || chosen !== mine) return;
+    if (r.ok) { $("ask").close(); open(s, c, password); }
     else { $("error").textContent = m.error; $("password").select(); }
   } catch { $("error").textContent = "The server does not answer. Try again in a moment."; }
   finally { $("go").disabled = false; }
