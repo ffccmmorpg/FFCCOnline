@@ -138,6 +138,9 @@ class Player:
         self.learn(s)
         if me["hp"] <= 0:
             self.act = None
+            up = min(self.friends(), key=lambda f: gap(f["at"], me["at"]), default=None)
+            if up and gap(up["at"], me["at"]) > 9 and s["frame"] % 60 > 8:       # the fallen walk to whom can help them
+                return self.steer(up["at"])
             return self.tap(s, A, 8)                         # struggling is all that is left
         if any(k in (0, 3, 4, 9) and t > 3 for k, t in me.get("sta", ())):
             self.act = self.act_name = None                  # frozen, shocked, stopped: each push of a direction shortens it
@@ -1021,7 +1024,7 @@ class Player:
             for m in (step[1] for step in PLAN.get(s["scene"], ()) if step[0] == "mushroom"):
                 if gap(lead["at"], m) < 14 and gap(at, m) < 90 and lead["motion"].startswith("lift"):
                     self.say("joins the others on the mushroom")
-                    return self.steer(m) if gap(at, m) > 7 else 0
+                    return 0 if gap(at, m) <= 7 else self.walk(m, 6, leash=False) if self.land.path(at, m) else self.steer(m)
         if self.alone:                                       # a gate between us: go on by myself until there is a way
             lead, leader = None, True
         if leader and friends and s.get("chalice") and not self.alone:     # nobody is left behind, but nobody waits for ever
