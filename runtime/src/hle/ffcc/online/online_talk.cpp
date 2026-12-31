@@ -205,6 +205,24 @@ void ShareStory() {                                  // what a talk has changed 
     if (any && g_company) Tell(Json().Set("a", g_area).Set("F", std::move(rows)).Set("D", std::move(pages)));
 }
 
+// Somebody who has left the ground of the level and falls without end is put beside a friend.
+void CatchFalling(const Scene& around) {
+    static float was[4] = {};
+    static int falling[4] = {};
+    for (uint32_t i = 0; i < 4; ++i) {
+        const uint32_t p = Player(i);
+        const float y = p ? GetF(p + 0x160) : 0, step = std::exchange(was[i], y) - y;
+        if (!p || g_story || !(step > 3 && step < 8)) { falling[i] = 0; continue; }
+        if (++falling[i] < 3 * kGameRate) continue;
+        falling[i] = 0;
+        for (const Traveller& t : around.others) if (t.caravan == around.caravan) for (const Actor& a : t.actors) if (a.hp > 0 && a.y > y && falling[i] == 0) {
+            for (const uint32_t at : {0x15Cu, 0x168u}) { PutF(p + at, a.x); PutF(p + at + 4, a.y + 1); PutF(p + at + 8, a.z); }
+            was[i] = a.y; falling[i] = 1;
+            Note("fell out of the level, now beside " + a.name);
+        }
+    }
+}
+
 // Somebody who joins his caravan on the way stands beside the friend who is nearest to the chalice.
 void StandBeside(const Scene& around) {
     if (!g_joining || g_story || !g_company) { g_nearSince = 0; return; }
@@ -300,6 +318,7 @@ void TalkFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
         Friend& f = g_friends[t.id];
         if (f.seen != g_now - 1) f.met = g_now;
         f.seen = g_now; f.name = t.actors.front().name;
+        if (f.met == g_now) std::erase_if(g_friends, [&](const auto& old) { return old.first != t.id && old.second.name == f.name && g_now - old.second.seen > 1; });     // back after a lost connection: nobody waits for who they were
         late |= g_now - f.met == 3;
         g_company = true;
     }
@@ -315,6 +334,7 @@ void TalkFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     }
     ShareStory();
     StandBeside(around);
+    CatchFalling(around);
     if (!g_company) { g_events = Json::List(); g_any = false; return; }
     if (g_any || before != g_story || g_now - g_toldAt > 50) {
         Json state = Json::List();
