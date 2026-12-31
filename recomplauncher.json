@@ -25,6 +25,15 @@
     "program": ["FFCCOnline.exe"],
     "args": ["/prepare", "/iso={input:game}", "/obb={input:remaster}"],
     "label": "The game, built from your disc",
+    "options": [
+      {
+        "id": "remaster",
+        "label": "Sharper and seasonal textures",
+        "note": "Needs the .obb of your Android remaster. Its pictures are kept, so it is needed only once.",
+        "default": false,
+        "args": ["/textures"]
+      }
+    ],
     "done": ["{data}/app/FFCCOnline.exe", "{data}/app/built.txt"],
     "keeps_copy": true
   },
