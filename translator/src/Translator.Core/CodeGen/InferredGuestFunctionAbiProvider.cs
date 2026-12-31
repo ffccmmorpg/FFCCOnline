@@ -904,7 +904,11 @@ public sealed class InferredGuestFunctionAbiProvider : IGuestFunctionAbiProvider
             return true;
         }
 
-        return !PpcFloatCallSemantics.IsPairedConsumerTarget(target) &&
+        // A body starts out with every incoming register taken for a scalar, so a paired-single
+        // instruction that reads an untouched argument widens it with PPC_PsFromScalar. That is a
+        // scalar use as well: a caller that holds a packed payload has to convert it (PSVECScale
+        // reads its factor with ps_muls0 only).
+        return PpcFloatCallSemantics.IsPairedConsumerTarget(target) ||
                PpcFloatCallSemantics.IsScalarFloatConsumerTarget(target);
     }
 
