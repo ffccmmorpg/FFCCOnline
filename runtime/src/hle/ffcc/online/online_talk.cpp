@@ -249,16 +249,39 @@ void CatchFalling(const Scene& around) {
     }
 }
 
+// Two who come while the host still loads only find each other, where they came in: far from the start, in the miasma. For a
+// minute and a half we look out for him: the caravan's host, as the crown of the level may be with one of us two by then.
+int g_besideAt = 0;                                  // when we were put beside a friend
+bool g_toHost = false;                               // and now beside the host, nobody else
+std::vector<std::string> g_wereHere;                 // who was here then: a host among them has his own reasons to be elsewhere
+bool Heads(const std::string& id) {
+    const auto members = Look().members;
+    return std::any_of(members.begin(), members.end(), [&](const auto& m) { return m.head && m.id == id; });
+}
+void AfterHost(const Scene& around) {
+    if (!g_besideAt || g_joining || g_story || !g_company) return;
+    if (g_now - g_besideAt > 90 * kGameRate || g_now < g_besideAt) { g_besideAt = 0; return; }
+    for (const Traveller& t : around.others) if (t.caravan == around.caravan && std::find(g_wereHere.begin(), g_wereHere.end(), t.id) == g_wereHere.end() && Heads(t.id)) for (const Actor& a : t.actors) {
+        if (a.hp <= 0) continue;
+        g_besideAt = 0;
+        const uint32_t me = Player(0);
+        if (!me || std::hypot(a.x - GetF(me + 0x15C), a.z - GetF(me + 0x164)) < 200) return;
+        g_joining = g_toHost = true; g_unlessNear = false; g_nearSince = 0;      // the chalice is with him
+        return;
+    }
+}
+
 // Somebody who joins his caravan on the way stands beside the friend who is nearest to the chalice.
 void StandBeside(const Scene& around) {
+    AfterHost(around);
     if (!g_joining || g_story || !g_company) { g_nearSince = 0; return; }
     if (g_nearSince == 0) g_nearSince = g_now;
-    const bool early = g_now - g_nearSince < 25;     // the chalice goes to where they carry it first; until then beside anybody, as not every place has ground where we come in
+    const bool early = !g_toHost && g_now - g_nearSince < 25;     // the chalice goes to where they carry it first; until then beside anybody, as not every place has ground where we come in
     if (early && g_unlessNear) return;
     const uint32_t chalice = Mem::Read32(kChalice);
     const Actor* best = nullptr;
     float gap = 0;
-    for (const Traveller& t : around.others) if (t.caravan == around.caravan) for (const Actor& a : t.actors) {
+    for (const Traveller& t : around.others) if (t.caravan == around.caravan && (!g_toHost || Heads(t.id))) for (const Actor& a : t.actors) {
         const float d = Valid(chalice) ? std::hypot(a.x - GetF(chalice + 0x15C), a.z - GetF(chalice + 0x164)) : 0;
         if (a.hp > 0 && (!best || d < gap)) { best = &a; gap = d; }
     }
@@ -270,6 +293,9 @@ void StandBeside(const Scene& around) {
         PutF(p + at, best->x); PutF(p + at + 4, best->y + 1); PutF(p + at + 8, best->z);
     }
     if (early) return;
+    g_besideAt = std::exchange(g_toHost, false) ? 0 : g_now;
+    g_wereHere.clear();
+    for (const Traveller& t : around.others) if (t.caravan == around.caravan && !t.actors.empty()) g_wereHere.push_back(t.id);
     ShowNotice("You have caught up with " + best->name + ".", 4);
     RT_LOG(RT_TAG_OS) << "online: joined the friends at " << best->x << " " << best->z << std::endl;
 }
@@ -331,7 +357,7 @@ void TalkFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
     ++g_now;
     g_me = around.me; g_host = around.host;
     if (area != g_area) {
-        g_area = area; g_story = g_first = true; g_prepared = false; g_toldAt = -1000;
+        g_area = area; g_besideAt = 0; g_story = g_first = true; g_prepared = false; g_toldAt = -1000;
         for (auto it = g_friends.begin(); it != g_friends.end();) {     // whoever set off with us is expected here, too
             if (g_now - it->second.seen > 250 || it->second.name.empty()) { it = g_friends.erase(it); continue; }
             it->second.told = -1; it->second.story = true;
@@ -392,7 +418,7 @@ void TalkGone() {
 
 void TalkApart() { TalkCode::g_friends.clear(); }
 bool TalkHolding() { return TalkCode::g_holdUntil != 0; }
-void TalkJoin(bool join, bool unlessNear) { TalkCode::g_joining = join; TalkCode::g_unlessNear = unlessNear; TalkCode::g_nearSince = 0; }
+void TalkJoin(bool join, bool unlessNear) { TalkCode::g_joining = join; TalkCode::g_toHost = false; if (join) TalkCode::g_besideAt = 0; TalkCode::g_unlessNear = unlessNear; TalkCode::g_nearSince = 0; }
 bool TalkJoining() { return TalkCode::g_joining; }
 
 void TalkWindow(CpuContext* ctx) {

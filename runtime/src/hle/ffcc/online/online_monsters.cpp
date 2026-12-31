@@ -164,7 +164,7 @@ void Hear(CpuContext* ctx, const Told& t) {
         // A boss's helpers come back by themselves after a while. When, the host says: not before its own, and not later.
         if (Hp(object) > 0 || v[6].Int() <= 0 || LevelEnding() || !Gone(object)) mon.deadAt = 0;
         else if (!mon.deadAt) mon.deadAt = g_now;
-        else if (g_now - mon.deadAt > 75) {
+        else if (g_now - mon.deadAt > 25) {
             mon.deadAt = 0;
             RT_LOG(RT_TAG_OS) << "online: monster " << slot << " is back at the host's" << std::endl;
             Replaying r;
