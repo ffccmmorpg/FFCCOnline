@@ -24,6 +24,7 @@
 #include "runtime_log.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -423,12 +424,28 @@ void FiguresPose(CpuContext* ctx, const std::vector<Figure>& figures, uint32_t s
 
 bool g_shown = false;                                    // the server knows us in some scene
 
+// Called in every frame: who was on their feet here and is gone may only be loading. After a boss's opening the scene is loaded
+// a second time, and that PC is nowhere for some seconds.
 bool FriendStanding(const std::string& name) {
+    using Clock = std::chrono::steady_clock;
+    static std::map<std::string, Clock::time_point> stood;
+    static std::string where;
     const Scene scene = Around();
+    if (where != name) { where = name; stood.clear(); }
     if (scene.area.rfind(name + "/", 0) != 0) return false;
-    for (const Traveller& t : scene.others)
-        if (t.caravan == scene.caravan && std::any_of(t.actors.begin(), t.actors.end(), [](const Actor& a) { return a.hp > 0; })) return true;
-    return false;
+    const auto now = Clock::now();
+    bool here = false;
+    for (const Traveller& t : scene.others) if (t.caravan == scene.caravan) {
+        if (t.fell) stood.erase(t.id); else { stood[t.id] = now; here = true; }                           // also without a body, in the opening
+    }
+    if (here || stood.empty()) return here;
+    const View v = Look();
+    if (!v.connected) return false;
+    return std::any_of(stood.begin(), stood.end(), [&](const auto& s) {
+        if (now - s.second > std::chrono::seconds(20)) return false;
+        const auto m = std::find_if(v.members.begin(), v.members.end(), [&](const Member& x) { return x.id == s.first; });
+        return m != v.members.end() ? m->online && m->out : v.me.empty();                                 // left the game, or an older server that does not say
+    });
 }
 bool FriendHand(const std::string& id, int slot, float (&at)[3]) {
     const auto it = g_people.find(id + "/" + std::to_string(slot));

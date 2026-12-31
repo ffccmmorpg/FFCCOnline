@@ -130,7 +130,7 @@ struct Actor {                      // one character, as its own PC shows it rig
     bool menu = false;              // looks through its things: the game waits while everybody does
     std::string name;
 };
-struct Traveller { std::string id, caravan; int64_t time = 0; int rate = 25; std::vector<Actor> actors; };
+struct Traveller { std::string id, caravan; int64_t time = 0; int rate = 25; std::vector<Actor> actors; bool fell = false; };     // fell: nobody of theirs was on their feet when they last had bodies
 struct Scene {
     std::string area, me, host, caravan;    // host: whose PC decides here for this caravan
     std::string hostName;

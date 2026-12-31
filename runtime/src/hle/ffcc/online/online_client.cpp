@@ -463,6 +463,7 @@ struct Session {
             for (const Json& l : m["levels"].Items()) if (const std::vector<Json>& v = l.Items(); v.size() >= 2) view.levels[v[0].Text()] = int(std::clamp<int64_t>(v[1].Int(), 1, 4));
             view.caravan = ReadCaravan(m["caravan"]); view.caravan.id = caravanId; }
         if (m["ev"].Text() == "seen") {
+            const std::vector<Traveller> before = scene.area == m["a"].Text() ? std::exchange(scene.others, {}) : std::vector<Traveller>();
             scene.area = m["a"].Text(); scene.me = m["me"].Text(); scene.host = m["host"].Text(); scene.caravan = door;
             scene.hostName = m["hn"].Text(); scene.friends = int(m["n"].Int(1));
             scene.others.clear();
@@ -471,6 +472,8 @@ struct Session {
                 t.id = o["id"].Text(); t.caravan = o["c"].Text(); t.time = o["t"].Int();
                 if (t.time >= kThirty) { t.time -= kThirty; t.rate = 30; }
                 for (const Json& p : o["p"].Items()) { Actor a; if (t.actors.size() < 4 && ReadActor(p, a)) t.actors.push_back(std::move(a)); }
+                if (!t.actors.empty()) t.fell = std::none_of(t.actors.begin(), t.actors.end(), [](const Actor& a) { return a.hp > 0; });
+                else for (const Traveller& b : before) if (b.id == t.id) t.fell = b.fell;
                 if (!t.id.empty() && t.id.size() <= 16 && scene.others.size() < 64) scene.others.push_back(std::move(t));
             }
             ++scene.serial;
