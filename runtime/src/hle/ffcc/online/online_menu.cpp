@@ -59,6 +59,7 @@ struct State {
     std::vector<SavedServer> servers;
     SavedServer server;
     Clock::time_point nextCheck{}, nextList{};
+    int listNumber = 0;             // the server list that is shown
 
     std::string newPassword;
     Caravan fresh;                                     // the one that is being created
@@ -193,6 +194,7 @@ bool Bundled(const std::string& address) {
     return false;
 }
 void EnterServers() {           // the ones that come with the game first, then the player's own
+    g.listNumber = ServerListNumber();
     g.servers = BundledServers();
     for (const SavedServer& s : LoadServers()) if (!Bundled(s.address)) g.servers.push_back(s);
     for (const SavedServer& s : g.servers) CheckServer(s.address);
@@ -289,7 +291,7 @@ void InputServers(uint16_t p) {
     if (p & kB) { Back(); return; }
     const bool onServer = g.cursor < count;
     if (p & kStart && onServer) {
-        if (g.servers[size_t(g.cursor)].bundled) { Say("This server comes with the game. It is listed in servers.txt."); return; }
+        if (g.servers[size_t(g.cursor)].bundled) { Say("This server comes with the game."); return; }
         Ask("Remove this server from the list?\nYour caravans stay on this PC.", [address = g.servers[size_t(g.cursor)].address] {
             std::vector<SavedServer> list = LoadServers();
             std::erase_if(list, [&](const SavedServer& s) { return s.address == address; });
@@ -942,6 +944,13 @@ void MenuInput(uint16_t pressed) {
         return;
     }
     const auto now = Clock::now();
+    if (g.page == Page::Servers && g.listNumber != ServerListNumber() && !g.dialog.open && !g.field.open) {      // today's list has come: stay on the same row
+        const bool onServer = g.cursor < int(g.servers.size());
+        const std::string address = onServer ? g.servers[size_t(g.cursor)].address : "";
+        EnterServers();
+        const auto at = std::find_if(g.servers.begin(), g.servers.end(), [&](const SavedServer& s) { return s.address == address; });
+        g.cursor = onServer && at == g.servers.end() ? 0 : int(at - g.servers.begin());
+    }
     if (g.page == Page::Servers && now > g.nextCheck) {
         for (const SavedServer& s : g.servers) CheckServer(s.address);
         g.nextCheck = now + std::chrono::seconds(5);

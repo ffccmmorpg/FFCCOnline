@@ -1,6 +1,7 @@
 #include "guest_clock.h"
 #include "../ffcc_rate.h"
 #include "online_client.h"
+#include "online_update.h"
 
 #include "runtime_log.h"
 
@@ -18,6 +19,8 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
+#include <sstream>
 #include <thread>
 #include <utility>
 
@@ -695,17 +698,21 @@ std::map<std::string, Check> g_status;
 } // namespace
 
 // ---------------------------------------------------------------- files
-std::vector<SavedServer> BundledServers() {
+namespace {
+// Our servers as they are today: the list of the newest source, so that a new one appears without a new game. The last answer is kept.
+constexpr const char* kServerList = "https://raw.githubusercontent.com/ffccmmorpg/FFCCOnline/main/projects/ffcc/servers.txt";
+constexpr size_t kMostServers = 50;
+std::mutex g_listLock;
+std::optional<std::vector<SavedServer>> g_today;
+int g_listNumber = 0;
+
+std::vector<SavedServer> ReadServers(std::istream& f) {
     std::vector<SavedServer> out;
-    const char* home = std::getenv("WIICOMPILED_HOME");              // tests bring their own
-    const auto program = home && *home ? std::optional<fs::path>(home) : RuntimeConfigFile::ExecutableDirectory();
-    if (!program) return out;
-    std::ifstream f(*program / "servers.txt");
     const auto trim = [](const std::string& s) {
         const size_t a = s.find_first_not_of(" \t\r\xEF\xBB\xBF");
         return a == std::string::npos ? std::string() : s.substr(a, s.find_last_not_of(" \t\r") - a + 1);
     };
-    for (std::string line; std::getline(f, line) && out.size() < 50;) {
+    for (std::string line; std::getline(f, line) && out.size() < kMostServers;) {
         line = trim(line);
         if (line.empty() || line[0] == '#') continue;
         const size_t eq = line.find('=');
@@ -714,6 +721,63 @@ std::vector<SavedServer> BundledServers() {
     }
     return out;
 }
+std::vector<SavedServer> ReadToday(const std::string& text) {        // it came over the internet: only what looks like a server
+    std::istringstream in(text);
+    std::vector<SavedServer> list = ReadServers(in);
+    std::erase_if(list, [](const SavedServer& s) {
+        return s.name.empty() || s.name.size() > 24 || s.address.size() > 48 || std::any_of(s.name.begin(), s.name.end(), [](char c) { return c < 32 || c > 126; }) ||
+               s.address.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789.-:") != std::string::npos;
+    });
+    return list;
+}
+bool Ours(const std::string& address) {
+    const std::string host = address.substr(0, address.find(':')), start = "ffcconline", end = ".duckdns.org";
+    return host.size() >= start.size() + end.size() && host.starts_with(start) && host.ends_with(end);
+}
+std::vector<SavedServer> ServersInFile() {
+    const char* home = std::getenv("WIICOMPILED_HOME");              // tests bring their own
+    const auto program = home && *home ? std::optional<fs::path>(home) : RuntimeConfigFile::ExecutableDirectory();
+    if (!program) return {};
+    std::ifstream f(*program / "servers.txt");
+    return ReadServers(f);
+}
+bool AnyOfOurs(const std::vector<SavedServer>& list) { return std::any_of(list.begin(), list.end(), [](const SavedServer& s) { return Ours(s.address); }); }
+} // namespace
+
+std::vector<SavedServer> BundledServers() {
+    std::vector<SavedServer> out = ServersInFile();
+    // An update of the game leaves the file alone, so it may be old. A file with only somebody else's servers stays as it is.
+    if (!AnyOfOurs(out)) return out;
+    std::lock_guard g(g_listLock);
+    if (!g_today) {
+        Json kept;
+        g_today = ReadJson(Folder() / "our-servers.json", kept) ? ReadToday(kept["list"].Text()) : std::vector<SavedServer>();
+    }
+    if (g_today->empty()) return out;
+    std::erase_if(out, [](const SavedServer& s) { return Ours(s.address) || std::any_of(g_today->begin(), g_today->end(), [&](const SavedServer& t) { return t.address == s.address; }); });
+    out.insert(out.begin(), g_today->begin(), g_today->end());
+    return out;
+}
+void LookForServers() {
+    static std::optional<Clock::time_point> asked;
+    if (asked && Clock::now() - *asked < std::chrono::minutes(10)) return;
+    if (!AnyOfOurs(ServersInFile())) return;
+    asked = Clock::now();
+    const char* const test = std::getenv("WIICOMPILED_SERVER_LIST");     // for tests: another address, or "off"
+    const std::string address = test && *test ? test : kServerList;
+    if (address == "off") return;
+    std::thread([address] {
+        const std::string text = Download(address, 64 * 1024);
+        std::vector<SavedServer> list = ReadToday(text);
+        RT_LOG(RT_TAG_OS) << "servers: the list of today has " << list.size() << (list.empty() ? ", so the last one stays" : "") << std::endl;
+        if (list.empty()) return;
+        WriteJson(Folder() / "our-servers.json", Json().Set("list", text));
+        std::lock_guard g(g_listLock);
+        g_today = std::move(list);
+        ++g_listNumber;
+    }).detach();
+}
+int ServerListNumber() { std::lock_guard g(g_listLock); return g_listNumber; }
 std::vector<SavedServer> LoadServers() {
     Json j;
     std::vector<SavedServer> out;

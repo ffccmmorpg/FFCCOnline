@@ -1148,6 +1148,28 @@ class PublicPage(Meeting):
                 public_web.sites(bad)
         self.assertEqual(public_web.sites(""), [])
 
+    async def test_the_other_servers_can_come_from_a_list_that_changes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "servers.txt")
+            def put(text, at):
+                with open(path, "w", encoding="utf-8") as f: f.write(text)
+                os.utime(path, (at, at))
+            async def others(): return json.loads((await self.http("/api/caravans"))[1])["others"]
+            put(f"# ours\n\n{self.s.name} = own.example.org:27440\nNew York = ny.example.org:27440\n", 1000)
+            self.page = public_web.Public(self.s, cs, 27440, "@" + path)
+            self.web.close()
+            self.web = await asyncio.start_server(self.page.serve, "127.0.0.1", 0)
+            self.assertEqual(await others(), ["https://ny.example.org"])
+            put("New York = ny.example.org\nFrankfurt = fra.example.org\n", 2000)
+            self.assertEqual(await others(), ["https://ny.example.org", "https://fra.example.org"])
+            self.assertIn("connect-src 'self' https://ny.example.org https://fra.example.org;", (await self.ask("GET /"))[0])
+            put("Evil = a.org; script-src *\n", 3000)
+            self.assertEqual(await others(), ["https://ny.example.org", "https://fra.example.org"])
+            os.remove(path)
+            self.assertEqual(len(await others()), 2)
+            put("New York = ny.example.org\n", 4000)
+            self.assertEqual(await others(), ["https://ny.example.org"])
+
 
 if __name__ == "__main__":
     unittest.main()
