@@ -8,8 +8,8 @@ of each. The caravans themselves are kept on the players' own PCs. It needs Pyth
 The game comes with two servers in its list, Moonbase and New York. They may be switched off at any time, so for anything you want to count on, run
 your own. Caravans and characters move along by themselves: they are on the players' PCs.
 
-Players then choose **Multiplayer > Online > Add a server** and type the machine's address (`play.example.org`, or
-`play.example.org:27440` if you changed the port). Open **TCP port 27440** in the firewall or router.
+Players then add a line with the machine's address to `servers.txt` in their game's folder (`Our server = play.example.org`, or
+`play.example.org:27440` if you changed the port) and choose it under **Multiplayer > Online**. Open **TCP port 27440** in the firewall or router.
 
 | Option | Meaning |
 | --- | --- |
@@ -96,6 +96,10 @@ With `--public-others https://b.example.org` (several with commas between them) 
 the shortest ping first. The visitor's browser asks them directly and measures the ping, so each of them needs HTTPS and has to name
 the other pages in its own `--public-others`.
 
+Instead of addresses it takes a list like the game's `servers.txt`: `--public-others @/opt/caravans/servers.txt`. The line with the server's own
+`--name` is left out, and the page of every other one is expected at its address, with HTTPS. The file is read again when it has changed, so the same
+file can be put on every server and a new server needs no restart of the others.
+
 **Join** opens the game with a link, `ffcconline://join/<caravan>?s=<server>&p=<password>`; the setup registers these links, and with RecompLauncher the game does as well. The page
 reserves no place: the game connects and joins as if the player had chosen the caravan in its list, and a character is chosen there.
 A password is checked on the page (ten wrong ones from an address, here or in the game, lock it out for five minutes) and handed to
@@ -130,6 +134,10 @@ tag. The workflow does not build a release whose tag is not the game's version, 
 
 The game itself asks GitHub for the latest published release when the title appears, and shows "Update Available" there when that one is
 newer. It sends nothing but the request, and downloads nothing: the button opens the release's page in the browser.
+
+It also asks GitHub for `projects/ffcc/servers.txt` as it is on `main`, and shows our servers from there, so a server is added or taken away by
+changing that file; no release is needed. Without an answer the last list stays (`UserData/online/our-servers.json`), or the one that came with the game.
+Only the `ffcconline*.duckdns.org` lines of the player's `servers.txt` are replaced. A `servers.txt` without any of them stays as it is, and nothing is asked.
 
 ## What is stored where
 

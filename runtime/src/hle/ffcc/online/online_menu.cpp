@@ -59,6 +59,7 @@ struct State {
     std::vector<SavedServer> servers;
     SavedServer server;
     Clock::time_point nextCheck{}, nextList{};
+    int listNumber = 0;             // the server list that is shown
 
     std::string newPassword;
     Caravan fresh;                                     // the one that is being created
@@ -193,6 +194,7 @@ bool Bundled(const std::string& address) {
     return false;
 }
 void EnterServers() {           // the ones that come with the game first, then the player's own
+    g.listNumber = ServerListNumber();
     g.servers = BundledServers();
     for (const SavedServer& s : LoadServers()) if (!Bundled(s.address)) g.servers.push_back(s);
     for (const SavedServer& s : g.servers) CheckServer(s.address);
@@ -268,44 +270,26 @@ void InputMode(uint16_t p) {
     else { g.choice = Choice::Local; g.page = Page::Closed; }
 }
 
-void AddServer(const std::string& text) {          // text: the address it replaces, if any
-    OpenField("Server address", text, 48, false, false, [text](const std::string& typed) {
-        std::string address;
-        for (const char c : typed) if (c != ' ') address += c;
-        std::vector<SavedServer> list = LoadServers();
-        const auto old = std::find_if(list.begin(), list.end(), [&](const SavedServer& s) { return s.address == text; });
-        const size_t at = size_t(old - list.begin());
-        if (old != list.end()) list.erase(old);
-        std::erase_if(list, [&](const SavedServer& s) { return s.address == address; });
-        if (!address.empty() && !Bundled(address)) list.insert(list.begin() + std::ptrdiff_t(std::min(at, list.size())), {"", address});
-        SaveServers(list);
-        EnterServers();
-        for (size_t i = 0; i < g.servers.size(); ++i) if (g.servers[i].address == address) g.cursor = int(i);
-    });
-}
 void InputServers(uint16_t p) {
     const int count = int(g.servers.size());
-    MoveInList(count + 1, p);
+    MoveInList(count, p);
     if (p & kB) { Back(); return; }
-    const bool onServer = g.cursor < count;
-    if (p & kStart && onServer) {
-        if (g.servers[size_t(g.cursor)].bundled) { Say("This server comes with the game. It is listed in servers.txt."); return; }
-        Ask("Remove this server from the list?\nYour caravans stay on this PC.", [address = g.servers[size_t(g.cursor)].address] {
+    if (g.cursor >= count) return;                  // an empty servers.txt
+    const SavedServer server = g.servers[size_t(g.cursor)];
+    if (p & kStart) {
+        if (server.bundled) { Say("This server comes with the game."); return; }
+        Ask("Remove this server from the list?\nYour caravans stay on this PC.", [address = server.address] {
             std::vector<SavedServer> list = LoadServers();
             std::erase_if(list, [&](const SavedServer& s) { return s.address == address; });
             SaveServers(list);
             EnterServers();
-            g.cursor = std::min(g.cursor, int(g.servers.size()));
+            g.cursor = std::clamp(g.cursor, 0, std::max(0, int(g.servers.size()) - 1));
         });
     } else if (p & kA) {
-        if (!onServer) { AddServer(""); return; }
-        const ServerStatus s = StatusOf(g.servers[g.cursor].address);
+        const ServerStatus s = StatusOf(server.address);
         if (const std::string why = WhyNot(s); !why.empty()) Say(why);
-        else if (s.state == ServerStatus::Offline) {
-            const SavedServer& own = g.servers[size_t(g.cursor)];
-            if (own.bundled) { Say("This server does not answer right now. Please try again later."); return; }
-            Ask("This server does not answer.\nChange its address?", [address = own.address] { AddServer(address); });
-        } else EnterCaravans(g.servers[g.cursor]);
+        else if (s.state == ServerStatus::Offline) Say("This server does not answer right now. Please try again later.");
+        else EnterCaravans(server);
     }
 }
 
@@ -588,29 +572,34 @@ void DrawServers(Painter& p) {
     p.Panel(kPanelX, kPanelY, kPanelW, kPanelH);
     p.Title("Choose a Server");
     const int count = int(g.servers.size());
-    for (int i = g.top; i < std::min(count + 1, g.top + kRows); ++i) {
+    if (!count) p.Line(320, 206, "There are no servers in servers.txt.", kCream, 0.85f, 0.5f);
+    for (int i = g.top; i < std::min(count, g.top + kRows); ++i) {
         const float y = RowY(i);
         if (i == g.cursor) Mark(p, y);
-        if (i == count) { p.Line(92, y + kOnly, "Add a server", i == g.cursor ? kGold : kCream); continue; }
         const SavedServer& s = g.servers[size_t(i)];
         const ServerStatus st = StatusOf(s.address);
-        const std::string name = !st.name.empty() ? st.name : !s.name.empty() ? s.name : s.address;
+        const std::string name = !st.name.empty() ? st.name : !s.name.empty() ? s.name : "Your own server";     // never the address
         const bool online = st.state == ServerStatus::Online;
-        p.Line(92, y + kUpper, name.substr(0, 24), i == g.cursor ? kGold : online ? kCream : kGrey, 0.95f);
-        p.Line(92, y + kLower, name == s.address ? "" : s.address.substr(0, 34), kCream, 0.7f, 0, 0.85f);
-        const std::string word = online ? "Online" : st.state == ServerStatus::Checking ? "Looking..." : st.state == ServerStatus::OutdatedClient ? "Outdated client" : st.state == ServerStatus::OutdatedServer ? "Outdated server" : "Offline";
-        if (online) p.Image(kArtCrystal, 398, y + kOnly - 17, 32, 48, 0, 0, 0.7f, 0.7f);
-        p.Line(428, y + kUpper, word, online ? kGold : kGrey, 0.85f);
-        if (online) {
-            const std::string delay = std::to_string(st.delayMs) + " ms";
-            p.Line(552, y + kUpper, delay, kCream, 0.7f, 1);
-            p.Line(428, y + kLower, std::to_string(st.players) + "/" + std::to_string(st.max) + " players", kCream, 0.7f);
+        p.Line(92, y + kOnly, name.substr(0, 24), i == g.cursor ? kGold : online ? kCream : kGrey);
+        std::string word = "Offline", more = "No answer right now";
+        switch (st.state) {
+        case ServerStatus::Online: word = "Online"; more = std::to_string(st.players) + "/" + std::to_string(st.max) + " players"; break;
+        case ServerStatus::Checking: word = "Looking..."; more = ""; break;
+        case ServerStatus::OutdatedClient: word = "Outdated client"; more = "Your game is too old for v" + st.version; break;
+        case ServerStatus::OutdatedServer: word = "Outdated server"; more = st.version.empty() ? "Older than v0.3.0" : "Still has v" + st.version; break;
+        case ServerStatus::Offline: break;
         }
-        if (!st.version.empty()) p.Line(388, y + kLower, "v" + st.version, online ? kCream : kGrey, 0.7f, 1);
+        if (online) p.Image(kArtCrystal, 312, y + kOnly - 17, 32, 48, 0, 0, 0.7f, 0.7f);
+        p.Line(344, y + kUpper, word, online ? kGold : kGrey, 0.9f);
+        p.Line(344, y + kLower, more, online ? kCream : kGrey, 0.75f);
+        if (online) {
+            p.Line(552, y + kUpper, std::to_string(st.delayMs) + " ms", kCream, 0.8f, 1);
+            p.Line(552, y + kLower, Count(st.caravans, "caravan", "caravans"), kCream, 0.75f, 1);
+        }
     }
-    Arrows(p, count + 1);
+    Arrows(p, count);
     p.Line(92, kFirstRow + kRows * kRowH + 4, std::string("Your game: v") + kVersion + ", for servers v" + kServerVersion, kCream, 0.7f);
-    p.Help(g.cursor < count ? (g.servers[size_t(g.cursor)].bundled ? "A: Travel there   B: Back" : "A: Travel there   START: Remove   B: Back") : "A: Type a server's address   B: Back");
+    p.Help(g.cursor < count && !g.servers[size_t(g.cursor)].bundled ? "A: Travel there   START: Remove   B: Back" : "A: Travel there   B: Back");
 }
 
 void DrawCaravans(Painter& p, const View& v) {
@@ -843,7 +832,7 @@ static void FollowLink(const JoinLink& link) {
     const auto same = [&](const SavedServer& s) { return full(s.address) == full(link.server); };
     const auto at = std::find_if(g.servers.begin(), g.servers.end(), same);
     // A link may come from anywhere: it only leads to servers this player has chosen.
-    if (at == g.servers.end()) { Say("This caravan is on a server that is not in your list: " + link.server + ". If you trust it, add it here and use the link again."); return; }
+    if (at == g.servers.end()) { Say("This caravan is on a server that is not in your list: " + link.server + ". If you trust it, add it to servers.txt in the game's folder and use the link again."); return; }
     g.cursor = int(at - g.servers.begin());
     EnterCaravans(*at, [link] {
         Go(Page::OpenCaravans);
@@ -942,6 +931,12 @@ void MenuInput(uint16_t pressed) {
         return;
     }
     const auto now = Clock::now();
+    if (g.page == Page::Servers && g.listNumber != ServerListNumber() && !g.dialog.open && !g.field.open) {      // today's list has come: stay on the same row
+        const std::string address = g.cursor < int(g.servers.size()) ? g.servers[size_t(g.cursor)].address : "";
+        EnterServers();
+        const auto at = std::find_if(g.servers.begin(), g.servers.end(), [&](const SavedServer& s) { return s.address == address; });
+        g.cursor = at == g.servers.end() ? 0 : int(at - g.servers.begin());
+    }
     if (g.page == Page::Servers && now > g.nextCheck) {
         for (const SavedServer& s : g.servers) CheckServer(s.address);
         g.nextCheck = now + std::chrono::seconds(5);

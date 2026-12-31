@@ -6,6 +6,8 @@ joins by itself: nobody gets a place in a caravan from this page.
 
 With --public-others the page shows the caravans of other servers too, the nearest server first. The browser asks each of them
 itself, since only it can tell how far away they are; so they have to name this page in their --public-others as well.
+Instead of addresses it takes a list like the game's servers.txt (--public-others @/opt/caravans/servers.txt). It is read again
+when it has changed, so a server can be added without a restart. The line with this server's own name is left out.
 
 It speaks plain HTTP and listens on this machine only, unless told otherwise: put a web server with HTTPS in front.
 """
@@ -26,11 +28,37 @@ def sites(text):
     return out
 
 
+def listed(path, own):
+    """The same from a list of servers, "name = address" per line. Their pages are at the same address, with HTTPS."""
+    with open(path, encoding="utf-8-sig") as f:
+        rows = [line.partition("=") for line in f if "=" in line and not line.lstrip().startswith("#")]
+    return sites(",".join("https://" + address.strip().split(":")[0] for name, _, address in rows if name.strip() != own))
+
+
 class Public:
     def __init__(self, server, cs, port, others=()):
-        self.server, self.cs, self.port, self.others, self.open = server, cs, port, list(others), 0
+        self.server, self.cs, self.port, self.open = server, cs, port, 0
+        self.file, self.read = others[1:] if isinstance(others, str) else "", None
+        self.others = [] if self.file else list(others)
+        self.look()
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "public.html"), "rb") as f:
             self.page = f.read()
+
+    def look(self):
+        """Reads the list of the other servers when it has changed. A bad one changes nothing."""
+        if not self.file:
+            return
+        try:
+            stamp = os.stat(self.file).st_mtime_ns
+            if stamp == self.read:
+                return
+            self.read = stamp
+            self.others = listed(self.file, self.server.name)
+        except (OSError, ValueError, SystemExit) as e:
+            if self.read != "bad":
+                self.cs.log(f"public page: the list of servers cannot be used: {e}")
+            if isinstance(e, OSError):
+                self.read = "bad"
 
     def place(self, door):
         out = [c for c in self.server.travelling.get(door, []) if c.area]
@@ -65,6 +93,7 @@ class Public:
             writer.close()
 
     async def answer(self, reader, writer):
+        self.look()
         allow = []                               # lets the pages of the other servers, and no others, read the answer
 
         def reply(status, value):
@@ -116,7 +145,7 @@ class Public:
 
 
 async def start(server, cs, args):
-    public = Public(server, cs, args.port, sites(args.public_others))
+    public = Public(server, cs, args.port, args.public_others if args.public_others.startswith("@") else sites(args.public_others))
     public.listener = await asyncio.start_server(public.serve, args.public_host or None, args.public_port, limit=16 * 1024)
     cs.log(f"public page: http://{args.public_host or '<this machine>'}:{args.public_port}/")
     return public

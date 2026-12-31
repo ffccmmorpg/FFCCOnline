@@ -26,7 +26,9 @@ struct Character {
     int slot = 0;                   // the place in that record, for the others in it
     std::vector<Character> mates;   // made in camp for other players on this PC, not in the record yet
 };
-std::vector<SavedServer> BundledServers();  // servers.txt next to the program, never written by the game
+std::vector<SavedServer> BundledServers();  // servers.txt next to the program, never written by the game; our own servers in it as they are today
+void LookForServers();                      // at the title: asks which servers we have today
+int ServerListNumber();                     // goes up when that has changed the list
 std::vector<SavedServer> LoadServers();     // the player's own list
 void SaveServers(const std::vector<SavedServer>& servers);
 std::vector<Character> LoadCharacters();    // the last used one first

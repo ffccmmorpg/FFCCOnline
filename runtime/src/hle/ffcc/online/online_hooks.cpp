@@ -336,6 +336,7 @@ int g_updateSound = 0;
 bool UpdateFrame(uint16_t down, uint16_t moves) {                // true: the title hears nothing of this press
     if (!AtTitle()) { g_onUpdate = false; return false; }
     LookForUpdate();
+    LookForServers();
     const uint32_t title = ::Memory::Read32(kWorldState);
     const auto go = [title](uint16_t place) {                    // as CalcTitleMenu does it
         ::Memory::Write16(title + 0x26, place);
