@@ -604,6 +604,7 @@ uint32_t Ready(const std::string& key, const Aim& a) {
 // whoever's target lies there first starts the spell, others put theirs on top, and it goes off when the starter lets go.
 // A friend who lets go earlier makes it the other spell of two (Fire and Fire: a stronger one, or one after the other).
 // The starter's PC decides, and every PC says only what its own players do, so a slow line cannot spoil it.
+// The moogle casts with the players of his own PC, as in the original, but not with friends: elsewhere nobody stands for him.
 constexpr uint32_t kSlots = 0x564, kRing = 0x6B8, kPadOf = 0xE2, kPadAt = 0x80244144u, kPadStep = 0x54, kRecipes = 0xC7D8, kRecipeCount = 0xC7D4;
 constexpr int kSwordItem = 0x1F8;
 constexpr float kReach = 20, kKeep = 24;
@@ -670,6 +671,7 @@ bool Fits(const std::vector<Spot>& spots, const Spot& one, const Spot& lead) {
 // Which of two targets on one spot was there first.
 bool Before(const Spot& a, const Spot& b) {
     if (a.sword != b.sword) return b.sword;
+    if (a.moogle != b.moogle) return b.moogle;
     if (a.with.empty() != b.with.empty()) return b.with.empty();
     if (std::abs(a.still - b.still) > 8) return a.still > b.still;
     return a.key < b.key;
@@ -682,9 +684,9 @@ void AimFrame(const Scene& around) {
     std::string now;
     for (uint32_t i = 0; i < 4; ++i) {
         const uint32_t p = Player(i);
-        if (!p || (p == Moogle() && ChaliceFollows()) || !Casting(p)) continue;
+        if (!p || p == Moogle() || !Casting(p)) continue;
         const Own& own = g_own[i];
-        Json row = Row({int64_t(i), int64_t(int32_t(Mem::Read32(p + kStateNow))), int64_t(Mem::Read32(p + kSpell)), int64_t(Mem::Read32(p + kAiming)), int64_t(p == Moogle() ? 0 : Mem::Read32(p + kReleased)),
+        Json row = Row({int64_t(i), int64_t(int32_t(Mem::Read32(p + kStateNow))), int64_t(Mem::Read32(p + kSpell)), int64_t(Mem::Read32(p + kAiming)), int64_t(Mem::Read32(p + kReleased)),
                         Hundred(GetF(p + kAimAt)), Hundred(GetF(p + kAimAt + 4)), Hundred(GetF(p + kAimAt + 8)), int64_t(own.still), int64_t(own.result)});
         row.Add(own.lead); row.Add(Joined(own.with));
         rows.Add(std::move(row));
@@ -739,7 +741,8 @@ void LetCast(CpuContext* ctx, const std::vector<uint32_t>& who) {
     for (uint32_t i = 0; i < 4; ++i) Mem::Write32(kParty + i * 4, saved[i]);
 }
 
-void Together(CpuContext* ctx, const std::vector<Spot>& spots, const Spot& lead) {
+// False: somebody who takes part cannot be found here, and nothing was cast.
+bool Together(CpuContext* ctx, const std::vector<Spot>& spots, const Spot& lead) {
     const Own& own = g_own[lead.own];
     const Recipe recipe = [&] { bool late = false; for (const std::string& key : own.with) if (const Spot* s = FindSpot(spots, key)) late |= s->gone; return FindRecipe(ItemsOf(spots, lead), late); }();
     std::vector<const Spot*> free{&lead}, order;
@@ -750,11 +753,11 @@ void Together(CpuContext* ctx, const std::vector<Spot>& spots, const Spot& lead)
     for (uint32_t k = 0; k < free.size(); ++k) {
         const int need = Mem::Read16(recipe.row + k * 6);
         const auto it = std::find_if(free.begin(), free.end(), [&](const Spot* s) { return s && std::find(order.begin(), order.end(), s) == order.end() && (s->item == need || (need == kSwordItem && s->sword)); });
-        if (it == free.end()) return;
+        if (it == free.end()) return false;
         const Spot& s = **it;
         order.push_back(&s);
         uint32_t o = s.object;
-        if (!o && !(o = Ready(s.key, *s.aim))) return;
+        if (!o && !(o = Ready(s.key, *s.aim))) return false;
         for (int c = 0; c < 3; ++c) PutF(o + kAimAt + uint32_t(c) * 4, lead.at[c]);
         Mem::Write32(o + kAiming, 1);
         Mem::Write32(o + kReleased, uint32_t(longest + 1 - int(Mem::Read16(recipe.row + k * 6 + 2))));       // as if everybody had let go just in time
@@ -775,6 +778,7 @@ void Together(CpuContext* ctx, const std::vector<Spot>& spots, const Spot& lead)
         std::vector<Aim>& list = g_aims[id].list;
         list.erase(std::remove_if(list.begin(), list.end(), [&](const Aim& a) { return a.slot == slot; }), list.end());
     }
+    return true;
 }
 
 // What the spell has become: whoever takes part flares up with that spell's own swirl of charging, stronger the more there is in it.
@@ -844,11 +848,16 @@ void Search(CpuContext* ctx) {
     for (const auto& [id, aims] : g_aims) for (const Aim& a : aims.list) {
         if (!a.charged) continue;
         Spot s;
-        s.key = AimKey(id, a.slot); s.aim = &a; s.item = a.item; s.sword = IsSword(a.item); s.gone = a.released != 0;
+        s.key = AimKey(id, a.slot);
+        if (!Stand(s.key)) continue;                // the moogle of an older version, or somebody who is only arriving: nobody here could cast for them
+        s.aim = &a; s.item = a.item; s.sword = IsSword(a.item); s.gone = a.released != 0;
         s.at[0] = a.x; s.at[1] = a.y; s.at[2] = a.z; s.still = a.still + g_now - aims.heard + 3;
         s.lead = a.lead; s.with = Split(a.with); s.result = a.result;
         spots.push_back(std::move(s));
     }
+
+    const auto friends = [&](const Spot& lead) { return std::any_of(spots.begin(), spots.end(), [&](const Spot& f) { return f.own < 0 && f.lead == lead.key && Apart(lead, f) <= kKeep; }); };
+    const auto apart = [&](const Spot& one, const Spot& lead) { return one.moogle && (lead.own < 0 || friends(lead)); };       // the moogle gives way to friends
 
     // Our players: on whose target do theirs lie?
     for (Spot& s : spots) {
@@ -857,15 +866,15 @@ void Search(CpuContext* ctx) {
         if (!s.lead.empty()) {
             const Spot* lead = FindSpot(spots, s.lead);
             const bool mutual = lead && lead->lead == s.key && s.key < lead->key;       // each gave way to the other
-            if (!lead || mutual || (!lead->lead.empty() && lead->lead != s.key) || Apart(s, *lead) > kKeep || !Fits(spots, s, *lead)) s.lead.clear();
+            if (!lead || mutual || (!lead->lead.empty() && lead->lead != s.key) || Apart(s, *lead) > kKeep || apart(s, *lead) || !Fits(spots, s, *lead)) s.lead.clear();
         }
         if (s.lead.empty()) {
             const Spot* best = nullptr;
             bool rival = false;
             for (const Spot& f : spots) {
-                if (&f == &s || !f.lead.empty() || Apart(s, f) >= kReach || !Fits(spots, s, f)) continue;
+                if (&f == &s || !f.lead.empty() || Apart(s, f) >= kReach || apart(s, f) || !Fits(spots, s, f)) continue;
                 rival = true;
-                if ((Before(f, s) || (own.clash > 15 && f.key < s.key && f.sword == s.sword)) && (!best || Before(f, *best))) best = &f;
+                if ((Before(f, s) || (own.clash > 15 && f.key < s.key && f.sword == s.sword && !f.moogle)) && (!best || Before(f, *best))) best = &f;
             }
             own.clash = rival && !best ? own.clash + 1 : 0;
             if (best) { s.lead = best->key; own.with.clear(); s.with.clear(); own.clash = 0; }
@@ -879,7 +888,7 @@ void Search(CpuContext* ctx) {
         Own& own = g_own[s.own];
         own.result = 0;
         if (s.lead.empty()) {
-            const auto stays = [&](const std::string& key) { const Spot* f = FindSpot(spots, key); return f && f->lead == s.key && Apart(s, *f) <= kKeep; };
+            const auto stays = [&](const std::string& key) { const Spot* f = FindSpot(spots, key); return f && f->lead == s.key && Apart(s, *f) <= kKeep && !apart(*f, s); };
             s.with.erase(std::remove_if(s.with.begin(), s.with.end(), [&](const std::string& key) { return !stays(key); }), s.with.end());
             for (const Spot& f : spots) if (f.lead == s.key && stays(f.key) && std::find(s.with.begin(), s.with.end(), f.key) == s.with.end() && Fits(spots, f, s)) s.with.push_back(f.key);
             bool late = false;
@@ -897,7 +906,8 @@ void Search(CpuContext* ctx) {
         if (s.own < 0 || !Casting(s.object) || !Mem::Read32(s.object + kReleased)) continue;
         Own& own = g_own[s.own];
         if (s.lead.empty()) {
-            if (own.result) { Together(ctx, spots, s); own = Own(); return; }       // the rest next time: the friends' list has changed
+            if (own.result && Together(ctx, spots, s)) { own = Own(); return; }     // the rest next time: the friends' list has changed
+            if (own.result) { LetCast(ctx, {s.object}); own = Own(); continue; }    // never held up: then alone
             if (own.had && ++own.lost < 6) continue;                                // the starter has perhaps given way to somebody else
             LetCast(ctx, {s.object});
             own = Own();
