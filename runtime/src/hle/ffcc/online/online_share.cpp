@@ -10,6 +10,7 @@
 #include "online_options.h"
 #include "online_people.h"
 #include "online_scale.h"
+#include "online_sound.h"
 #include "online_talk.h"
 
 #include "abi_bridge.h"
@@ -552,6 +553,7 @@ void LootFrame(const Scene& around) {
 // ---- leaving through an exit
 int g_exitClass = -2, g_left = -1000;
 bool g_toldExit = false;
+int g_toldWave = -1;                // what we said, or heard, about the music at the exit
 // "World map or back?" comes up at the edge of an area. Whoever leads the way answers for everybody.
 constexpr uint32_t kWindowActive = 8, kWindowState = 0xC, kWindowIndex = 0x18, kWindowButtons = 0x3D90 - kWindowShift, kExitWindow = 9;
 std::string g_leader;               // empty: we go on our own
@@ -572,7 +574,7 @@ void Leave(int which, const std::string& leader) {
     Mem::Write32(Var(exit, 15), 0);
     Mem::Write32(Var(exit, 16), which == 9 ? 15 : uint32_t(11 + which));
     Mem::Write32(Var(exit, 17), 1);
-    g_left = g_now; g_toldExit = true; g_leader = leader; g_answered = false;
+    g_left = g_now; g_toldExit = true; g_toldWave = -1; g_leader = leader; g_answered = false;
     ShowNotice("The caravan moves on...", 4);
     RT_LOG(RT_TAG_OS) << "online: leaving with a friend, exit " << which << std::endl;
 }
@@ -1062,6 +1064,8 @@ void ShareHear(CpuContext* ctx, const Told& told, const Scene& around) {
     }
     for (const Json& row : m["y"].Items()) Combined(ctx, told.from, row.Items());
     if (const std::vector<Json>& j = m["j"].Items(); !j.empty()) Leave(int(j[0].Int(-1)), told.from);
+    if (const int wave = int(m["jw"].Int(-1)); wave >= 0 && told.from == g_leader)
+        if (const uint32_t exit = Exit(-1); exit && Mem::Read32(Var(exit, 6)) < 50) SoundExit(ctx, wave);       // afterwards the exit has looked at it already
     if (const std::vector<Json>& q = m["q"].Items(); !q.empty() && told.from == g_leader) { g_answered = true; g_answer = int(q[0].Int()); }
 }
 
@@ -1099,7 +1103,9 @@ void ShareFrame(CpuContext* ctx, const Scene& around, const std::string& area) {
             g_any = true;
         }
     }
-    if (!g_toldExit && Exit(-1)) { g_toldExit = true; g_out.Set("j", Row({int64_t(Mem::Read32(Var(Exit(-1), 0)))})); g_any = true; }
+    if (!g_toldExit && Exit(-1)) { g_toldExit = true; g_out.Set("j", Row({int64_t(Mem::Read32(Var(Exit(-1), 0)))})); g_any = true; g_toldWave = -1; }
+    if (g_toldExit && g_leader.empty() && Exit(-1))
+        if (const int wave = SoundAhead(); wave >= 0 && wave != g_toldWave) { g_toldWave = wave; g_out.Set("jw", int64_t(wave)); g_any = true; }
 
     static const bool log = std::getenv("WIICOMPILED_ONLINE_LOG") != nullptr;
     if (log && g_now % 12 == 0) for (const auto& [key, h] : g_heavy) if (h.object)
@@ -1377,7 +1383,7 @@ void ShareGone() {
     for (Flare& f : g_flares) f = Flare();
     for (int& u : g_unlocking) u = 0;
     g_out = Json(); g_any = g_aimed = g_toldExit = g_moogleTold = false;
-    g_exitClass = -2; g_left = -1000;
+    g_exitClass = -2; g_left = -1000; g_toldWave = -1;
     g_leader.clear(); g_answered = false;
     g_cageOurs = false; g_cageAt.clear();
 }

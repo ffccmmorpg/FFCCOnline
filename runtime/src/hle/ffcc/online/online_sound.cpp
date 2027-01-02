@@ -113,6 +113,27 @@ void SoundJoin(CpuContext* ctx, const Json& state) {
     Play(ctx, s);
 }
 
+// Whoever touches an exit has its script fade the music and note the next instruments; 50 frames later the exit plays the tune
+// that belongs to them. Those who are taken along never touch it: their old music went on without its instruments, into silence.
+int SoundAhead() {
+    using namespace SoundCode;
+    const uint32_t wave = Mem::Read32(ScriptGlobal(kWaveNow));
+    return g_music == 0 && wave < uint32_t(kMostWave) ? int(wave) : -1;
+}
+
+void SoundExit(CpuContext* ctx, int wave) {
+    using namespace SoundCode;
+    if (wave < 0 || wave >= kMostWave) return;
+    if (g_music) {
+        const CpuContext saved = *ctx;
+        ctx->gpr[1] -= 0x400;
+        GameCall(ctx, 0x800C6C90, kSound, 100);
+        *ctx = saved;
+    }
+    Mem::Write32(ScriptGlobal(kWaveNow), uint32_t(wave));
+    RT_LOG(RT_TAG_OS) << "online: the music fades with the friends, next instruments " << wave << std::endl;
+}
+
 } // namespace FfccOnline
 
 using namespace FfccOnline;
