@@ -20,6 +20,8 @@ What sets it apart:
 
 **You need your own dumped disc.** Nothing from the game is in this repository or in the setup.
 
+**[Join us on Discord](https://discord.gg/yWbjESdsf4)** to find other players, get help, report bugs and share ideas.
+
 ## Multiplayer
 
 **On one screen:** one to four players, each with a controller (two can share the keyboard) and a full menu of their own, in a
